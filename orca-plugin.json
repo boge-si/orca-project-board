@@ -1,0 +1,30 @@
+{
+  "manifestVersion": 2,
+  "id": "project-board",
+  "name": "项目看板",
+  "version": "0.1.0",
+  "description": "按本机项目查看里程碑、任务、智能体协作、工作树和待办，仅在本地保存分组。",
+  "engines": {
+    "orca": ">=1.4.318"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "project-board",
+        "title": "项目看板",
+        "icon": "bar-chart-3",
+        "entry": "panel.html",
+        "ui": "html"
+      }
+    ]
+  },
+  "capabilities": [
+    { "kind": "workspace:read" },
+    { "kind": "agent:read" },
+    { "kind": "history:read" },
+    { "kind": "storage:own" }
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "name":"local-project-board",
+  "private":true,
+  "type":"module",
+  "scripts":{
+    "build":"node scripts/build.mjs",
+    "check":"tsc -p .",
+    "test":"node --test src/core.test.ts",
+    "test:panel":"node tests/panel.mjs"
+  },
+  "devDependencies":{"typescript":"6.0.3","@types/node":"22.19.19","jsdom":"26.1.0"}
+}
