@@ -1,0 +1,33 @@
+import type {collect} from './reader.ts'
+import type {makeStages} from './core.ts'
+
+type Snapshot=Pick<Awaited<ReturnType<typeof collect>>,'gates'|'agents'|'tasks'|'trees'>
+interface Alert {
+  op:'stage'|'agent'|'task'|'tree'
+  id:string
+  kind:string
+  summary:string
+  tone:'warn'|'neutral'
+}
+const need=(s:string)=>['needs_you','needs-you','permission','blocked','waiting','failed','interrupted'].includes(s)
+
+export function alerts(data:Snapshot,stages:ReturnType<typeof makeStages>){
+  const rows:Alert[]=[]
+  const add=(op:Alert['op'],id:string,kind:string,summary:string,tone:Alert['tone']='warn')=>
+    rows.push({op,id,kind,summary,tone})
+  for(const s of stages){
+    if(need(s.state))add('stage',s.id,s.state,s.name)
+    if(!s.accepted&&s.due&&Date.parse(s.due+'T23:59:59')<Date.now())add('stage',s.id,'overdue',s.name)
+  }
+  for(const g of data.gates) if(!['resolved','closed','approved','rejected','canceled','cancelled'].includes(g.state))add('task',g.task,'decision',g.title)
+  for(const a of data.agents) if(need(a.state))add('agent',a.id,a.state,a.name)
+  for(const t of data.tasks) if(need(t.status))add('task',t.id,t.status,t.name)
+  for(const w of data.trees){
+    if(w.git?.changes)add('tree',w.id,'dirty',w.name+' · '+w.git.changes+' 项改动','neutral')
+    if(w.git?.localAhead)add('tree',w.id,'unmerged',w.name+' · '+w.git.localAhead+' 个独有提交','neutral')
+    if(w.git?.behind)add('tree',w.id,'behind',w.name+' · '+w.git.behind+' 个提交')
+    if(w.git?.ahead)add('tree',w.id,'ahead',w.name+' · '+w.git.ahead+' 个提交','neutral')
+    if(!w.main&&w.state==='inactive'&&w.updated&&Date.now()-w.updated>86400000)add('tree',w.id,'idle_24h',w.name,'neutral')
+  }
+  return rows
+}

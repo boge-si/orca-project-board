@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import assert from 'node:assert/strict'
 import { JSDOM } from 'jsdom'
 import { makeStages, readLayout } from '../src/core.ts'
+import { alerts } from '../src/alerts.ts'
 
 const html=readFileSync(new URL('../panel.html',import.meta.url),'utf8')
 const js=readFileSync(new URL('../panel.js',import.meta.url),'utf8')
@@ -28,12 +29,14 @@ window.orca={
   plugin:{async request(method,body){
     if(method==='projects')return {projects,focused:'a'}
     const {id}=body
+    if(method==='share'){settings.set('share-'+id,body.enabled);return {shared:body.enabled}}
     if(method==='organize'){layouts.set(id,readLayout(body.layout));return {saved:true}}
     assert.equal(method,'board')
     if(failing)throw Error('offline')
     const snap=id==='a'?active:empty
     const layout=layouts.get(id)||{groups:[],order:[]}
-    return {...snap,project:id==='a'?project:second,updated:Date.now(),layout,stages:makeStages(snap.items,snap.tasks,layout)}
+    const stages=makeStages(snap.items,snap.tasks,layout)
+    return {...snap,project:id==='a'?project:second,updated:Date.now(),layout,stages,shared:settings.get('share-'+id),alerts:alerts(snap,stages)}
   }}
 }
 function switchTo(id){
@@ -47,6 +50,13 @@ try{
   assert.ok(select('#view').textContent.includes('自动分组'))
   assert.equal(select('#view img'),null)
   click(op('goto','stage'))
+  assert.equal(select(op('share')).textContent,'开启共享')
+  click(op('share'))
+  await settle()
+  assert.equal(select(op('share')).textContent,'关闭共享')
+  click(op('share'))
+  await settle()
+  assert.equal(settings.get('share-a'),false)
   click(op('new'))
   select('#name').value='验收'
   select('#due').value='2026-12-25'

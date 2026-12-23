@@ -1,13 +1,25 @@
 {
-  "name":"local-project-board",
-  "private":true,
-  "license":"MIT",
-  "type":"module",
-  "scripts":{
-    "build":"node scripts/build.mjs",
-    "check":"tsc -p .",
-    "test":"node --test src/core.test.ts",
-    "test:panel":"node tests/panel.mjs"
+  "name": "local-project-board",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "build:mcp": "node scripts/build-mcp.mjs",
+    "test:mcp": "node --test tests/mcp.test.mjs",
+    "test:live": "node tests/live.mjs",
+    "check": "tsc -p .",
+    "test": "node --test src/core.test.ts",
+    "test:panel": "node tests/panel.mjs"
   },
-  "devDependencies":{"typescript":"6.0.3","@types/node":"22.19.19","jsdom":"26.1.0"}
+  "devDependencies": {
+    "@modelcontextprotocol/client": "2.6.0",
+    "@modelcontextprotocol/server": "2.6.0",
+    "@types/node": "22.19.19",
+    "esbuild": "0.28.2",
+    "fflate": "0.8.4",
+    "jsdom": "26.1.0",
+    "typescript": "6.0.3",
+    "zod": "4.6.7"
+  }
 }

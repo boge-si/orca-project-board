@@ -1,5 +1,7 @@
 import type { OrcaWorkerApi } from 'orca/worker'
 import { catalog, collect, recentProject } from './reader.ts'
+import { alerts } from './alerts.ts'
+import { publishLayout } from './sharing.ts'
 import { keyPath, makeStages, readLayout, usageFor, type Layout, type Project, type Session } from './core.ts'
 
 type Snapshot=Awaited<ReturnType<typeof collect>>
@@ -25,6 +27,7 @@ async function history(orca:OrcaWorkerApi,board:Snapshot){
 }
 
 const storageKey=(id:string)=>'layout-'+encodeURIComponent(id)
+const sharingKey=(id:string)=>'share-'+encodeURIComponent(id)
 export default function activate(orca:OrcaWorkerApi){
   let projects:Project[]=[]
   const known=async(id:unknown)=>{
@@ -47,14 +50,30 @@ export default function activate(orca:OrcaWorkerApi){
   orca.panels.handle('board',async raw=>{
     const p=await known((raw as {id?:string})?.id)
     const board=await collect(p)
-    const [usage,layout]=await Promise.all([history(orca,board),getLayout(p.id)])
-    return {project:p,...board,usage,layout,stages:makeStages(board.items,board.tasks,layout)}
+    const [usage,layout,share]=await Promise.all([history(orca,board),getLayout(p.id),orca.storage.get(sharingKey(p.id))])
+    const stages=makeStages(board.items,board.tasks,layout)
+    return {project:p,...board,usage,layout,stages,shared:share===true,alerts:alerts(board,stages)}
+  })
+  orca.panels.handle('share',async raw=>{
+    const req=raw as {id:string;enabled:boolean}
+    const p=await known(req?.id)
+    if(typeof req.enabled!=='boolean')throw Error('请选择共享状态')
+    if(req.enabled){
+      await orca.storage.set(sharingKey(p.id),true)
+      try{await publishLayout(p.id,await getLayout(p.id))}
+      catch(error){await orca.storage.set(sharingKey(p.id),false);throw error}
+    }else{
+      await publishLayout(p.id,null)
+      await orca.storage.set(sharingKey(p.id),false)
+    }
+    return {shared:req.enabled}
   })
   orca.panels.handle('organize',async raw=>{
     const req=raw as {id:string;layout:unknown}
     const p=await known(req?.id)
     const layout=readLayout(req.layout)
     await orca.storage.set(storageKey(p.id),layout)
+    if(await orca.storage.get(sharingKey(p.id))===true)await publishLayout(p.id,layout)
     return {saved:true}
   })
 }

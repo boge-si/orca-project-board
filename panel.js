@@ -55,23 +55,8 @@ const jobFor=a=>data.tasks.find(t=>t.agentId===a.id)
 const metric = (value,label,op,id) => btn(op,id,'<strong>'+value+'</strong><span>'+label+'</span>','metric')
 
 function pending(){
-  const rows=[]
-  const add=(op,id,label,summary,tone='warn')=>rows.push({op,id,label,summary,tone})
-  for(const s of data.stages){
-    if(need(s.state))add('stage',s.id,labels[s.state],s.name)
-    if(!s.accepted&&s.due&&Date.parse(s.due+'T23:59:59')<Date.now())add('stage',s.id,'已过期',s.name)
-  }
-  for(const g of data.gates) if(!['resolved','closed','approved','rejected','canceled'].includes(g.state))add('task',g.task,'待决策',g.title)
-  for(const a of data.agents) if(need(a.state))add('agent',a.id,labels[a.state],a.name)
-  for(const t of data.tasks) if(need(t.status))add('task',t.id,labels[t.status],t.name)
-  for(const w of data.trees){
-    if(w.git?.changes)add('tree',w.id,'未提交',w.name+' · '+w.git.changes+' 项改动','neutral')
-    if(w.git?.localAhead)add('tree',w.id,'未合并',w.name+' · '+w.git.localAhead+' 个独有提交','neutral')
-    if(w.git?.behind)add('tree',w.id,'落后上游',w.name+' · '+w.git.behind+' 个提交')
-    if(w.git?.ahead)add('tree',w.id,'领先上游',w.name+' · '+w.git.ahead+' 个提交','neutral')
-    if(!w.main && w.state==='inactive' && w.updated && Date.now()-w.updated>86400000)add('tree',w.id,'闲置超 24 小时',w.name,'neutral')
-  }
-  return rows
+  const kinds={overdue:'已过期',decision:'待决策',dirty:'未提交',unmerged:'未合并',behind:'落后上游',ahead:'领先上游',idle_24h:'闲置超 24 小时'}
+  return data.alerts.map(a=>({...a,label:kinds[a.kind]||labels[a.kind]||a.kind}))
 }
 
 function hero(){
@@ -147,7 +132,10 @@ function stagePage(){
     hint('事项按关联派发自动归组。可上下排序，或新建本地分组调整任务归属。')+
     (data.stages.map(s=>stageRow(s,true)).join('')||empty('尚未设置里程碑','stage'))+
     btn('unassigned','','未归组任务 · '+unassigned().length+icon('right'),'callout')+'</section>'+
-    hint('本地分组优先，移出后恢复自动归属。验收与任务完成率分别记录。')
+    hint('本地分组优先，移出后恢复自动归属。验收与任务完成率分别记录。')+
+    '<section>'+title('通过 MCP 共享本地分组',btn('share','',data.shared?'关闭共享':'开启共享',data.shared?'secondary':'primary'))+
+    hint(data.shared?'已开启。本机 MCP 客户端可读取本项目的分组、截止日和验收状态。关闭后删除共享副本。':
+      '已关闭。MCP 只显示自动里程碑。开启后，分组、任务归属、截止日和验收状态将供本机 MCP 客户端读取。')+'</section>'
 }
 function agents(){
   const children=id=>data.agents.filter(a=>a.parent===id)
@@ -310,19 +298,20 @@ function edited(id){
   return {groups,order:id?order():[groupId,...order()]}
 }
 let saving=false
-async function save(layout){
+async function save(layout,share=false){
   if(saving)return
   saving=true
   project.disabled=true
   el('refresh').disabled=true
   sheet.setAttribute('aria-busy','true')
   try{
-    await api('organize',{id:data.project.id,layout})
+    if(share)await api('share',{id:data.project.id,enabled:!data.shared})
+    else await api('organize',{id:data.project.id,layout})
     closeDetail()
     await loadBoard(false)
   }catch{
     if(sheet.open)el('saveError').textContent='未能保存本地分组，请检查输入后重试。'
-    else{alertText='未能保存排序，请重试';notice()}
+    else{alertText=share?'未能更改共享状态，请重试':'未能保存排序，请重试';notice()}
   }finally{
     saving=false
     sheet.removeAttribute('aria-busy')
@@ -345,6 +334,7 @@ async function handle(button){
   if(!data)return
   if(op==='goto')return go(id)
   if(op==='unassigned')return go('task','free')
+  if(op==='share')return save(null,true)
   if(op==='filter'){
     filter=id
     for(const chip of document.querySelectorAll('.chip'))chip.classList.toggle('chosen',chip===button)

@@ -4,12 +4,12 @@
 
 ## 安装
 
-需要 Orca 1.4.318 或兼容的新版本、本机 Orca CLI 和 Git。已在 Windows 上测试。安装发布版无需另行安装 npm 依赖。
+需要 Orca 1.4.318 或兼容的新版本、本机 Orca CLI 和 Git。已在 Windows 上测试。看板可独立使用。可选的 MCP 服务需要 Node.js 20 或更高版本。
 
 1. 在 Orca 打开「设置 → 插件 → 添加插件 → 从 Git URL 安装」，粘贴下方地址。也可以在社区目录中搜索 `boge-si.project-board`。
 
    ```text
-   https://github.com/boge-si/orca-project-board#v0.1.0
+   https://github.com/boge-si/orca-project-board#v0.2.0
    ```
 
 2. 核对发布者 `boge-si` 和仓库地址，阅读权限再决定是否安装。插件会以当前用户权限运行本机代码，读取工作区、智能体状态和历史会话统计，保存本地设置。详见下文「权限和实现」。
@@ -18,8 +18,33 @@
 也可以从终端安装。首次执行会列出权限和带本次审批指纹的命令，核对无误后按 Orca 的提示完成安装。
 
 ```powershell
-orca plugin install boge-si/orca-project-board@v0.1.0 --json
+orca plugin install boge-si/orca-project-board@v0.2.0 --json
 ```
+
+## 本机只读 MCP 服务
+
+英文客户端配置见 [MCP setup and privacy](MCP.md)。服务名为 `io.github.boge-si/orca-project-board`，通过标准输入输出通信，不监听网络端口。先启动 Orca 并打开项目，再选一种接入方式。
+
+- **Orca** 在「设置 → MCP 服务器 → 来自插件」中找到 `orca-project-board`，为需要的智能体启用。首次运行需要 npx 下载固定版本的发行包。
+- **支持 MCPB 的客户端** 从 [v0.2.0 发布页](https://github.com/boge-si/orca-project-board/releases/tag/v0.2.0) 下载并安装 `.mcpb`。
+- **其他 MCP 客户端** 在配置中加入下列条目。客户端若不能直接启动 Windows 上的 npx，可用 [本地 Node 启动方式](MCP.md)。
+
+```json
+{
+  "mcpServers": {
+    "orca-project-board": {
+      "command": "npx",
+      "args": ["--yes", "https://github.com/boge-si/orca-project-board/releases/download/v0.2.0/orca-project-board-mcp-0.2.0.tgz"]
+    }
+  }
+}
+```
+
+可以问智能体「列出我的本机项目，查看某个项目的里程碑、阻塞任务和未合并分支」。客户端可用 `list_projects` 获取项目 ID，再调用 `get_project_overview`、`list_milestones`、`list_tasks`、`list_agents`、`list_worktrees` 或 `get_project_alerts`。
+
+**共享范围** 启用 MCP 后，客户端可以查询 Orca 中可见的所有本机项目，读取项目名称、任务和自动里程碑标题、分支、状态和协作关系。服务不返回聊天正文、任务结果、工作区路径或文件清单。标题本身也可能包含敏感信息。MCP 客户端可能将结果发送给其模型提供方，请只为可信客户端启用。
+
+**手动分组** 每个项目默认关闭共享。在看板「里程碑」底部点击「开启共享」，看板会把本项目的分组、任务关联、排序、截止日期和验收状态写入用户主目录 `.orca-project-board/shared/`，更改分组时更新。选择「关闭共享」删除该项目的共享副本，原分组保留。请在卸载插件前关闭共享，卸载不会清理主目录中的副本。MCP 只读取这份副本，不访问插件的私有存储。
 
 ## 使用
 
@@ -74,13 +99,18 @@ npm.cmd ci --ignore-scripts
 npm.cmd run check
 npm.cmd test
 npm.cmd run test:panel
+npm.cmd run test:mcp
 orca plugin test . --json
 npm.cmd run build
+npm.cmd run build:mcp
+npm.cmd run test:live
 orca plugin check ./dist/project-board --json
 orca plugin inspect ./dist/project-board --json
 ```
 
 核心测试覆盖数据隔离、重复派发、父会话、归组和用量。面板测试用 jsdom 运行原始脚本，用测试桥接数据检查界面交互。实际主机上的数据读取和渲染需要另行在 Orca 面板核对。
+
+`test:live` 在运行中的 Orca 上用真实客户端调用全部七个工具，默认核对第一个可见项目，可通过环境变量 `BOARD_TEST_PROJECT` 指定项目名。构建结果位于 `dist/release/`。注册工作流只接受手动选定的版本标签，核对发行包摘要后通过 GitHub OIDC 发布。
 
 ## 许可证
 
