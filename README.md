@@ -1,12 +1,37 @@
-# 项目看板
+# Orca 项目看板
+
+把多个本机项目的里程碑、编排任务、智能体与子会话、工作树和待办集中在一个 Orca 侧栏里。项目数据只读，分组留在本机。
+
+## 安装
+
+需要 Orca 1.4.318 或兼容的新版本、本机 Orca CLI 和 Git。已在 Windows 上测试。安装发布版无需另行安装 npm 依赖。
+
+1. 在 Orca 打开「设置 → 插件 → 添加插件 → 从 Git URL 安装」，粘贴下方地址。也可以在社区目录中搜索 `boge-si.project-board`。
+
+   ```text
+   https://github.com/boge-si/orca-project-board#v0.1.0
+   ```
+
+2. 核对发布者 `boge-si` 和仓库地址，阅读权限再决定是否安装。插件会以当前用户权限运行本机代码，读取工作区、智能体状态和历史会话统计，保存本地设置。详见下文「权限和实现」。
+3. 在右侧栏打开「项目看板」，选择一个已由 Orca 管理的本机项目。
+
+也可以从终端安装。首次执行会列出权限和带本次审批指纹的命令，核对无误后按 Orca 的提示完成安装。
+
+```powershell
+orca plugin install boge-si/orca-project-board@v0.1.0 --json
+```
+
+## 使用
 
 在 Orca 右侧栏打开 **项目看板**，用顶部下拉框选择本机项目。看板记住上次手动选择的项目。首次打开优先匹配当前工作区，其次选择最近活跃的项目。面板可见时每 30 秒更新一次，编辑里程碑、查看详情或在搜索框中输入时暂停更新。右上角刷新按钮会重新读取项目列表。
 
 也可以在本机终端打开已安装的面板。
 
 ```powershell
-orca plugin open local.project-board --panel project-board --json
+orca plugin open boge-si.project-board --panel project-board --json
 ```
+
+从本地文件夹安装的版本使用 `local.project-board`。它与 GitHub 安装版的插件标识不同，本地整理记录按标识分开保存。
 
 ## 从哪里看
 
@@ -56,3 +81,7 @@ orca plugin inspect ./dist/project-board --json
 ```
 
 核心测试覆盖数据隔离、重复派发、父会话、归组和用量。面板测试用 jsdom 运行原始脚本，用测试桥接数据检查界面交互。实际主机上的数据读取和渲染需要另行在 Orca 面板核对。
+
+## 许可证
+
+本项目使用 [MIT 许可证](LICENSE)。分发本软件或其实质性部分时请保留原版权和许可声明。

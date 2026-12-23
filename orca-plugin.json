@@ -3,6 +3,8 @@
   "id": "project-board",
   "name": "项目看板",
   "version": "0.1.0",
+  "license": "MIT",
+  "repository": "https://github.com/boge-si/orca-project-board",
   "description": "按本机项目查看里程碑、任务、智能体协作、工作树和待办，仅在本地保存分组。",
   "engines": {
     "orca": ">=1.4.318"
