@@ -206,14 +206,12 @@ export function linkBoard(input:Inputs) {
     agent.primaryTaskId=winner.task.id
     const attempt=winner.attempt
     if(attempt){
-      agent.model=attempt.model||undefined
-      agent.role=attempt.role||undefined
-      agent.liveness=attempt.liveness||undefined
-      agent.livenessObservedAt=attempt.livenessObservedAt||undefined
-      agent.livenessSource=attempt.livenessSource||undefined
-      agent.stage=attempt.stage||undefined
-      agent.attention=attempt.attention||undefined
-      agent.nextAction=attempt.nextAction||undefined
+      // Orca validates the raw response. Omit missing fields and clear any stale telemetry.
+      for(const key of ['model','role','liveness','livenessObservedAt','livenessSource','stage','attention','nextAction'] as const){
+        const value=attempt[key]
+        if(value===undefined||value==='') delete agent[key]
+        else Object.assign(agent,{[key]:value})
+      }
     }
   }
 

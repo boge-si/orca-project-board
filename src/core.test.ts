@@ -1,5 +1,6 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
+import * as z from 'zod/v4'
 import {
   LAYOUT_SCHEMA_VERSION,
   linkBoard,
@@ -122,6 +123,25 @@ test('v0.3 ID 优先关联任务与会话，唯一标题回退标记为推断，
   assert.equal(matchedAgent.attention?.requiresAction,true)
   assert.equal(b.parents[0].paused,true)
   assert.equal(b.parents[0].specialty,'总控协调')
+})
+
+test('v0.3 当前派发缺失的遥测字段必须从原始看板中省略，不能沿用旧值',()=>{
+  const input=fixture()
+  const stale={
+    model:'old',role:'worker',liveness:'exited',livenessObservedAt:1000,
+    livenessSource:'resource_release',stage:'failed',
+    attention:{requiresAction:true,categories:['failed']},nextAction:'retry'
+  }
+  Object.assign(input.spaces[0].agents[0],stale)
+  Object.assign(input.assignments[1],stale)
+  input.tasks[0].current='new'
+  const board=linkBoard(input)
+  const agent=board.agents[0]
+  assert.equal(agent.primaryTaskId,'t1')
+  assert.ok(z.json().safeParse(board).success,'Orca 校验原始对象，不能含有 undefined')
+  for(const key of Object.keys(stale)) assert.equal(Object.hasOwn(agent,key),false,key)
+  assert.equal(board.tasks[0].attempts[1].model,'old')
+  assert.equal(input.spaces[0].agents[0].model,'old')
 })
 
 test('v0.3 schemaVersion 与 v0.2 向上升级及回滚兼容',()=>{

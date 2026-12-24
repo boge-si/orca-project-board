@@ -3,6 +3,7 @@ import {StdioClientTransport} from '@modelcontextprotocol/client/stdio'
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {unzipSync} from 'fflate'
+import * as z from 'zod/v4'
 import {catalog,collect} from '../src/reader.ts'
 import {isCompletedStatus} from '../src/core.ts'
 import activate from '../src/worker.ts'
@@ -69,6 +70,7 @@ try{
     storage:{async get(){return undefined},async set(){},async delete(){}}
   })
   const panelSnap=await handlers.get('board')({id:targetProject.id})
+  assert.ok(z.json().safeParse(panelSnap).success,'board handler must return a raw JSON value')
   assert.equal(panelSnap.tasks.length,overview.tasks,'panel board vs MCP tasks parity')
   assert.equal(panelSnap.tasks.filter(t=>isCompletedStatus(t.status)).length,overview.completed,'panel board vs MCP completed parity')
   assert.equal(panelSnap.dispatchCount,overview.dispatches,'panel board vs MCP dispatches parity')
