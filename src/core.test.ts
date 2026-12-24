@@ -298,7 +298,7 @@ test('v0.3 R1/R2 关闭共享 rm EPERM 不改旗标、保存读共享 EIO 不推
   assert.ok(published,'shared copy still exists')
   failRm=false
 
-  // F2: storage.set('share-p-r12', false) throws EIO AFTER rm succeeded -> restores shared file atomically!
+  // F2/G1: storage.set('share-p-r12', false) throws EIO AFTER rm succeeded -> restores ONLY prevRaw (never private layout!)
   let failShareSet=true
   const storageEio={
     ...storage,
@@ -307,13 +307,17 @@ test('v0.3 R1/R2 关闭共享 rm EPERM 不改旗标、保存读共享 EIO 不推
       return storage.set(k,v)
     }
   }
-  await assert.rejects(()=>setProjectSharing(storageEio,'p-r12',false,publishFn),/EIO/)
-  assert.equal(map.get('share-p-r12'),true,'F2: share flag stays true on storage.set EIO')
-  assert.ok(published,'F2: deleted shared copy restored atomically after storage.set EIO')
+  const snapHooks={
+    readRaw:async()=>published?JSON.stringify(published):null,
+    restoreRaw:async(_id:string,raw:string)=>{published=JSON.parse(raw)}
+  }
+  await assert.rejects(()=>setProjectSharing(storageEio,'p-r12',false,publishFn,snapHooks),/EIO/)
+  assert.equal(map.get('share-p-r12'),true,'F2/G1: share flag stays true on storage.set EIO')
+  assert.ok(published,'F2/G1: deleted shared copy restored atomically from prevRaw after storage.set EIO')
   assert.equal(published.groups[0].name,'retried-ok')
 
   failShareSet=false
-  await setProjectSharing(storageEio,'p-r12',false,publishFn)
+  await setProjectSharing(storageEio,'p-r12',false,publishFn,snapHooks)
   assert.equal(map.get('share-p-r12'),false)
   assert.equal(published,null,'retry unshare deletes shared file cleanly')
 })
@@ -494,6 +498,23 @@ test('v0.3 B7 collect 独立槽位与完成顺序无关，且 history 单工作�
   assert.equal(hWs.workspaceListTruncated,true)
   assert.ok(bWs.warnings.some((w:string)=>w.includes('工作区索引列表不完整')))
   assert.ok(!bWs.warnings.some((w:string)=>w.includes('100 条')))
+
+  // Polish: when BOTH workspace.list AND per-worktree sessions are truncated, BOTH warnings are surfaced
+  const bothTruncOrca={
+    host:{
+      has:()=>true,
+      async call(method:string,params:any){
+        if(method==='workspace.list') return {workspaces:[{id:'w1',path:'C:/r1',hostId:'local'}],truncated:true}
+        return {sessions:[{sessionId:'s1',agent:'codex',workspaceId:params.workspaceId,messageCount:2,totalTokens:50}],truncated:true}
+      }
+    }
+  } as any
+  const bBoth={trees:[{id:'t1',path:'C:/r1'}],warnings:[],modules:{}} as any
+  const hBoth=await history(bothTruncOrca,bBoth)
+  assert.equal(hBoth.truncated,true)
+  assert.equal(hBoth.workspaceListTruncated,true)
+  assert.ok(bBoth.warnings.some((w:string)=>w.includes('100 条')),'100-session cap warning present')
+  assert.ok(bBoth.warnings.some((w:string)=>w.includes('工作区索引列表不完整')),'workspace-list truncation warning ALSO present')
 })
 
 test('v0.3 Windows orca.cmd shim 回退与错误分类',async()=>{

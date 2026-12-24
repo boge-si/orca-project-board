@@ -4,7 +4,7 @@ import {mkdtempSync,readdirSync,readFileSync,rmSync,writeFileSync,mkdirSync} fro
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {createHash} from 'node:crypto'
-import {publishLayout,readSharedLayout,sharedLayout} from '../src/sharing.ts'
+import {publishLayout,readSharedLayout,readSharedRaw,sharedLayout} from '../src/sharing.ts'
 import {inspectSharedHealth,setProjectSharing} from '../src/worker.ts'
 import {cachedCollect,clearQueryCache,label,present,tools} from '../mcp/queries.ts'
 
@@ -300,14 +300,14 @@ test('v0.3 single-flight short-TTL snapshot cache deduplicates concurrent MCP bu
   clearQueryCache()
 })
 
-test('v0.3 F2 real-file unshare storage.set EIO restores disk file atomically so MCP stays shared',async()=>{
-  const dir=mkdtempSync(join(tmpdir(),'board-f2-'))
+test('v0.3 F2/G1 unshare EIO safety across all 3 preconditions (a: already closed, b: missing file, c: existing file)',async()=>{
+  const dir=mkdtempSync(join(tmpdir(),'board-g1-'))
   const key=process.platform==='win32'?'USERPROFILE':'HOME'
   const previous=process.env[key]
   process.env[key]=dir
   try{
     const store=new Map()
-    store.set('layout-p',{schemaVersion:1,revision:1,...layout})
+    const privateAfterOff={schemaVersion:1,revision:2,groups:[{id:'local-priv',name:'PRIVATE_AFTER_OFF',accepted:false,due:'',tasks:[]}],order:['local-priv']}
     let failUnshareFlag=false
     const storage={
       async get(k){return store.get(k)},
@@ -317,25 +317,50 @@ test('v0.3 F2 real-file unshare storage.set EIO restores disk file atomically so
       },
       async delete(k){store.delete(k)}
     }
-    await setProjectSharing(storage,'p',true)
-    assert.deepEqual((await readSharedLayout('p')).layout,{schemaVersion:1,revision:1,...layout})
 
-    // storage.set('share-p', false) throws EIO after rm succeeded -> disk file MUST be restored!
+    // (a) Already closed (share-p=false) + no file + EIO after Panel A saved PRIVATE_AFTER_OFF:
+    // stale Panel B repeat-off MUST return idempotently with ZERO file created and MCP list_milestones stays automatic/0 local groups!
+    store.set('share-p',false)
+    store.set('layout-p',privateAfterOff)
+    failUnshareFlag=true
+    const repeatRes=await setProjectSharing(storage,'p',false)
+    assert.deepEqual(repeatRes,{shared:false})
+    assert.equal(await readSharedRaw('p'),null,'(a) no shared file created on repeat-off')
+    const msView=present('list_milestones',{},p,{...board,items:[]},await sharedLayout('p'))
+    assert.equal(msView.milestoneSource,'automatic')
+    assert.equal(msView.total,0)
+    assert.ok(!JSON.stringify(msView).includes('PRIVATE_AFTER_OFF'),'(a) PRIVATE_AFTER_OFF never leaked to MCP')
+
+    // (b) Flag true + shared file externally deleted + storage.set EIO -> MUST NOT publish private layout, stays degraded/missing!
+    store.set('share-p',true)
+    assert.equal(await readSharedRaw('p'),null)
+    await assert.rejects(()=>setProjectSharing(storage,'p',false),/EIO/)
+    assert.equal(store.get('share-p'),true)
+    assert.equal(await readSharedRaw('p'),null,'(b) private layout NOT published when file was already missing')
+    const missingHealth=await inspectSharedHealth('p',true,false)
+    assert.equal(missingHealth.ok,false)
+    assert.match(missingHealth.warning,/共享副本缺失/)
+
+    // (c) Flag true + real file exists + storage.set EIO -> byte-identical prevRaw restored, flag/disk/MCP consistent at shared=true, retry closes cleanly!
+    failUnshareFlag=false
+    store.set('layout-p',{schemaVersion:1,revision:1,...layout})
+    await setProjectSharing(storage,'p',true)
+    const beforeBytes=await readSharedRaw('p')
+    assert.ok(beforeBytes)
+    // Even if private layout was later modified differently, EIO restore MUST restore exact beforeBytes (not private layout)
+    store.set('layout-p',privateAfterOff)
     failUnshareFlag=true
     await assert.rejects(()=>setProjectSharing(storage,'p',false),/EIO/)
     assert.equal(store.get('share-p'),true)
-    assert.deepEqual((await readSharedLayout('p')).layout,{schemaVersion:1,revision:1,...layout},'disk file restored after EIO')
+    assert.equal(await readSharedRaw('p'),beforeBytes,'(c) byte-identical prevRaw restored after EIO')
+    assert.ok(!(await readSharedRaw('p')).includes('PRIVATE_AFTER_OFF'))
 
     // Retry after EIO clears deletes file and sets share-p=false
     failUnshareFlag=false
     await setProjectSharing(storage,'p',false)
     assert.equal(store.get('share-p'),false)
+    assert.equal(await readSharedRaw('p'),null)
     assert.equal((await readSharedLayout('p')).layout,null)
-
-    // F2 part 2: share flag is true yet file is missing on disk -> inspectSharedHealth surfaces degraded warning!
-    const missingHealth=await inspectSharedHealth('p',true,false)
-    assert.equal(missingHealth.ok,false)
-    assert.match(missingHealth.warning,/共享副本缺失/)
   }finally{
     if(previous==null)delete process.env[key]
     else process.env[key]=previous

@@ -117,10 +117,12 @@ export async function history(orca:OrcaWorkerApi,board:Snapshot,signal?:AbortSig
     if(sessionCapTruncated){
       partial=true
       board.warnings.push('会话统计范围不完整（单工作区最多读取 100 条）')
-    }else if(workspaceListTruncated){
+    }
+    if(workspaceListTruncated){
       partial=true
       board.warnings.push('工作区索引列表不完整，部分工作区历史统计可能缺失')
-    }else if(missingTrees>0&&failedTrees===0){
+    }
+    if(!sessionCapTruncated&&!workspaceListTruncated&&missingTrees>0&&failedTrees===0){
       partial=true
       board.warnings.push('部分工作区未匹配到历史会话索引')
     }
@@ -223,11 +225,17 @@ export async function saveOrganizedLayout(
   })
 }
 
+export type SharedSnapshotHooks={
+  readRaw?:(id:string)=>Promise<string|null>
+  restoreRaw?:(id:string,raw:string)=>Promise<void>
+}
+
 export async function setProjectSharing(
   storage:OrcaWorkerApi['storage'],
   projectId:string,
   enabled:boolean,
-  publishFn:typeof publishLayout=publishLayout
+  publishFn:typeof publishLayout=publishLayout,
+  snapshotHooks?:SharedSnapshotHooks
 ){
   return withProjectLock(projectId,async()=>{
     if(enabled){
@@ -241,16 +249,23 @@ export async function setProjectSharing(
         throw error
       }
     }else{
-      // Capture previous shared copy BEFORE rm so if storage.set(share-<id>, false) fails (e.g. EIO),
-      // we atomically restore the deleted shared copy so disk, flag, and MCP stay consistent at shared=true.
-      const prevRaw=publishFn===publishLayout ? await readSharedRaw(projectId).catch(()=>null) : null
-      const prevStored=prevRaw===null ? await readStoredLayout(storage,projectId).catch(()=>null) : null
-      await publishFn(projectId,null)
+      // Read current share flag and existing shared bytes BEFORE deleting.
+      // readRaw returns null ONLY on ENOENT (real read errors propagate).
+      // NEVER read or publish private layout during unshare recovery!
+      const currentShared=(await storage.get(sharingKey(projectId)))===true
+      const readRaw=snapshotHooks?.readRaw ?? (publishFn===publishLayout ? readSharedRaw : undefined)
+      const restoreRaw=snapshotHooks?.restoreRaw ?? (publishFn===publishLayout ? restoreSharedRaw : undefined)
+      const prevRaw=readRaw ? await readRaw(projectId) : null
+      if(!currentShared && prevRaw===null){
+        return {shared:false}
+      }
+      if(prevRaw!==null || publishFn!==publishLayout){
+        await publishFn(projectId,null)
+      }
       try{
         await storage.set(sharingKey(projectId),false)
       }catch(error){
-        if(prevRaw!==null) await restoreSharedRaw(projectId,prevRaw).catch(()=>{})
-        else if(prevStored&&!prevStored.corrupt) await publishFn(projectId,prevStored.layout).catch(()=>{})
+        if(prevRaw!==null && restoreRaw) await restoreRaw(projectId,prevRaw).catch(()=>{})
         throw error
       }
     }

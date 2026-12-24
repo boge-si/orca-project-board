@@ -381,16 +381,20 @@ function home(){
     (urgent.length||data.warnings.length?'':hint('当前没有待决策或阻塞的事项。'))+
     (pendingList.slice(0,3).map(todoRow).join('')||empty('暂无提醒'))+'</section></div></div>'
 }
+function historyScopeNotes(){
+  const notes=[]
+  if(data.historyTruncated) notes.push('已触发 100 条/工作区上限，统计可能不完整。')
+  if(data.workspaceListTruncated) notes.push('工作区索引列表不完整，部分工作区历史可能未计入。')
+  if(!notes.length&&data.modules?.history&&!data.modules.history.ok&&data.modules.history.partial){
+    notes.push('部分工作区历史不可读，仅统计可用工作区。')
+  }
+  return notes.length?(' '+notes.join(' ')):''
+}
 function usageSummary(){
   const records=data.usage.filter(s=>s.tokens!=null)
   const tokens=records.length?records.reduce((n,s)=>n+s.tokens,0):null
   const all=data.usage.reduce((n,s)=>n+s.count,0)
-  const histPartialFail=data.modules?.history&&!data.modules.history.ok&&data.modules.history.partial
-  const truncNote=data.historyTruncated
-    ?' 已触发 100 条/工作区上限，统计可能不完整。'
-    :(data.workspaceListTruncated
-      ?' 工作区索引列表不完整，部分工作区历史可能未计入。'
-      :(histPartialFail?' 部分工作区历史不可读，仅统计可用工作区。':''))
+  const truncNote=historyScopeNotes()
   const uniqueAgents=[...dedupedAgents().values()]
   return '<div class="stats">'+
     '<div><strong>'+uniqueAgents.filter(a=>a.parent).length+'</strong><small>子会话</small></div>'+
@@ -940,7 +944,7 @@ function agents(){
     '<div id="agentBody">'+renderAgentViewContent(res)+'</div>'+
     '<section>'+title('工作区用量')+data.usage.map(u=>btn('tree',u.id,'<span class="fill">'+esc(treeById(u.id)?.name)+
       '<small>'+u.count+' 个历史会话 · '+num(u.messages)+' 条消息</small></span><b>'+num(u.tokens)+' Token</b>','row')).join('')+
-    hint('每个工作区最多读取最近 100 个历史会话。没有记录时显示 —，不估算费用。'+(data.historyTruncated?' 当前已触发 100 条截断上限。':(data.workspaceListTruncated?' 当前工作区索引列表不完整。':(data.modules?.history&&!data.modules.history.ok&&data.modules.history.partial?' 部分工作区历史暂不可读。':''))))+'</section>'
+    hint('每个工作区最多读取最近 100 个历史会话。没有记录时显示 —，不估算费用。'+historyScopeNotes())+'</section>'
 }
 
 function updateAgentBody(){

@@ -520,19 +520,23 @@ try{
   assert.ok(select('#agentBody [data-cycle-truncated="true"]'),'hierarchy view truncates cycle back-edges')
   assert.ok(select('#agentBody').textContent.includes('父节点缺失'),'hierarchy view badges missing parent')
 
-  // Large-graph safety (75 agents -> capped at 48 with expand button)
-  const largeSnap=makeDegradedSnapshot({
+  // Polish: when BOTH historyTruncated AND workspaceListTruncated are true, panel shows BOTH warnings
+  const bothTruncSnap=makeDegradedSnapshot({
     project:third,
+    historyTruncated:true,
+    workspaceListTruncated:true,
     agents:makeLargeGraphAgents(75),
     parents:[{id:'ext-coord',name:'大项目协调者'}],
     tasks:[],items:[],
     trees:[{id:'w1',name:'main',branch:'main',main:true,path:'C:/r',state:'active',updated:Date.now(),terminals:0,git:null}]
   })
-  largeSnap.stages=[]
-  largeSnap.alerts=[]
-  boardOverride=largeSnap
+  bothTruncSnap.stages=[]
+  bothTruncSnap.alerts=[]
+  boardOverride=bothTruncSnap
   click('#refresh')
   await settle()
+  assert.ok(select('#view').textContent.includes('100 条/工作区上限'),'both-truncated shows 100-session cap warning')
+  assert.ok(select('#view').textContent.includes('工作区索引列表不完整'),'both-truncated ALSO shows workspace-list truncation warning')
   click(op('agent-view','graph'))
   assert.ok(select('.graph-cap'),'large graph cap banner shown')
   assert.equal(selectAll('.g-node[data-node-kind="agent"]').length,48,'capped to 48 agents')
