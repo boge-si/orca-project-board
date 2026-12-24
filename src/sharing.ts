@@ -1,7 +1,7 @@
 import {createHash,randomBytes} from 'node:crypto'
 import {homedir} from 'node:os'
 import {join} from 'node:path'
-import {readFile,writeFile,mkdir,rm,rename} from 'node:fs/promises'
+import {readFile,writeFile,mkdir,rm,rename,stat} from 'node:fs/promises'
 import {readLayout,type Layout} from './core.ts'
 
 const location=()=>join(homedir(),'.orca-project-board','shared')
@@ -12,6 +12,7 @@ function file(id:string){
 export type SharedLayoutRead={
   layout:Layout|null
   corrupt:boolean
+  updatedAt:number|null
   warning?:string
 }
 
@@ -25,13 +26,20 @@ const RETRYABLE_RENAME=new Set(['EPERM','EACCES','EBUSY'])
 const sleep=(ms:number)=>new Promise(resolve=>setTimeout(resolve,ms))
 
 export async function readSharedLayout(id:string):Promise<SharedLayoutRead>{
+  const target=file(id)
+  let mtimeMs:number|null=null
   try{
-    const text=await readFile(file(id),'utf8')
-    return {layout:readLayout(JSON.parse(text)),corrupt:false}
+    const [text,info]=await Promise.all([readFile(target,'utf8'),stat(target).catch(()=>null)])
+    mtimeMs=info?.mtimeMs?Math.round(info.mtimeMs):null
+    return {layout:readLayout(JSON.parse(text)),corrupt:false,updatedAt:mtimeMs}
   }catch(error){
     const code=(error as NodeJS.ErrnoException)?.code
-    if(code==='ENOENT') return {layout:null,corrupt:false}
-    return {layout:null,corrupt:true,warning:'共享里程碑文件已损坏或版本不兼容，已回退为自动里程碑'}
+    if(code==='ENOENT') return {layout:null,corrupt:false,updatedAt:null}
+    if(mtimeMs==null){
+      const info=await stat(target).catch(()=>null)
+      mtimeMs=info?.mtimeMs?Math.round(info.mtimeMs):null
+    }
+    return {layout:null,corrupt:true,updatedAt:mtimeMs,warning:'共享里程碑文件已损坏或版本不兼容，已回退为自动里程碑'}
   }
 }
 

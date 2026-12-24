@@ -61,6 +61,34 @@ const api = (method,payload={}) => window.orca.plugin.request(method,payload,{ti
 const prefsKey = 'activeProject'
 const MAX_GRAPH_AGENTS = 48
 
+// Redact local filesystem paths in Relationship Graph labels, tooltips, and reasons (keeping /api-like routes intact).
+const GRAPH_PATH_BOUNDARY='(?:^|[\\s"\'(=:：，,;；(（\\[【])'
+const GRAPH_OS_ROOTS='Users|home|etc|var|tmp|opt|root|proc|sys|mnt|srv|usr|bin|sbin|dev|lib|boot|run|media|Library|Volumes|Applications|System|private|workspace|workspaces|data|repos|projects'
+const GRAPH_OS_PATH_RE=new RegExp(GRAPH_PATH_BOUNDARY+'\\/(?:'+GRAPH_OS_ROOTS+')(?:\\/|$)')
+const GRAPH_TRAVERSAL_RE=new RegExp('(?:^|[\\s"\'(=/\\\\:：，,;；(（\\[【])\\.\\.(?:[\\\\/]|$)')
+const GRAPH_HOME_REL_RE=new RegExp(GRAPH_PATH_BOUNDARY+'~[\\\\/]')
+const GRAPH_UNC_SLASH_RE=/(?<!:)\/\/[^\s/]+\/[^\s/]+/
+const GRAPH_DRIVE_OR_FILE_RE=/(?:(?:^|[^A-Za-z0-9_])[A-Za-z]:[\\/]|\\\\[^\s\\]+|file:\/\/)/i
+function redactGraphText(s){
+  const str=String(s??'')
+  if(!str) return ''
+  return (GRAPH_DRIVE_OR_FILE_RE.test(str)||GRAPH_UNC_SLASH_RE.test(str)||GRAPH_HOME_REL_RE.test(str)||GRAPH_TRAVERSAL_RE.test(str)||GRAPH_OS_PATH_RE.test(str))
+    ? '[路径已省略]'
+    : str
+}
+
+// Deterministic opaque key for graph DOM attributes (never leaks raw orcaSessionId/paneKey/paths into SVG attributes).
+function opaqueGraphKey(logicalKey){
+  let h1=0x811c9dc5, h2=0x01000193
+  const str=String(logicalKey)
+  for(let i=0;i<str.length;i++){
+    const c=str.charCodeAt(i)
+    h1=Math.imul(h1^c,0x01000193)>>>0
+    h2=Math.imul(h2^(c+i),0x85ebca6b)>>>0
+  }
+  return 'gn-'+h1.toString(16).padStart(8,'0')+h2.toString(16).padStart(8,'0')
+}
+
 function elapsed(ts){
   if(!ts||ts<=0) return ''
   const diff=Math.max(0,Date.now()-ts)
@@ -75,60 +103,140 @@ function truncateText(str,max){
   const s=String(str||'')
   return s.length>max?s.slice(0,max-1)+'…':s
 }
+// CJK-aware visual width truncation (wide CJK glyphs count as 2 units, ASCII as 1) so SVG labels stay inside box width.
+function truncateVisual(str,maxUnits){
+  const s=String(str||'')
+  let used=0, out=''
+  for(const ch of s){
+    const w=ch.codePointAt(0)>0x2e7f?2:1
+    if(used+w>maxUnits) return out+'…'
+    out+=ch
+    used+=w
+  }
+  return out
+}
 
-let data=null, page='home', query='', filter='all', seq=0, refreshing=false, alertText='', modalTrail=[]
+function cssEscapeAttr(val){
+  return String(val??'').replace(/\\/g,'\\\\').replace(/"/g,'\\"')
+}
+
+let data=null, page='home', query='', filter='all', seq=0, projectsSeq=0, refreshing=false, alertText='', modalTrail=[]
 let activeProjectId='', lastSuccessAt=0, moduleLastSuccess={}, pendingRefresh=false, dirtyEdit=false
 let agentFilter='all', agentProvider='', agentTree='', agentQuery='', agentView='tree', graphCompact=false, graphShowAll=false
-let selectedGraphNode='', selectedAgentId=''
+let selectedGraphKey='', selectedAgentId=''
 let pinnedAgentIds=new Set()
 let lastFocusSelector=null, lastFocusElement=null, currentGraphState=null
+let graphNodeLookup=new Map()
 
 const view=el('view'), sheet=el('sheet'), project=el('project')
 const taskById=id=>data?.tasks.find(t=>t.id===id)
 const stageById=id=>data?.stages.find(s=>s.id===id)
 const treeById=id=>data?.trees.find(w=>w.id===id)
 const agentById=id=>data?.agents.find(a=>a.id===id)
-const parentById=id=>(data?.parents||[]).find(p=>p.id===id)||(data?.bots||[]).find(b=>b.id===id||b.name===id)
+function parentById(id){
+  const p=(data?.parents||[]).find(x=>x.id===id)||(data?.bots||[]).find(b=>b.id===id||b.name===id)
+  if(p) return p
+  const botTree=(data?.trees||[]).find(w=>w.bot&&('bot:'+w.bot===id||w.bot===id))
+  if(botTree) return {id,name:botTree.bot,kind:'机器人（元数据缺失）',state:'unknown',missingMeta:true}
+  return null
+}
 const stageFor=id=>data?.stages.find(s=>s.tasks.includes(id))
 const unassigned=()=>data?data.tasks.filter(t=>!stageFor(t.id)):[]
 const jobsFor=a=>data?data.tasks.filter(t=>t.agentId===a.id):[]
-const jobFor=a=>jobsFor(a)[0]
 const currentAttempt=job=>{
   if(!job||!Array.isArray(job.attempts)||!job.attempts.length) return null
   return job.attempts.find(d=>d.id===job.current)||job.attempts[0]
 }
-const agentModel=a=>{
-  for(const j of jobsFor(a)){
-    const m=currentAttempt(j)?.model
-    if(m) return m
-  }
-  return ''
+function parseIsoMs(raw){
+  if(!raw) return 0
+  const s=String(raw)
+  const norm=s.includes('T')?s:s.replace(' ','T')+(/Z|[+-]\d\d:\d\d$/.test(s)?'':'Z')
+  const ms=Date.parse(norm)
+  return Number.isFinite(ms)?ms:0
 }
-const isFailedAgent=a=>Boolean(['failed','interrupted'].includes(a.state)||a.interrupted||a.mainOutcome==='failure'||(a.attention?.categories||[]).includes('failure'))
-const isAttentionAgent=a=>Boolean(need(a.state)||isFailedAgent(a)||a.attention?.requiresAction)
-const isLiveAgent=a=>Boolean(busy(a.state)||a.liveness==='live')
+// Deterministic winning task/dispatch selector (matches src/core.ts selectWinningTask).
+function winningJobFor(a){
+  const jobs=jobsFor(a)
+  if(!jobs.length) return null
+  const ranked=jobs.map(t=>{
+    const attempt=currentAttempt(t)
+    const activeOrAttn=
+      busy(t.status)||need(t.status)||
+      busy(attempt?.state||'')||need(attempt?.state||'')||
+      attempt?.liveness==='live'||Boolean(attempt?.attention?.requiresAction)
+    const tier=activeOrAttn?0:(!good(t.status)?1:2)
+    const ts=Math.max(attempt?.livenessObservedAt||0,parseIsoMs(t.finished),parseIsoMs(t.created))
+    return {task:t,attempt,tier,ts}
+  })
+  ranked.sort((x,y)=>{
+    if(x.tier!==y.tier) return x.tier-y.tier
+    if(x.ts!==y.ts) return y.ts-x.ts
+    const dc=String(y.task.created||'').localeCompare(String(x.task.created||''))
+    if(dc!==0) return dc
+    return String(x.task.id).localeCompare(String(y.task.id))
+  })
+  return {task:ranked[0].task,attempt:ranked[0].attempt}
+}
+function cohesiveTelemetry(a){
+  const win=winningJobFor(a)
+  const att=win?.attempt
+  const hasAttLiveness=Boolean(att&&(att.liveness!==undefined||att.livenessObservedAt!==undefined||att.livenessSource!==undefined))
+  return {
+    job:win?.task||null,
+    attempt:att||null,
+    model:(att&&att.model)||a.model||'',
+    liveness:hasAttLiveness?att.liveness:a.liveness,
+    livenessObservedAt:hasAttLiveness?att.livenessObservedAt:a.livenessObservedAt,
+    livenessSource:hasAttLiveness?att.livenessSource:a.livenessSource,
+    stage:(att&&att.stage)||a.stage||'',
+    attention:(att&&att.attention)||a.attention,
+    nextAction:(att&&att.nextAction)||a.nextAction||''
+  }
+}
+const agentModel=a=>cohesiveTelemetry(a).model
+const isLivenessStale=a=>{
+  const tel=cohesiveTelemetry(a)
+  if(tel.liveness==='stale') return true
+  if(tel.liveness==='live'&&tel.livenessObservedAt>0&&Date.now()-tel.livenessObservedAt>STALE_ACTIVITY_MS) return true
+  return false
+}
+const isFailedAgent=a=>{
+  const tel=cohesiveTelemetry(a)
+  return Boolean(['failed','interrupted'].includes(a.state)||a.interrupted||a.mainOutcome==='failure'||(tel.attention?.categories||[]).includes('failure'))
+}
+const isAttentionAgent=a=>{
+  const tel=cohesiveTelemetry(a)
+  return Boolean(need(a.state)||isFailedAgent(a)||tel.attention?.requiresAction)
+}
+// Stale/unconfirmed liveness=live or terminal work state never counts as 运行中.
+const isLiveAgent=a=>{
+  if(isLivenessStale(a)) return false
+  if(busy(a.state)) return true
+  return false
+}
 const isIdleAgent=a=>Boolean(explicitIdle(a.state)&&!isAttentionAgent(a)&&!isLiveAgent(a))
 const agentTone=a=>isAttentionAgent(a)?'warn':isLiveAgent(a)?'live':good(a.state)?'ok':'neutral'
 
 // Honest separation of Work State vs Connection/Liveness Observation (never fabricates heartbeat or substitutes refresh time).
 function describeLiveness(a){
-  const obsAt=typeof a.livenessObservedAt==='number'&&a.livenessObservedAt>0?a.livenessObservedAt:0
+  const tel=cohesiveTelemetry(a)
+  const obsAt=typeof tel.livenessObservedAt==='number'&&tel.livenessObservedAt>0?tel.livenessObservedAt:0
   const obsTime=obsAt?'观测 '+time(obsAt):''
-  const src=a.livenessSource?(' · '+a.livenessSource):''
-  if(a.liveness==='live'){
+  const src=tel.livenessSource?(' · '+tel.livenessSource):''
+  if(tel.liveness==='live'){
     if(obsAt&&Date.now()-obsAt>STALE_ACTIVITY_MS){
       return {text:'待确认（久未更新）',tone:'warn',detail:obsTime+src}
     }
     return {text:'在线',tone:'live',detail:obsTime+src}
   }
-  if(a.liveness==='stale'){
+  if(tel.liveness==='stale'){
     return {text:'待确认（失联）',tone:'warn',detail:obsTime+src}
   }
-  if(a.liveness==='exited'){
+  if(tel.liveness==='exited'){
     return {text:'已退出',tone:'neutral',detail:obsTime+src}
   }
-  if(a.liveness){
-    return {text:labels[a.liveness]||a.liveness,tone:'neutral',detail:obsTime+src}
+  if(tel.liveness){
+    return {text:labels[tel.liveness]||tel.liveness,tone:'neutral',detail:obsTime+src}
   }
   const lastActivity=a.updated||a.stateStartedAt||0
   if(busy(a.state)&&lastActivity&&Date.now()-lastActivity>STALE_ACTIVITY_MS){
@@ -138,12 +246,13 @@ function describeLiveness(a){
 }
 
 const attentionText=a=>{
+  const tel=cohesiveTelemetry(a)
   const parts=[]
   if(a.interrupted) parts.push('已中断')
   if(a.mainOutcome==='failure') parts.push('执行失败')
-  if(a.attention?.reason) parts.push(a.attention.reason)
-  else if(a.attention?.categories?.length) parts.push(a.attention.categories.map(c=>labels[c]||c).join('/'))
-  if(a.nextAction&&a.nextAction!=='none') parts.push('建议: '+(labels[a.nextAction]||a.nextAction))
+  if(tel.attention?.reason) parts.push(tel.attention.reason)
+  else if(tel.attention?.categories?.length) parts.push(tel.attention.categories.map(c=>labels[c]||c).join('/'))
+  if(tel.nextAction&&tel.nextAction!=='none') parts.push('建议: '+(labels[tel.nextAction]||tel.nextAction))
   return parts.join(' · ')
 }
 const sortAgents=list=>[...list].sort((a,b)=>{
@@ -158,6 +267,13 @@ const sortAgents=list=>[...list].sort((a,b)=>{
 })
 const metric = (value,label,op,id) => btn(op,id,'<strong>'+value+'</strong><span>'+label+'</span>','metric')
 
+function syncHeaderOffset(){
+  const hdr=document.querySelector('header')
+  if(!hdr) return
+  const h=hdr.getBoundingClientRect().height
+  if(h>0) document.documentElement.style.setProperty('--header-h',Math.ceil(h+4)+'px')
+}
+
 function pending(){
   const kinds={overdue:'已过期',decision:'待决策',dirty:'未提交',unmerged:'未合并',behind:'落后上游',ahead:'领先上游',idle_24h:'闲置超 24 小时',attention:'需关注',failure:'失败'}
   return (data?.alerts||[]).map(a=>({...a,label:kinds[a.kind]||labels[a.kind]||a.kind}))
@@ -168,12 +284,13 @@ function hero(){
   const open=data.tasks.filter(t=>busy(t.status)).length
   const actions=pending().filter(a=>a.tone==='warn').length
   const current=data.stages.find(s=>busy(s.state)||need(s.state))||data.stages.find(s=>!s.accepted&&!['closed','canceled','cancelled'].includes(s.state))
+  const uniqueAgentCount=dedupedAgents().size
   const ring='<div class="ring"><svg viewBox="0 0 80 80" aria-hidden="true"><circle cx="40" cy="40" r="34"/><circle cx="40" cy="40" r="34" pathLength="100" stroke-dasharray="'+n+' 100"/></svg><b>'+(total?n+'<small>%</small>':'—')+'</b></div>'
   const headline=total?done+' <span>/ '+total+'</span>':'暂无任务'
   return '<section class="hero"><div class="hero-top">'+ring+'<div><span class="caption">任务完成率</span><div class="score">'+headline+'</div><div class="summary">'+
     open+' 进行中 <i></i> '+actions+' 需处理</div></div><div class="hero-art" aria-hidden="true"></div></div>'+
     (current?btn('stage',current.id,icon('stage')+'<span>'+esc(current.name)+'</span>'+icon('right'),'current'):'')+
-    '<div class="metrics">'+metric(data.tasks.length,'任务','goto','task')+metric(data.agents.length,'项目会话','goto','agent')+
+    '<div class="metrics">'+metric(data.tasks.length,'任务','goto','task')+metric(uniqueAgentCount,'项目会话','goto','agent')+
     metric(data.trees.length,data.project.kind==='git'?'工作树':'工作区','goto','tree')+
     metric(data.stages.length,'里程碑','goto','stage')+'</div></section>'
 }
@@ -193,15 +310,15 @@ function stageRow(s,editing=false){
     badge(state),'row')+move+'</div>'
 }
 function agentRow(a,opts={}){
-  const tree=treeById(a.workspace), jobs=jobsFor(a), primaryJob=jobs[0], stage=primaryJob?stageFor(primaryJob.id):null
-  const model=agentModel(a), dur=elapsed(a.stateStartedAt||a.updated), reason=attentionText(a), liveInfo=describeLiveness(a)
+  const tree=treeById(a.workspace), jobs=jobsFor(a), tel=cohesiveTelemetry(a), primaryJob=tel.job, stage=primaryJob?stageFor(primaryJob.id):null
+  const model=tel.model, dur=elapsed(a.stateStartedAt), reason=attentionText(a), liveInfo=describeLiveness(a)
   const pills=[]
   if(opts.auxiliary) pills.push('<span class="pill">上下文（非命中）</span>')
   if(opts.missingParent) pills.push('<span class="pill warn">父节点缺失</span>')
   if(opts.cyclic) pills.push('<span class="pill warn">循环已截断</span>')
   pills.push('<span class="pill '+liveInfo.tone+'">连接: '+esc(liveInfo.text)+(liveInfo.detail?' · '+esc(liveInfo.detail):'')+'</span>')
   if(a.toolName) pills.push('<span class="pill live">工具 '+esc(a.toolName)+'</span>')
-  else if(a.stage) pills.push('<span class="pill">阶段 '+esc(labels[a.stage]||a.stage)+'</span>')
+  else if(tel.stage) pills.push('<span class="pill">阶段 '+esc(labels[tel.stage]||tel.stage)+'</span>')
   if(dur) pills.push('<span class="pill">停留 '+esc(dur)+'</span>')
   if(reason) pills.push('<span class="pill warn">'+esc(reason)+'</span>')
   if(primaryJob){
@@ -214,7 +331,8 @@ function agentRow(a,opts={}){
   const selected=!opts.auxiliary&&selectedAgentId===a.id
   const cls=['row',selected?'is-selected':'',opts.auxiliary?'auxiliary':''].filter(Boolean).join(' ')
   const dataMark=opts.auxiliary?' data-auxiliary="true"':' data-matched="true"'
-  const rowBtn='<button class="'+cls+'"'+attr('agent',a.id)+dataMark+' data-agent-id="'+esc(a.id)+'"><span class="stamp">'+icon('agent')+'</span><span class="fill"><b>'+esc(a.name)+'</b><small>'+
+  const focusKey='row-agent:'+a.id
+  const rowBtn='<button class="'+cls+'"'+attr('agent',a.id)+dataMark+' data-agent-id="'+esc(a.id)+'" data-focus-key="'+esc(focusKey)+'"><span class="stamp">'+icon('agent')+'</span><span class="fill"><b>'+esc(a.name)+'</b><small>'+
     subline+'</small>'+(pills.length?'<div class="meta-pills">'+pills.join('')+'</div>':'')+'</span>'+badge(a.state)+'</button>'
   if(opts.compact) return rowBtn
   const pinBtn='<button class="pin-btn'+(pinned?' pinned':'')+'"'+attr('agent-pin',a.id)+' aria-pressed="'+(pinned?'true':'false')+'" aria-label="'+(pinned?'取消置顶':'置顶会话')+'" title="'+(pinned?'取消置顶':'置顶会话')+'">'+(pinned?'★':'☆')+'</button>'
@@ -252,8 +370,9 @@ function usageSummary(){
   const tokens=records.length?records.reduce((n,s)=>n+s.tokens,0):null
   const all=data.usage.reduce((n,s)=>n+s.count,0)
   const truncNote=data.historyTruncated?' 已触发 100 条/工作区上限，统计可能不完整。':''
+  const uniqueAgents=[...dedupedAgents().values()]
   return '<div class="stats">'+
-    '<div><strong>'+data.agents.filter(a=>a.parent).length+'</strong><small>子会话</small></div>'+
+    '<div><strong>'+uniqueAgents.filter(a=>a.parent).length+'</strong><small>子会话</small></div>'+
     '<div><strong>'+data.dispatchCount+'</strong><small>派发次数</small></div>'+
     '<div><strong title="'+num(tokens)+'">'+compact(tokens)+'</strong><small>历史 Token</small></div></div>'+
     hint('共读取 '+all+' 个历史会话，'+records.reduce((n,s)=>n+s.recorded,0)+' 个有 Token 记录（未记录记为 —，不估算费用）。'+truncNote)
@@ -296,8 +415,9 @@ function filterAgentsResult(){
     if(agentTree&&a.workspace!==agentTree) return false
     if(q){
       const jobs=jobsFor(a)
+      const tel=cohesiveTelemetry(a)
       const liveInfo=describeLiveness(a)
-      const hay=[a.name,a.id,a.provider,agentModel(a),a.toolName,a.stage,a.liveness,liveInfo.text,attentionText(a),
+      const hay=[a.name,a.id,a.provider,tel.model,a.toolName,tel.stage,tel.liveness,liveInfo.text,attentionText(a),
         treeById(a.workspace)?.name,...jobs.map(j=>j.name),...jobs.map(j=>stageFor(j.id)?.name)].filter(Boolean).join(' ').toLowerCase()
       if(!hay.includes(q)) return false
     }
@@ -306,7 +426,7 @@ function filterAgentsResult(){
   const matchedIds=new Set(matched.map(a=>a.id))
   if(selectedAgentId&&!matchedIds.has(selectedAgentId)){
     selectedAgentId=''
-    if(selectedGraphNode.startsWith('agent:')) selectedGraphNode=''
+    selectedGraphKey=''
   }
   return {allMap,matched,matchedIds,totalUnique:all.length,hasFilters:hasActiveAgentFilters()}
 }
@@ -347,21 +467,22 @@ function renderAgentCards(res){
   if(!res.matched.length) return renderEmptyAgents(res.totalUnique,res.hasFilters)
   const parentIds=new Set((data.parents||[]).map(p=>p.id))
   const cards=res.matched.map(a=>{
-    const tree=treeById(a.workspace), jobs=jobsFor(a), primaryJob=jobs[0], stage=primaryJob?stageFor(primaryJob.id):null
-    const model=agentModel(a), dur=elapsed(a.stateStartedAt||a.updated), reason=attentionText(a), liveInfo=describeLiveness(a)
+    const tree=treeById(a.workspace), tel=cohesiveTelemetry(a), primaryJob=tel.job, stage=primaryJob?stageFor(primaryJob.id):null
+    const model=tel.model, dur=elapsed(a.stateStartedAt), reason=attentionText(a), liveInfo=describeLiveness(a)
     const missingParent=Boolean(a.parent&&!res.allMap.has(a.parent)&&!parentIds.has(a.parent))
     const pinned=pinnedAgentIds.has(a.id), selected=selectedAgentId===a.id
+    const focusKey='card-agent:'+a.id
     const pills=[
       '<span class="pill '+liveInfo.tone+'">连接: '+esc(liveInfo.text)+'</span>',
-      a.toolName?'<span class="pill live">工具 '+esc(a.toolName)+'</span>':(a.stage?'<span class="pill">阶段 '+esc(labels[a.stage]||a.stage)+'</span>':''),
+      a.toolName?'<span class="pill live">工具 '+esc(a.toolName)+'</span>':(tel.stage?'<span class="pill">阶段 '+esc(labels[tel.stage]||tel.stage)+'</span>':''),
       dur?'<span class="pill">停留 '+esc(dur)+'</span>':'',
       missingParent?'<span class="pill warn">父节点缺失</span>':'',
       reason?'<span class="pill warn">'+esc(reason)+'</span>':'',
-      primaryJob?'<span class="pill">任务 '+esc(truncateText(primaryJob.name,20))+(stage?' · '+esc(truncateText(stage.name,12)):'')+'</span>':''
+      primaryJob?'<span class="pill">任务 '+esc(truncateText(primaryJob.name,20))+(stage?' · '+esc(truncateText(stage.name,12)):'')+(primaryJob.agentLinkInferred?'（推断）':'')+'</span>':''
     ].filter(Boolean).join('')
     return '<article class="agent-card'+(selected?' is-selected':'')+'" data-matched="true" data-agent-id="'+esc(a.id)+'">'+
       '<div class="agent-card-top">'+
-        '<button class="agent-card-main"'+attr('agent',a.id)+'><b>'+esc(a.name)+'</b><small>'+word([a.provider,tree?.name,model])+'</small></button>'+
+        '<button class="agent-card-main"'+attr('agent',a.id)+' data-focus-key="'+esc(focusKey)+'"><b>'+esc(a.name)+'</b><small>'+word([a.provider,tree?.name,model])+'</small></button>'+
         '<button class="pin-btn'+(pinned?' pinned':'')+'"'+attr('agent-pin',a.id)+' aria-pressed="'+(pinned?'true':'false')+'" aria-label="'+(pinned?'取消置顶':'置顶会话')+'">'+(pinned?'★':'☆')+'</button>'+
       '</div>'+
       '<div class="meta-pills">'+badge(a.state)+pills+'</div>'+
@@ -447,7 +568,6 @@ function buildRelationshipGraph(res){
   const parentMetaMap=new Map((data.parents||[]).map(p=>[p.id,p]))
   const botByName=new Map((data.bots||[]).map(b=>[b.name.toLowerCase(),b]))
 
-  // Detect cycles and classify agents into main (layer 1) vs subagent (layer 2) vs orphan
   const layerOf=new Map()
   const missingParentSet=new Set()
   const hasChildSet=new Set()
@@ -455,19 +575,16 @@ function buildRelationshipGraph(res){
     if(a.parent&&a.parent!==a.id&&agentMap.has(a.parent)) hasChildSet.add(a.parent)
   }
   const brokenCycleEdges=[]
-  const stateMap=new Map() // 0=unvisited, 1=visiting, 2=done
+  const stateMap=new Map()
 
   function resolveLayer(id,chain){
     if(layerOf.has(id)) return layerOf.get(id)
     const a=agentMap.get(id)
     if(!a) return 1
     const p=a.parent
-    if(!p){
-      layerOf.set(id,1)
-      return 1
-    }
+    if(!p){layerOf.set(id,1);return 1}
     if(p===id){
-      brokenCycleEdges.push({from:'agent:'+id,to:'agent:'+id,kind:'cycle',label:'自环'})
+      brokenCycleEdges.push({from:opaqueGraphKey('agent:'+id),to:opaqueGraphKey('agent:'+id),kind:'cycle',label:'自环'})
       layerOf.set(id,1)
       return 1
     }
@@ -477,14 +594,11 @@ function buildRelationshipGraph(res){
       return 1
     }
     if(chain.has(p)){
-      brokenCycleEdges.push({from:'agent:'+p,to:'agent:'+id,kind:'cycle',label:'循环边已断开'})
+      brokenCycleEdges.push({from:opaqueGraphKey('agent:'+p),to:opaqueGraphKey('agent:'+id),kind:'cycle',label:'循环边已断开'})
       layerOf.set(id,1)
       return 1
     }
-    if(stateMap.get(id)===1){
-      layerOf.set(id,1)
-      return 1
-    }
+    if(stateMap.get(id)===1){layerOf.set(id,1);return 1}
     stateMap.set(id,1)
     const nextChain=new Set(chain)
     nextChain.add(id)
@@ -500,21 +614,22 @@ function buildRelationshipGraph(res){
   const nodeByKey=new Map()
   const edges=[]
   const edgeByPair=new Map()
+  const lookup=new Map()
   const addNode=node=>{
-    if(nodeByKey.has(node.key)) return nodeByKey.get(node.key)
+    if(nodeByKey.has(node.opaqueKey)) return nodeByKey.get(node.opaqueKey)
     nodes.push(node)
-    nodeByKey.set(node.key,node)
+    nodeByKey.set(node.opaqueKey,node)
+    lookup.set(node.opaqueKey,{op:node.op,id:node.id,logicalKey:node.logicalKey})
     return node
   }
-  // Merge duplicate edges strictly by (from -> to) so parallel duplicates never render.
-  const addEdge=(from,to,kind='normal',extra={})=>{
-    const pairKey=from+'->'+to
+  const addEdge=(fromKey,toKey,kind='normal',extra={})=>{
+    const pairKey=fromKey+'->'+toKey
     if(edgeByPair.has(pairKey)){
       const existing=edgeByPair.get(pairKey)
       if(kind==='cycle') existing.kind='cycle'
       return
     }
-    const edge={from,to,kind,...extra}
+    const edge={from:fromKey,to:toKey,kind,...extra}
     edgeByPair.set(pairKey,edge)
     edges.push(edge)
   }
@@ -522,81 +637,102 @@ function buildRelationshipGraph(res){
   for(const a of visibleAgents){
     const tree=treeById(a.workspace)
     const jobs=jobsFor(a)
-    const model=agentModel(a)
-    const dur=elapsed(a.stateStartedAt||a.updated)
+    const tel=cohesiveTelemetry(a)
+    const dur=elapsed(a.stateStartedAt)
     const liveInfo=describeLiveness(a)
     const isAux=contextIds.has(a.id)
     const missingParent=missingParentSet.has(a.id)
-    const standaloneOrphan=!a.parent&&!tree?.bot&&!hasChildSet.has(a.id)&&!jobs.length
+    const standaloneOrphan=!a.parent&&!tree?.bot&&!hasChildSet.has(a.id)&&(!jobs.length||isAux)
     const isOrphan=missingParent||standaloneOrphan
     const col=layerOf.get(a.id)||1
-    const agentKey='agent:'+a.id
+    const logicalKey='agent:'+a.id
+    const agentOKey=opaqueGraphKey(logicalKey)
+    const safeName=redactGraphText(a.name)
+    const safeReason=redactGraphText(attentionText(a))
+    const safeTool=redactGraphText(a.toolName)
+    const safeTree=redactGraphText(tree?.name)
+    const safeModel=redactGraphText(tel.model)
     const tipParts=[
-      a.name,
+      safeName,
       isAux?'非命中上下文祖先':'',
       '工作状态: '+stateText(a.state),
       '连接: '+liveInfo.text+(liveInfo.detail?' ('+liveInfo.detail+')':''),
-      a.provider?'提供方: '+a.provider:'',
-      model?'模型: '+model:'',
-      tree?.name?'工作区: '+tree.name:'',
-      a.toolName?'工具: '+a.toolName:a.stage?'阶段: '+(labels[a.stage]||a.stage):'',
+      a.provider?'提供方: '+redactGraphText(a.provider):'',
+      safeModel?'模型: '+safeModel:'',
+      safeTree?'工作区: '+safeTree:'',
+      safeTool?'工具: '+safeTool:tel.stage?'阶段: '+(labels[tel.stage]||redactGraphText(tel.stage)):'',
       dur?'停留: '+dur:'',
-      attentionText(a)?'关注: '+attentionText(a):'',
+      safeReason?'关注: '+safeReason:'',
       missingParent?'父节点缺失':standaloneOrphan?'独立孤立会话':''
     ].filter(Boolean)
     addNode({
-      key:agentKey,op:'agent',id:a.id,col,orphan:isOrphan,missingParent,auxiliary:isAux,
-      title:a.name,
-      sub:word([a.provider,a.toolName?'工具:'+a.toolName:liveInfo.text,dur]),
+      opaqueKey:agentOKey,logicalKey,op:'agent',id:a.id,col,orphan:isOrphan,missingParent,auxiliary:isAux,
+      title:safeName,
+      sub:word([redactGraphText(a.provider),safeTool?'工具:'+safeTool:liveInfo.text,dur]),
       state:a.state,
       tone:agentTone(a),
       tip:tipParts.join(' · ')
     })
 
-    // Coordinator / Bot parent (col 0) -> strictly parent -> child
+    // Coordinator / Bot parent (col 0) — never default missing state to 'active'
     if(a.parent&&parentMetaMap.has(a.parent)){
       const p=parentMetaMap.get(a.parent)
-      const cKey='coord:'+p.id
+      const cLogical='coord:'+p.id
+      const cOKey=opaqueGraphKey(cLogical)
+      const cState=p.paused?'paused':(p.state||'unknown')
+      const safeCoordName=redactGraphText(p.name)
+      const safeSpec=redactGraphText(p.specialty)
       addNode({
-        key:cKey,op:'coordinator',id:p.id,col:0,orphan:false,auxiliary:true,
-        title:p.name,
-        sub:word([p.kind||'协调会话',p.paused?'已暂停':p.state?labels[p.state]||p.state:'']),
-        state:p.paused?'paused':(p.state||'active'),
-        tone:p.paused?'warn':color(p.state||'active'),
-        tip:[p.name,p.kind?'类型: '+p.kind:'',p.paused?'已暂停':'',p.specialty||''].filter(Boolean).join(' · ')
+        opaqueKey:cOKey,logicalKey:cLogical,op:'coordinator',id:p.id,col:0,orphan:false,auxiliary:true,
+        title:safeCoordName,
+        sub:word([redactGraphText(p.kind)||'协调会话',p.paused?'已暂停':stateText(cState)]),
+        state:cState,
+        tone:p.paused?'warn':color(cState),
+        tip:[safeCoordName,p.kind?'类型: '+redactGraphText(p.kind):'',p.paused?'已暂停':'状态: '+stateText(cState),safeSpec].filter(Boolean).join(' · ')
       })
-      addEdge(cKey,agentKey,'coord')
+      addEdge(cOKey,agentOKey,'coord')
     }else if(!a.parent&&tree?.bot){
       const matchedBot=botByName.get(tree.bot.toLowerCase())
-      const cId=matchedBot?.id||tree.bot
-      const cKey='coord:'+cId
+      const cId=matchedBot?.id||('bot:'+tree.bot)
+      const cLogical='coord:'+cId
+      const cOKey=opaqueGraphKey(cLogical)
+      const cState=matchedBot?(matchedBot.paused?'paused':(matchedBot.state||'unknown')):'unknown'
+      const safeBotName=redactGraphText(matchedBot?.name||tree.bot)
+      const safeSpec=redactGraphText(matchedBot?.specialty)
       addNode({
-        key:cKey,op:'coordinator',id:cId,col:0,orphan:false,auxiliary:true,
-        title:matchedBot?.name||tree.bot,
-        sub:word([matchedBot?.kind||'机器人',matchedBot?.paused?'已暂停':'']),
-        state:matchedBot?.paused?'paused':(matchedBot?.state||'active'),
-        tone:matchedBot?.paused?'warn':'live',
-        tip:[matchedBot?.name||tree.bot,matchedBot?.specialty||''].filter(Boolean).join(' · ')
+        opaqueKey:cOKey,logicalKey:cLogical,op:'coordinator',id:cId,col:0,orphan:false,auxiliary:true,
+        title:safeBotName,
+        sub:word([matchedBot?redactGraphText(matchedBot.kind)||'机器人':'机器人(元数据缺失)',matchedBot?.paused?'已暂停':stateText(cState)]),
+        state:cState,
+        tone:matchedBot?.paused?'warn':color(cState),
+        tip:[safeBotName,matchedBot?'状态: '+stateText(cState):'机器人列表缺失，状态未知',safeSpec].filter(Boolean).join(' · ')
       })
-      addEdge(cKey,agentKey,'coord')
+      addEdge(cOKey,agentOKey,'coord')
     }else if(a.parent&&agentMap.has(a.parent)&&a.parent!==a.id){
-      const isBroken=brokenCycleEdges.some(e=>e.from==='agent:'+a.parent&&e.to===agentKey)
-      if(!isBroken) addEdge('agent:'+a.parent,agentKey,'spawn')
+      const parentOKey=opaqueGraphKey('agent:'+a.parent)
+      const isBroken=brokenCycleEdges.some(e=>e.from===parentOKey&&e.to===agentOKey)
+      if(!isBroken) addEdge(parentOKey,agentOKey,'spawn')
     }
 
-    // Linked tasks (col 3) — only for matched agents (explicit relations)
-    for(const j of jobs){
-      const tKey='task:'+j.id
-      const ms=stageFor(j.id)
-      addNode({
-        key:tKey,op:'task',id:j.id,col:3,orphan:false,auxiliary:true,
-        title:j.name,
-        sub:word([ms?.name||'未归组',j.spaceName,j.agentLinkInferred?'推断':'']),
-        state:j.status,
-        tone:color(j.status),
-        tip:[j.name,'状态: '+stateText(j.status),ms?'里程碑: '+ms.name:'未归组',j.spaceName?'工作区: '+j.spaceName:'',j.agentLinkInferred?'按标题推断关联':'ID 精确关联'].filter(Boolean).join(' · ')
-      })
-      addEdge(agentKey,tKey,j.agentLinkInferred?'inferred':'exec')
+    // Linked tasks (col 3) — strictly for matched agents only (never pull unrelated tasks onto non-matching ancestors!)
+    if(!isAux){
+      for(const j of jobs){
+        const tLogical='task:'+j.id
+        const tOKey=opaqueGraphKey(tLogical)
+        const ms=stageFor(j.id)
+        const safeTaskName=redactGraphText(j.name)
+        const safeMs=redactGraphText(ms?.name)
+        const safeSpace=redactGraphText(j.spaceName)
+        addNode({
+          opaqueKey:tOKey,logicalKey:tLogical,op:'task',id:j.id,col:3,orphan:false,auxiliary:true,
+          title:safeTaskName,
+          sub:word([safeMs||'未归组',safeSpace,j.agentLinkInferred?'推断':'']),
+          state:j.status,
+          tone:color(j.status),
+          tip:[safeTaskName,'状态: '+stateText(j.status),safeMs?'里程碑: '+safeMs:'未归组',safeSpace?'工作区: '+safeSpace:'',j.agentLinkInferred?'按标题推断关联':'ID 精确关联'].filter(Boolean).join(' · ')
+        })
+        addEdge(agentOKey,tOKey,j.agentLinkInferred?'inferred':'exec')
+      }
     }
   }
 
@@ -604,8 +740,8 @@ function buildRelationshipGraph(res){
     addEdge(cyc.from,cyc.to,'cycle',{label:cyc.label})
   }
 
-  // Assign deterministic non-overlapping coordinates per active column
   const colOrder=[0,1,2,3].filter(c=>nodes.some(n=>n.col===c))
+  const colIndexByCol=new Map(colOrder.map((c,i)=>[c,i]))
   const colNames={0:'协调方 / 机器人',1:'主会话 / 独立会话',2:'子会话 / Worker',3:'关联任务'}
   const nodeW=graphCompact?154:192
   const nodeH=graphCompact?56:66
@@ -613,7 +749,7 @@ function buildRelationshipGraph(res){
   const rowGap=graphCompact?10:14
   const padX=14, headerH=32, padY=16
 
-  let maxH=headerH+padY+nodeH
+  let maxNodesBottom=headerH+nodeH
   const colMeta=[]
   let orphanSeparatorY=null
   colOrder.forEach((col,idx)=>{
@@ -622,7 +758,7 @@ function buildRelationshipGraph(res){
     const orphanNodes=nodes.filter(n=>n.col===col&&n.orphan)
     let y=headerH
     for(const n of normalNodes){
-      n.x=x; n.y=y; n.w=nodeW; n.h=nodeH
+      n.x=x; n.y=y; n.w=nodeW; n.h=nodeH; n.colIdx=idx
       y+=nodeH+rowGap
     }
     if(orphanNodes.length){
@@ -631,26 +767,37 @@ function buildRelationshipGraph(res){
         y+=24
       }
       for(const n of orphanNodes){
-        n.x=x; n.y=y; n.w=nodeW; n.h=nodeH
+        n.x=x; n.y=y; n.w=nodeW; n.h=nodeH; n.colIdx=idx
         y+=nodeH+rowGap
       }
     }
-    maxH=Math.max(maxH,y+padY)
+    maxNodesBottom=Math.max(maxNodesBottom,y)
     colMeta.push({col,x,title:colNames[col]})
   })
+
+  // Count bypass edges (spanning across an intermediate column) to allocate clear routing lanes below all nodes.
+  const bypassEdges=edges.filter(e=>{
+    if(e.kind==='cycle') return false
+    const a=nodeByKey.get(e.from), b=nodeByKey.get(e.to)
+    return a&&b&&(b.colIdx-a.colIdx>1)
+  })
+  const bypassLaneBase=maxNodesBottom+12
+  const bypassExtraH=bypassEdges.length?(16+bypassEdges.length*12):0
   const width=Math.max(260,padX*2+colOrder.length*nodeW+Math.max(0,colOrder.length-1)*colGap)
-  const height=maxH
-  return {nodes,nodeByKey,edges,colMeta,width,height,orphanSeparatorY,capped,totalAgents,shownAgents:visibleMatched.length,cycleCount:brokenCycleEdges.length,missingParentCount:missingParentSet.size}
+  const height=maxNodesBottom+padY+bypassExtraH
+  graphNodeLookup=lookup
+  return {nodes,nodeByKey,edges,colMeta,colIndexByCol,width,height,orphanSeparatorY,bypassLaneBase,capped,totalAgents,shownAgents:visibleMatched.length,cycleCount:brokenCycleEdges.length,missingParentCount:missingParentSet.size}
 }
 
 function renderRelationshipGraph(res){
   if(!res.matched.length){
     currentGraphState=null
+    graphNodeLookup=new Map()
     return renderEmptyAgents(res.totalUnique,res.hasFilters)
   }
   const g=buildRelationshipGraph(res)
   currentGraphState=g
-  const preferredKey=selectedGraphNode||(selectedAgentId?'agent:'+selectedAgentId:'')
+  const preferredKey=selectedGraphKey||(selectedAgentId?opaqueGraphKey('agent:'+selectedAgentId):'')
   const activeKey=preferredKey&&g.nodeByKey.has(preferredKey)?preferredKey:''
   const connectedNodes=new Set()
   if(activeKey){
@@ -659,14 +806,15 @@ function renderRelationshipGraph(res){
       if(e.from===activeKey||e.to===activeKey){connectedNodes.add(e.from);connectedNodes.add(e.to)}
     }
   }
+  let bypassIdx=0
   const edgeSvg=g.edges.map(e=>{
     const a=g.nodeByKey.get(e.from), b=g.nodeByKey.get(e.to)
     if(!a||!b) return ''
     const isActive=activeKey&&(e.from===activeKey||e.to===activeKey)
     const isDimmed=activeKey&&!isActive
     const cls=['g-edge',e.kind==='inferred'?'inferred':'',e.kind==='cycle'?'cycle':'',isActive?'active':'',isDimmed?'dimmed':''].filter(Boolean).join(' ')
-    let d=''
-    if(a.key===b.key){
+    let d='', isBypass=false
+    if(a.opaqueKey===b.opaqueKey){
       const sx=a.x+a.w-8, sy=a.y+8
       d=`M ${sx} ${sy} C ${sx+26} ${sy-22}, ${sx+26} ${sy+a.h-4}, ${sx} ${sy+a.h-16}`
     }else if(e.kind==='cycle'){
@@ -676,31 +824,39 @@ function renderRelationshipGraph(res){
     }else if(a.x===b.x){
       const rx=a.x+a.w, y1=a.y+a.h/2, y2=b.y+b.h/2
       d=`M ${rx} ${y1} C ${rx+28} ${y1}, ${rx+28} ${y2}, ${rx} ${y2}`
+    }else if(b.colIdx-a.colIdx>1){
+      // Route bypass edge around intermediate column below all nodes so curves never cross behind child nodes!
+      isBypass=true
+      const laneY=g.bypassLaneBase+(bypassIdx++)*12
+      const x1=a.x+a.w, y1=a.y+a.h/2, x2=b.x, y2=b.y+b.h/2
+      const outX=x1+18, inX=x2-18
+      d=`M ${x1} ${y1} C ${outX} ${y1}, ${outX} ${laneY}, ${outX+16} ${laneY} L ${inX-16} ${laneY} C ${inX} ${laneY}, ${inX} ${y2}, ${x2} ${y2}`
     }else{
       const x1=a.x+a.w, y1=a.y+a.h/2, x2=b.x, y2=b.y+b.h/2
       const cx=(x1+x2)/2
       d=`M ${x1} ${y1} C ${cx} ${y1}, ${cx} ${y2}, ${x2} ${y2}`
     }
     const marker=e.kind==='cycle'?'url(#arrow-warn)':isActive?'url(#arrow-accent)':'url(#arrow-std)'
-    return '<path class="'+cls+'" data-from="'+esc(e.from)+'" data-to="'+esc(e.to)+'"'+(e.kind==='cycle'?' data-cycle="true"':'')+(e.kind==='inferred'?' data-inferred="true"':'')+' d="'+d+'" marker-end="'+marker+'"/>'
+    return '<path class="'+cls+'" data-from="'+esc(e.from)+'" data-to="'+esc(e.to)+'"'+(e.kind==='cycle'?' data-cycle="true"':'')+(e.kind==='inferred'?' data-inferred="true"':'')+(isBypass?' data-bypass="true"':'')+' d="'+d+'" marker-end="'+marker+'"/>'
   }).join('')
 
-  const maxTitleChars=graphCompact?15:19
-  const maxSubChars=graphCompact?18:24
+  const maxTitleUnits=graphCompact?18:24
+  const maxSubUnits=graphCompact?22:28
   const nodeSvg=g.nodes.map(n=>{
-    const isSel=activeKey===n.key
-    const isConn=activeKey&&connectedNodes.has(n.key)
+    const isSel=activeKey===n.opaqueKey
+    const isConn=activeKey&&connectedNodes.has(n.opaqueKey)
     const isDim=activeKey&&!isConn
     const cls=['g-node','tone-'+n.tone,n.auxiliary?'auxiliary':'',isSel?'selected':'',isConn?'connected':'',isDim?'dimmed':''].filter(Boolean).join(' ')
     const stateStr=stateCue(n.state)+' '+stateText(n.state)+(n.auxiliary&&n.op==='agent'?' · 上下文':n.missingParent?' · 父缺失':n.orphan?' · 独立':'')
-    const matchAttr=n.op==='agent'?(n.auxiliary?' data-auxiliary="true"':' data-matched="true" data-agent-id="'+esc(n.id)+'"'):''
-    return '<g class="'+cls+'" tabindex="0" role="button" data-graph-node="'+esc(n.key)+'" data-op="'+esc(n.op)+'" data-id="'+esc(n.id)+'"'+matchAttr+' data-tip="'+esc(n.tip)+'" aria-label="'+esc(n.tip)+'" transform="translate('+n.x+','+n.y+')">'+
+    const matchAttr=n.op==='agent'?(n.auxiliary?' data-auxiliary="true"':' data-matched="true"'):''
+    // Opaque key only — zero raw orcaSessionId/paneKey/paths in SVG DOM attributes!
+    return '<g class="'+cls+'" tabindex="0" role="button" data-graph-node="'+esc(n.opaqueKey)+'" data-node-kind="'+esc(n.op)+'"'+matchAttr+' data-tip="'+esc(n.tip)+'" aria-label="'+esc(n.tip)+'" transform="translate('+n.x+','+n.y+')">'+
       '<title>'+esc(n.tip)+'</title>'+
       '<rect class="g-node-box" width="'+n.w+'" height="'+n.h+'" rx="9"/>'+
       '<rect class="g-node-bar" x="0" y="0" width="5" height="'+n.h+'" rx="2"/>'+
-      '<text class="g-node-title" x="13" y="20">'+esc(truncateText(n.title,maxTitleChars))+'</text>'+
-      '<text class="g-node-state" x="13" y="'+(n.h-22)+'">'+esc(truncateText(stateStr,maxSubChars))+'</text>'+
-      '<text class="g-node-sub" x="13" y="'+(n.h-8)+'">'+esc(truncateText(n.sub||'—',maxSubChars))+'</text>'+
+      '<text class="g-node-title" x="13" y="20">'+esc(truncateVisual(n.title,maxTitleUnits))+'</text>'+
+      '<text class="g-node-state" x="13" y="'+(n.h-22)+'">'+esc(truncateVisual(stateStr,maxSubUnits))+'</text>'+
+      '<text class="g-node-sub" x="13" y="'+(n.h-8)+'">'+esc(truncateVisual(n.sub||'—',maxSubUnits))+'</text>'+
     '</g>'
   }).join('')
 
@@ -777,34 +933,35 @@ function updateAgentBody(){
   body.innerHTML=renderAgentViewContent(res)
 }
 
-function highlightGraphSelection(nodeKey){
-  selectedGraphNode=nodeKey||''
-  if(selectedGraphNode.startsWith('agent:')) selectedAgentId=selectedGraphNode.slice(6)
+function highlightGraphSelection(opaqueKey){
+  selectedGraphKey=opaqueKey||''
+  const info=graphNodeLookup.get(selectedGraphKey)
+  if(info&&info.op==='agent') selectedAgentId=info.id
   const svg=view.querySelector('.rel-graph')
   if(!svg||!currentGraphState) return
   const g=currentGraphState
   const connected=new Set()
-  if(selectedGraphNode){
-    connected.add(selectedGraphNode)
+  if(selectedGraphKey){
+    connected.add(selectedGraphKey)
     for(const e of g.edges){
-      if(e.from===selectedGraphNode||e.to===selectedGraphNode){connected.add(e.from);connected.add(e.to)}
+      if(e.from===selectedGraphKey||e.to===selectedGraphKey){connected.add(e.from);connected.add(e.to)}
     }
   }
   for(const edgeEl of svg.querySelectorAll('.g-edge')){
     const from=edgeEl.getAttribute('data-from'), to=edgeEl.getAttribute('data-to')
-    const act=selectedGraphNode&&(from===selectedGraphNode||to===selectedGraphNode)
+    const act=selectedGraphKey&&(from===selectedGraphKey||to===selectedGraphKey)
     edgeEl.classList.toggle('active',Boolean(act))
-    edgeEl.classList.toggle('dimmed',Boolean(selectedGraphNode&&!act))
+    edgeEl.classList.toggle('dimmed',Boolean(selectedGraphKey&&!act))
   }
   for(const nodeEl of svg.querySelectorAll('.g-node')){
     const k=nodeEl.getAttribute('data-graph-node')
-    nodeEl.classList.toggle('selected',k===selectedGraphNode)
-    nodeEl.classList.toggle('connected',Boolean(selectedGraphNode&&connected.has(k)))
-    nodeEl.classList.toggle('dimmed',Boolean(selectedGraphNode&&!connected.has(k)))
+    nodeEl.classList.toggle('selected',k===selectedGraphKey)
+    nodeEl.classList.toggle('connected',Boolean(selectedGraphKey&&connected.has(k)))
+    nodeEl.classList.toggle('dimmed',Boolean(selectedGraphKey&&!connected.has(k)))
   }
   const tipEl=el('graphTip')
-  if(tipEl&&selectedGraphNode){
-    const tip=g.nodeByKey.get(selectedGraphNode)?.tip
+  if(tipEl&&selectedGraphKey){
+    const tip=g.nodeByKey.get(selectedGraphKey)?.tip
     if(tip) tipEl.textContent=tip
   }
 }
@@ -846,9 +1003,11 @@ function degradedModulesStrip(){
     if(!status||(status.ok&&!status.partial)) continue
     const labelName=moduleNames[key]||key
     const lastOk=status.updatedAt||moduleLastSuccess[key]||0
-    const statusLabel=status.ok?'部分数据':'不可用'
+    // Explicitly distinguish partial/incomplete vs completely unavailable.
+    const statusLabel=status.ok?'部分数据':(status.partial?'部分不可用':'不可用')
+    const isPartialTone=Boolean(status.ok||status.partial)
     const lastStr=lastOk?'上次成功 '+time(lastOk):'从未成功'
-    pills.push('<span class="module-pill'+(status.ok?' partial':'')+'">'+esc(labelName+'：'+statusLabel+' · '+lastStr)+'</span>')
+    pills.push('<span class="module-pill'+(isPartialTone?' partial':'')+'">'+esc(labelName+'：'+statusLabel+' · '+lastStr)+'</span>')
   }
   return pills.length?'<div class="module-strip" aria-label="模块健康状态">'+pills.join('')+'</div>':''
 }
@@ -882,10 +1041,11 @@ function render(){
   notice()
   el('nav').innerHTML=Object.entries(names).map(([id,label])=>'<button'+attr('goto',id)+' aria-current="'+(page===id?'page':'false')+'">'+
     icon(id)+label+'</button>').join('')
-  if(!data)return
+  if(!data){syncHeaderOffset();return}
   const show={home,stage:stagePage,task:searchPage,agent:agents,tree:searchPage,todo}
   view.innerHTML=show[page]()
   if(el('rows'))updateRows()
+  syncHeaderOffset()
   restoreFocus(savedFocus)
 }
 function go(tab,selected='all'){
@@ -925,14 +1085,14 @@ function taskInfo(t){
 function agentInfo(a){
   const parent=agentById(a.parent), external=(data.parents||[]).find(p=>p.id===a.parent), w=treeById(a.workspace)
   const children=data.agents.filter(other=>other.parent===a.id&&other.id!==a.id), jobs=jobsFor(a)
-  const model=agentModel(a)||'未记录', dur=elapsed(a.stateStartedAt||a.updated), reason=attentionText(a), liveInfo=describeLiveness(a)
+  const tel=cohesiveTelemetry(a), model=tel.model||'未记录', dur=elapsed(a.stateStartedAt), reason=attentionText(a), liveInfo=describeLiveness(a)
   return '<dl>'+line('工作状态',badge(a.state))+
     field('连接/活跃观测',liveInfo.text+(liveInfo.detail?'（'+liveInfo.detail+'）':''))+
     field('智能体',a.provider)+
     field('模型',model)+
     (a.toolName?field('当前工具',a.toolName):'')+
-    (a.stage?field('执行阶段',labels[a.stage]||a.stage):'')+
-    (dur?field('状态停留',dur):'')+
+    (tel.stage?field('执行阶段',labels[tel.stage]||tel.stage):'')+
+    field('状态停留',dur||'未记录')+
     (a.mainOutcome?field('主结果',labels[a.mainOutcome]||a.mainOutcome):'')+
     (reason?field('关注说明',reason):'')+
     line('父会话',parent?btn('agent',parent.id,esc(parent.name)):external?btn('coordinator',external.id,esc(external.name)):esc(a.parent?'缺失父节点（孤立）':'无'))+
@@ -941,9 +1101,10 @@ function agentInfo(a){
 }
 function coordinatorInfo(c){
   const kids=data.agents.filter(a=>a.parent===c.id||(!a.parent&&treeById(a.workspace)?.bot===c.name))
-  return '<dl>'+line('状态',badge(c.paused?'paused':(c.state||'active')))+
+  const cState=c.paused?'paused':(c.state||'unknown')
+  return '<dl>'+line('状态',badge(cState))+
     field('类型',c.kind||c.agent||'协调会话')+
-    field('暂停',c.paused?'是':'否')+
+    field('暂停',c.paused===true?'是':c.paused===false?'否':'未知')+
     (c.specialty?field('专长',c.specialty):'')+
     (c.updated?field('更新时间',date(c.updated)):'')+'</dl>'+
     title('关联子会话','<small>'+kids.length+' 个</small>')+(kids.map(k=>agentRow(k,{compact:true})).join('')||empty('暂无关联会话','agent'))
@@ -973,12 +1134,22 @@ function editor(id){
     '<div class="actions">'+(group?btn('delete',id,'删除分组','danger'):'')+btn('back','','取消','secondary')+btn('save',id,'保存','primary')+'</div>'
 }
 
-function openDetail(op,id,back=false,triggerEl=null){
+function stableSelectorFor(src){
+  if(!src||typeof src.getAttribute!=='function') return null
+  const gNode=src.getAttribute('data-graph-node')
+  if(gNode) return '[data-graph-node="'+cssEscapeAttr(gNode)+'"]'
+  const fk=src.getAttribute('data-focus-key')
+  if(fk) return '[data-focus-key="'+cssEscapeAttr(fk)+'"]'
+  const opAttr=src.getAttribute('data-op'), idAttr=src.getAttribute('data-id')
+  if(opAttr) return 'button[data-op="'+cssEscapeAttr(opAttr)+'"]'+(idAttr?'[data-id="'+cssEscapeAttr(idAttr)+'"]':'')
+  return null
+}
+
+function openDetail(op,id,back=false,triggerEl=null,presetFocusSelector=null){
   if(!sheet.open){
     const src=triggerEl||document.activeElement
     lastFocusElement=src&&src!==document.body?src:null
-    const gNode=src?.getAttribute?.('data-graph-node')
-    lastFocusSelector=gNode?'[data-graph-node="'+gNode.replace(/"/g,'\\"')+'"]':null
+    lastFocusSelector=presetFocusSelector||stableSelectorFor(src)
   }
   if(!back) modalTrail.push({op,id})
   const info={stage:[stageById,stageInfo],task:[taskById,taskInfo],tree:[treeById,treeInfo],agent:[agentById,agentInfo],coordinator:[parentById,coordinatorInfo]}
@@ -1042,14 +1213,18 @@ function edited(id){
 }
 let saving=false
 async function save(layout,share=false){
-  if(saving)return
+  if(saving||!data)return
+  // Bind mutation strictly to the active visible project so stale responses can never cause cross-project actions.
+  const targetId=data.project?.id
+  if(!targetId||targetId!==activeProjectId||(project.value&&project.value!==targetId)) return
+  ++projectsSeq
   saving=true
   project.disabled=true
   el('refresh').disabled=true
   sheet.setAttribute('aria-busy','true')
   try{
-    if(share)await api('share',{id:data.project.id,enabled:!data.shared})
-    else await api('organize',{id:data.project.id,layout,expectedRevision:data.layout?.revision??0})
+    if(share)await api('share',{id:targetId,enabled:!data.shared})
+    else await api('organize',{id:targetId,layout,expectedRevision:data.layout?.revision??0})
     dirtyEdit=false
     closeDetail(true)
     await loadBoard(false)
@@ -1134,9 +1309,11 @@ async function handle(button,triggerEl=null){
     graphShowAll=true
     return updateAgentBody()
   }
+  // Capture stable focus selector BEFORE any re-render replaces the trigger button!
+  const stableSel=stableSelectorFor(triggerEl||button)
   if(op==='agent'&&id){
     selectedAgentId=id
-    selectedGraphNode='agent:'+id
+    selectedGraphKey=opaqueGraphKey('agent:'+id)
     if(page==='agent') updateAgentBody()
   }
   if(op==='close')return closeDetail()
@@ -1153,7 +1330,7 @@ async function handle(button,triggerEl=null){
   }
   if(op==='confirm')return save({groups:data.layout.groups.filter(g=>g.id!==id),order:order().filter(k=>k!==id)})
   if(op==='up'||op==='down')return move(id,op==='up'?-1:1)
-  return openDetail(op,id,false,triggerEl||button)
+  return openDetail(op,id,false,triggerEl||button,stableSel)
 }
 
 function resetProjectState(nextId){
@@ -1170,21 +1347,29 @@ function resetProjectState(nextId){
   agentProvider=''
   agentTree=''
   agentQuery=''
-  selectedGraphNode=''
+  selectedGraphKey=''
   selectedAgentId=''
   pinnedAgentIds.clear()
   graphShowAll=false
+  graphNodeLookup=new Map()
   notice()
   view.innerHTML=empty(nextId?'正在汇总项目…':'请先在 Orca 打开一个本机项目',nextId?'refresh':'home')
 }
 
-async function catalog(){
+// Pure catalog fetch: NEVER mutates #project DOM before caller verifies monotonic seq & projectsSeq!
+async function fetchCatalog(){
   const {projects,focused}=await api('projects')
-  const last=project.value||await window.orca.storage.get(prefsKey).catch(()=>'')
+  const storedLast=await window.orca.storage.get(prefsKey).catch(()=>'')
+  return {projects,focused,storedLast}
+}
+
+function applyCatalog({projects,focused,storedLast}){
+  const last=activeProjectId||project.value||storedLast
   const choice=projects.find(p=>p.id===last)||projects.find(p=>p.id===focused)||projects[0]
   project.innerHTML=projects.map(p=>'<option value="'+esc(p.id)+'" title="'+esc(p.path)+'">'+esc(p.name)+'</option>').join('')
   if(!choice){
     project.innerHTML='<option value="">暂无项目</option>'
+    project.value=''
     return ''
   }
   project.value=choice.id
@@ -1200,13 +1385,19 @@ function recordModuleSuccess(next){
 
 async function loadBoard(reload=false,background=false){
   const token=++seq
+  const pToken=reload?++projectsSeq:projectsSeq
   refreshing=true
   el('refresh').disabled=true
   project.disabled=reload
   el('stamp').textContent='更新中…'
   if(!data)view.innerHTML=empty('正在读取本机数据…','refresh')
   try{
-    const id=reload?await catalog():project.value
+    let id=project.value
+    if(reload){
+      const cat=await fetchCatalog()
+      if(token!==seq||pToken!==projectsSeq) return
+      id=applyCatalog(cat)
+    }
     if(token!==seq)return
     alertText=''
     project.disabled=!id||saving
@@ -1226,6 +1417,9 @@ async function loadBoard(reload=false,background=false){
     pendingRefresh=false
     data=next
     activeProjectId=next.project.id
+    if(project.value!==activeProjectId&&Array.from(project.options).some(o=>o.value===activeProjectId)){
+      project.value=activeProjectId
+    }
     lastSuccessAt=next.updated||Date.now()
     recordModuleSuccess(next)
     el('stamp').textContent=time(lastSuccessAt)+' 更新'
@@ -1267,19 +1461,24 @@ project.addEventListener('change',()=>{
   }else if(sheet.open){
     closeDetail(true)
   }
+  ++projectsSeq
   resetProjectState(nextId)
   window.orca.storage.set(prefsKey,nextId).catch(()=>{})
   loadBoard()
 })
 el('refresh').onclick=()=>loadBoard(true)
 
+function activateGraphNode(gNode){
+  const key=gNode.getAttribute('data-graph-node')
+  highlightGraphSelection(key)
+  const info=graphNodeLookup.get(key)
+  if(info&&info.op&&info.id) openDetail(info.op,info.id,false,gNode,stableSelectorFor(gNode))
+}
+
 document.addEventListener('click',event=>{
   const gNode=event.target.closest?.('.g-node[data-graph-node]')
   if(gNode){
-    const key=gNode.getAttribute('data-graph-node')
-    highlightGraphSelection(key)
-    const op=gNode.getAttribute('data-op'), id=gNode.getAttribute('data-id')
-    if(op&&id) openDetail(op,id,false,gNode)
+    activateGraphNode(gNode)
     return
   }
   const button=event.target.closest?.('button[data-op]')
@@ -1289,10 +1488,7 @@ document.addEventListener('keydown',event=>{
   const gNode=event.target.closest?.('.g-node[data-graph-node]')
   if(gNode&&(event.key==='Enter'||event.key===' ')){
     event.preventDefault()
-    const key=gNode.getAttribute('data-graph-node')
-    highlightGraphSelection(key)
-    const op=gNode.getAttribute('data-op'), id=gNode.getAttribute('data-id')
-    if(op&&id) openDetail(op,id,false,gNode)
+    activateGraphNode(gNode)
   }
 })
 document.addEventListener('mouseover',event=>{
@@ -1329,6 +1525,11 @@ sheet.addEventListener('cancel',event=>{
   event.preventDefault()
   closeDetail()
 })
+window.addEventListener('resize',syncHeaderOffset)
+if(typeof ResizeObserver==='function'){
+  const hdr=document.querySelector('header')
+  if(hdr) new ResizeObserver(syncHeaderOffset).observe(hdr)
+}
 
 el('refresh').innerHTML=icon('refresh')
 el('mark').innerHTML=icon('home')

@@ -17,6 +17,8 @@ export type Agent = {
   interrupted?:boolean
   mainOutcome?:string
   role?:string
+  model?:string
+  primaryTaskId?:string
   liveness?:string
   livenessObservedAt?:number
   livenessSource?:string
@@ -73,8 +75,64 @@ export type Inputs = {
   peopleMeta?:Map<string,Partial<ParentInfo>>
   bots?:BotInfo[]
 }
+
 export const shortPath = (id:string) => id.replaceAll('\\','/').split('/').pop() || '未知工作区'
 export const keyPath = (id:string) => id.replaceAll('\\','/').toLowerCase()
+
+export const isCompletedStatus = (s:string) => ['completed','done','succeeded','success'].includes(s)
+export const isActiveStatus = (s:string) => ['working','running','dispatched','active','in_progress'].includes(s)
+export const isAttentionStatus = (s:string) =>
+  ['needs_you','needs-you','permission','blocked','waiting','failed','interrupted','failure'].includes(s)
+
+export function dedupeAgents<T extends {id:string}>(agents:T[]):T[] {
+  const seen=new Set<string>()
+  const out:T[]=[]
+  for(const a of agents){
+    if(a&&a.id&&!seen.has(a.id)){seen.add(a.id);out.push(a)}
+  }
+  return out
+}
+
+export const currentAttemptOf = <T extends {id:string}>(attempts:T[], currentId:string):T|undefined =>
+  attempts.find(a=>a.id===currentId) || attempts[0]
+
+function parseTimestampMs(raw:string|undefined):number {
+  if(!raw) return 0
+  const normalized=raw.includes('T')?raw:raw.replace(' ','T')+(/Z|[+-]\d\d:\d\d$/.test(raw)?'':'Z')
+  const ms=Date.parse(normalized)
+  return Number.isFinite(ms)?ms:0
+}
+
+export function selectWinningTask<T extends {
+  id:string; status:string; created:string; finished:string; current:string; attempts:Assignment[]
+}>(tasks:T[]):{task:T;attempt:Assignment|undefined}|null {
+  if(!tasks.length) return null
+  const ranked=tasks.map(t=>{
+    const attempt=currentAttemptOf(t.attempts,t.current)
+    const activeOrAttn=
+      isActiveStatus(t.status) ||
+      isAttentionStatus(t.status) ||
+      isActiveStatus(attempt?.state||'') ||
+      isAttentionStatus(attempt?.state||'') ||
+      attempt?.liveness==='live' ||
+      Boolean(attempt?.attention?.requiresAction)
+    const tier=activeOrAttn?0:(!isCompletedStatus(t.status)?1:2)
+    const ts=Math.max(
+      attempt?.livenessObservedAt||0,
+      parseTimestampMs(t.finished),
+      parseTimestampMs(t.created)
+    )
+    return {task:t,attempt,tier,ts}
+  })
+  ranked.sort((a,b)=>{
+    if(a.tier!==b.tier) return a.tier-b.tier
+    if(a.ts!==b.ts) return b.ts-a.ts
+    const dc=String(b.task.created||'').localeCompare(String(a.task.created||''))
+    if(dc!==0) return dc
+    return String(a.task.id).localeCompare(String(b.task.id))
+  })
+  return {task:ranked[0].task,attempt:ranked[0].attempt}
+}
 
 export function belongsTo(id:string, project:Project, spaces:Space[]) {
   // 工作树清理后仍可通过 Orca 的仓库 UUID 还原历史派发。
@@ -106,13 +164,13 @@ export function linkBoard(input:Inputs) {
     .map(({dispatches:ids,urls,...item})=>({
       ...item, tasks:[...new Set(ids.map(id=>dispatches.get(id)?.task).filter((v):v is string=>!!v))]
     }))
-  const agents=spaces.flatMap(w=>w.agents.map(a=>({...a})))
+  const agents=dedupeAgents(spaces.flatMap(w=>w.agents.map(a=>({...a}))))
   const agentById=new Map(agents.map(a=>[a.id,a]))
   const tasks=input.tasks.filter(t=>byTask.has(t.id)).map(t=>{
     const attempts=byTask.get(t.id)!
-    const latest=attempts.find(a=>a.id===t.current) || attempts[0]
+    const latest=currentAttemptOf(attempts,t.current)!
     const space=spaces.find(w=>keyPath(w.id)===keyPath(latest.space))
-    const pool=space?space.agents.map(a=>agentById.get(a.id)!).filter(Boolean):agents
+    const pool=space?dedupeAgents(space.agents.map(a=>agentById.get(a.id)!).filter(Boolean)):agents
     const idMatches=pool.filter(a=>
       (latest.agentId && a.id===latest.agentId) ||
       (latest.sessionId && (a.session===latest.sessionId || a.address===latest.sessionId || a.address==='orca_session_id:'+latest.sessionId)) ||
@@ -132,15 +190,6 @@ export function linkBoard(input:Inputs) {
         agentLinkSource='title_inferred'
       }
     }
-    if(agent&&latest){
-      if(latest.role) agent.role=latest.role
-      if(latest.liveness) agent.liveness=latest.liveness
-      if(latest.livenessObservedAt) agent.livenessObservedAt=latest.livenessObservedAt
-      if(latest.livenessSource) agent.livenessSource=latest.livenessSource
-      if(latest.stage) agent.stage=latest.stage
-      if(latest.attention) agent.attention=latest.attention
-      if(latest.nextAction) agent.nextAction=latest.nextAction
-    }
     const owners=items.filter(i=>i.tasks.includes(t.id))
     return {...t,current:latest.id,runName:runs.get(t.run)||'编排运行',space:space?.id||latest.space,
       spaceName:space?.name||shortPath(latest.space), historical:!space, attempts,
@@ -148,14 +197,38 @@ export function linkBoard(input:Inputs) {
       coordinator:people.get(agent?.parent||'')||space?.bot||owners[0]?.owner||'',
       ownerIds:owners.map(i=>i.id), deps:t.deps.filter(id=>byTask.has(id))}
   }).sort((a,b)=>a.created.localeCompare(b.created))
+
+  // Deterministically pick ONE winning task/dispatch per agent and apply its cohesive telemetry tuple.
+  for(const agent of agents){
+    const linkedTasks=tasks.filter(t=>t.agentId===agent.id)
+    const winner=selectWinningTask(linkedTasks)
+    if(!winner) continue
+    agent.primaryTaskId=winner.task.id
+    const attempt=winner.attempt
+    if(attempt){
+      agent.model=attempt.model||undefined
+      agent.role=attempt.role||undefined
+      agent.liveness=attempt.liveness||undefined
+      agent.livenessObservedAt=attempt.livenessObservedAt||undefined
+      agent.livenessSource=attempt.livenessSource||undefined
+      agent.stage=attempt.stage||undefined
+      agent.attention=attempt.attention||undefined
+      agent.nextAction=attempt.nextAction||undefined
+    }
+  }
+
   const taskIds=new Set(tasks.map(t=>t.id))
   const known=new Set(agents.map(a=>a.id))
   const botByName=new Map(bots.map(b=>[b.name.toLowerCase(),b]))
+  const botById=new Map(bots.map(b=>[b.id,b]))
+  // Only build external parents backed by known agent-list / bot records; never fabricate active parents for missing IDs.
   const parents:ParentInfo[]=[...new Set(agents.map(a=>a.parent).filter(p=>p&&!known.has(p)))]
+    .filter(id=>people.has(id)||Boolean(peopleMeta?.has(id))||botById.has(id))
     .map(id=>{
-      const name=people.get(id)||'外部协调会话'
+      const matchedById=botById.get(id)
+      const name=people.get(id)||matchedById?.name||'外部协调会话'
       const meta=peopleMeta?.get(id)
-      const matchedBot=botByName.get(name.toLowerCase())
+      const matchedBot=matchedById||botByName.get(name.toLowerCase())
       const entry:ParentInfo={id,name}
       const kind=meta?.kind||matchedBot?.kind
       const state=meta?.state||matchedBot?.state

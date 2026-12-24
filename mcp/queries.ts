@@ -1,7 +1,16 @@
 import {createHash} from 'node:crypto'
 import {catalog,collect} from '../src/reader.ts'
-import {makeStages,type Layout,type ModuleMap,type Project} from '../src/core.ts'
-import {alerts} from '../src/alerts.ts'
+import {
+  dedupeAgents,
+  isAttentionStatus,
+  isCompletedStatus,
+  makeStages,
+  selectWinningTask,
+  type Layout,
+  type ModuleMap,
+  type Project
+} from '../src/core.ts'
+import {alerts,sanitizeAlertKind} from '../src/alerts.ts'
 import {readSharedLayout} from '../src/sharing.ts'
 
 export const tools={
@@ -16,18 +25,39 @@ export const tools={
 export type Tool=keyof typeof tools
 type Board=Awaited<ReturnType<typeof collect>>
 type Query={projectId?:string;limit?:number;offset?:number}
-type PresentExtra={sharingCorrupt?:boolean}
+type PresentExtra={sharingCorrupt?:boolean;layoutUpdatedAt?:number|null;now?:number}
 
 // Orca workspace keys can contain an absolute path. Give clients stable, project-local references.
 const ref=(value:string)=>createHash('sha256').update(value).digest('hex').slice(0,24)
 
-// Redact filesystem paths and path-traversal segments while keeping API-route titles like "/api/v1/users".
-const OS_PATH_RE=/(?:^|[\s"'(=])\/(?:Users|home|etc|var|tmp|opt|root|proc|sys|mnt|srv|usr|bin|sbin|dev|lib|boot|run|media|Library|Volumes|Applications|System|private)(?:\/|$)/
-const UNSAFE_PATH_RE=/(?:[A-Za-z]:[\\/]|\\\\[^\s\\]+|file:\/\/|(?:^|[\s"'(=])~[\\/]|(?:^|[\s"'(=/\\])\.\.(?:[\\/]|$))/i
-export const label=(s:string)=>UNSAFE_PATH_RE.test(s)||OS_PATH_RE.test(s)?'[path omitted]':s.slice(0,200)
+// Redact filesystem paths (drive, backslash/forward-slash UNC, file://, ~/ , traversal, OS/workspace/data roots
+// even after CJK punctuation like "定位：/home/..." or "见：../secret") while keeping API routes like "/api/v1/users".
+const BOUNDARY=`(?:^|[\\s"'(=:：，,;；(（\\[【])`
+const OS_ROOTS='Users|home|etc|var|tmp|opt|root|proc|sys|mnt|srv|usr|bin|sbin|dev|lib|boot|run|media|Library|Volumes|Applications|System|private|workspace|workspaces|data|repos|projects'
+const OS_PATH_RE=new RegExp(`${BOUNDARY}\\/(?:${OS_ROOTS})(?:\\/|$)`)
+const TRAVERSAL_RE=new RegExp(`(?:^|[\\s"'(=/\\\\:：，,;；(（\\[【])\\.\\.(?:[\\\\/]|$)`)
+const HOME_REL_RE=new RegExp(`${BOUNDARY}~[\\\\/]`)
+const UNC_SLASH_RE=/(?<!:)\/\/[^\s/]+\/[^\s/]+/
+const DRIVE_OR_FILE_RE=/(?:(?:^|[^A-Za-z0-9_])[A-Za-z]:[\\/]|\\\\[^\s\\]+|file:\/\/)/i
+
+export const label=(s:string)=>
+  DRIVE_OR_FILE_RE.test(s)||UNC_SLASH_RE.test(s)||HOME_REL_RE.test(s)||TRAVERSAL_RE.test(s)||OS_PATH_RE.test(s)
+    ? '[path omitted]'
+    : s.slice(0,200)
+
+const SAFE_STAGE_VALUES=new Set([
+  'working','ready','dispatched','completed','failed','settled','input_accepted',
+  'waiting','blocked','idle','running','starting','stopping','released','cancelled',
+  'canceled','done','succeeded','in_progress','pending','paused','active','inactive'
+])
+
+function safeStage(raw:string|undefined):string|null{
+  if(!raw) return null
+  const v=raw.trim().toLowerCase()
+  return SAFE_STAGE_VALUES.has(v)?v:null
+}
 
 const projectInfo=(p:Project)=>({projectId:ref(p.id),name:label(p.name),kind:p.kind})
-const need=(s:string)=>['needs_you','needs-you','permission','blocked','waiting','failed','interrupted'].includes(s)
 const isoOrNull=(ms:number|null|undefined)=>typeof ms==='number'&&ms>0?new Date(ms).toISOString():null
 
 function page<T>(items:T[],{offset=0,limit=50}:Query){
@@ -81,10 +111,13 @@ export async function query(name:Tool,args:Query){
   const project=projects.find(p=>ref(p.id)===args.projectId)
   if(!project)return null
   const [board,shared]=await Promise.all([cachedCollect(project),readSharedLayout(project.id)])
-  return present(name,args,project,board,shared.layout,{sharingCorrupt:shared.corrupt})
+  return present(name,args,project,board,shared.layout,{
+    sharingCorrupt:shared.corrupt,
+    layoutUpdatedAt:shared.updatedAt
+  })
 }
 
-function sanitizeModules(raw:ModuleMap|undefined,sharingCorrupt:boolean){
+function sanitizeModules(raw:ModuleMap|undefined,sharingCorrupt:boolean,layoutUpdatedAt:number|null){
   const out:Record<string,{ok:boolean;partial:boolean;updatedAt:string|null}>={}
   const degradedModules:string[]=[]
   if(raw){
@@ -99,6 +132,8 @@ function sanitizeModules(raw:ModuleMap|undefined,sharingCorrupt:boolean){
   if(sharingCorrupt){
     out.sharing={ok:false,partial:false,updatedAt:null}
     if(!degradedModules.includes('sharing')) degradedModules.push('sharing')
+  }else if(layoutUpdatedAt){
+    out.sharing={ok:true,partial:false,updatedAt:isoOrNull(layoutUpdatedAt)}
   }
   return {modules:out,degradedModules}
 }
@@ -111,17 +146,25 @@ export function present(
   layout:Layout|null,
   extra:PresentExtra={}
 ){
+  const agents=dedupeAgents(b.agents)
+  const normalizedBoard={...b,agents}
   const stages=makeStages(b.items,b.tasks,layout??{groups:[],order:[]})
-  const done=new Set(b.tasks.filter(t=>['completed','done','succeeded'].includes(t.status)).map(t=>t.id))
-  const pending=alerts(b,stages)
+  const done=new Set(b.tasks.filter(t=>isCompletedStatus(t.status)).map(t=>t.id))
+  const pending=alerts(normalizedBoard,stages)
   const id=(value:string)=>ref(p.id+'\0'+value)
   const sharingCorrupt=Boolean(extra.sharingCorrupt)
-  const {modules,degradedModules}=sanitizeModules(b.modules,sharingCorrupt)
+  const layoutUpdatedAt=extra.layoutUpdatedAt??null
+  const {modules,degradedModules}=sanitizeModules(b.modules,sharingCorrupt,layoutUpdatedAt)
   const warningCount=(b.warnings?.length||0)+(sharingCorrupt?1:0)
   const degraded=Boolean(b.degraded||b.partial||warningCount>0||degradedModules.length>0)
+  const evaluatedAtMs=extra.now??Date.now()
+  const effectiveUpdatedMs=Math.max(b.updated||0,layoutUpdatedAt||0)
   const meta={
     project:projectInfo(p),
-    updatedAt:new Date(b.updated).toISOString(),
+    updatedAt:new Date(effectiveUpdatedMs).toISOString(),
+    collectedAt:new Date(b.updated).toISOString(),
+    layoutUpdatedAt:isoOrNull(layoutUpdatedAt),
+    evaluatedAt:new Date(evaluatedAtMs).toISOString(),
     milestoneSource:layout?'shared':'automatic',
     partial:degraded,
     degraded,
@@ -134,7 +177,7 @@ export function present(
     case 'get_project_overview':
       return {...meta,tasks:b.tasks.length,completed:done.size,
         percent:b.tasks.length?Math.round(100*done.size/b.tasks.length):null,
-        dispatches:b.dispatchCount,agents:b.agents.length,subagents:b.agents.filter(a=>a.parent).length,
+        dispatches:b.dispatchCount,agents:agents.length,subagents:agents.filter(a=>a.parent).length,
         worktrees:b.trees.length,milestones:stages.length,alerts:pending.length,
         needsAttention:pending.filter(a=>a.tone==='warn').length}
     case 'list_milestones':
@@ -148,41 +191,56 @@ export function present(
         agentLinkInferred:Boolean(t.agentLinkInferred),worktreeId:id(t.space),
         historical:t.historical,dispatches:t.attempts.length})))
     }
-    case 'list_agents':
-      return rows(b.agents.map(a=>{
+    case 'list_agents':{
+      const knownAgentIds=new Set(agents.map(a=>a.id))
+      const knownParentIds=new Set(b.parents.map(x=>x.id))
+      return rows(agents.map(a=>{
         const jobs=b.tasks.filter(t=>t.agentId===a.id)
-        const current=jobs.map(t=>t.attempts.find(d=>d.id===t.current)||t.attempts[0]).find(Boolean)
-        const needsAttention=Boolean(a.attention?.requiresAction||a.interrupted||need(a.state))
-        const categories=(a.attention?.categories||[]).map(label)
+        const winner=selectWinningTask(jobs)
+        const att=winner?.attempt
+        const hasAttLiveness=Boolean(att&&(att.liveness!==undefined||att.livenessObservedAt!==undefined||att.livenessSource!==undefined))
+        const model=(att&&att.model)||a.model
+        const liveness=hasAttLiveness?att!.liveness:a.liveness
+        const livenessObservedAt=hasAttLiveness?att!.livenessObservedAt:a.livenessObservedAt
+        const livenessSource=hasAttLiveness?att!.livenessSource:a.livenessSource
+        const stage=(att&&att.stage)||a.stage
+        const attention=(att&&att.attention)||a.attention
+        const nextAction=(att&&att.nextAction)||a.nextAction
+        const needsAttention=Boolean(attention?.requiresAction||a.interrupted||isAttentionStatus(a.state))
+        const categories=[...new Set((attention?.categories||[]).map(c=>sanitizeAlertKind(c,'attention')))]
+        const externalParent=Boolean(a.parent&&knownParentIds.has(a.parent))
+        const missingParent=Boolean(a.parent&&!knownAgentIds.has(a.parent)&&!externalParent)
         return {
           id:id(a.id),
           provider:label(a.provider),
-          model:current?.model?label(current.model):null,
+          model:model?label(model):null,
           state:label(a.state),
           updatedAt:isoOrNull(a.updated),
           stateStartedAt:isoOrNull(a.stateStartedAt),
-          liveness:a.liveness?label(a.liveness):null,
-          livenessObservedAt:isoOrNull(a.livenessObservedAt),
-          livenessSource:a.livenessSource?label(a.livenessSource):null,
-          stage:a.stage?label(a.stage):null,
+          liveness:liveness?label(liveness):null,
+          livenessObservedAt:isoOrNull(livenessObservedAt),
+          livenessSource:livenessSource?label(livenessSource):null,
+          stage:safeStage(stage),
           toolName:a.toolName?label(a.toolName):null,
           interrupted:Boolean(a.interrupted),
           outcome:a.mainOutcome?label(a.mainOutcome):null,
           needsAttention,
           attentionCategories:categories,
-          nextAction:a.nextAction?label(a.nextAction):null,
+          nextAction:nextAction?label(nextAction):null,
           worktreeId:id(a.workspace),
           taskIds:jobs.map(t=>id(t.id)),
           parentId:a.parent?id(a.parent):null,
-          externalParent:b.parents.some(x=>x.id===a.parent)
+          externalParent,
+          missingParent
         }
       }))
+    }
     case 'list_worktrees':
       return rows(b.trees.map(w=>({id:id(w.id),name:label(w.name),branch:label(w.branch)||null,
         main:w.main,state:label(w.state),terminals:w.terminals,git:w.git?{
           changes:w.git.changes,ahead:w.git.ahead,behind:w.git.behind,
           base:label(w.git.base),localAhead:w.git.localAhead,localBehind:w.git.localBehind}:null})))
     case 'get_project_alerts':
-      return rows(pending.map(a=>({target:a.op,targetId:id(a.id),kind:a.kind,needsAttention:a.tone==='warn'})))
+      return rows(pending.map(a=>({target:a.op,targetId:id(a.id),kind:sanitizeAlertKind(a.kind),needsAttention:a.tone==='warn'})))
   }
 }

@@ -14,12 +14,15 @@ import {
 } from './core.ts'
 import {
   classifyCliError,
+  collect,
   execOrcaCli,
   fetchRunList,
+  parseStage,
   readGit,
   resolveOrcaCli
 } from './reader.ts'
-import {history, readStoredLayout, saveOrganizedLayout} from './worker.ts'
+import {sanitizeAlertKind} from './alerts.ts'
+import {history, readStoredLayout, saveOrganizedLayout, setProjectSharing} from './worker.ts'
 
 function fixture():Inputs {
   const sid='proj::C:/repo'
@@ -227,6 +230,145 @@ test('v0.3 run-list 完整分页，并在截断、重复游标或超页上限时
   const capped=await fetchRunList(async()=>({runs:[{id:'r'+(++n),objective:'X'}],nextCursor:'c'+n}),3)
   assert.equal(capped.incomplete,true)
   assert.equal(capped.items.length,3)
+
+  // B7: Mid-loop pagination error preserves already-fetched pages and marks incomplete
+  let p=0
+  const midErr=await fetchRunList(async()=>{
+    p++
+    if(p===1) return {runs:[{id:'r1',objective:'First'}],nextCursor:'c1'}
+    throw Error('network glitch on page 2')
+  })
+  assert.equal(midErr.incomplete,true)
+  assert.equal(midErr.partialError,true)
+  assert.deepEqual(midErr.items.map(r=>r.id),['r1'])
+})
+
+test('v0.3 B2/B3 并发双写同修订号严格单胜出，且保存与关闭共享串行化不复活已删副本',async()=>{
+  const map=new Map<string,any>()
+  let published:any=null
+  const sleep=(ms:number)=>new Promise(r=>setTimeout(r,ms))
+  const storage={
+    async get(k:string){await sleep(5);return map.get(k)},
+    async set(k:string,v:any){await sleep(10);map.set(k,v)},
+    async delete(k:string){map.delete(k)}
+  }
+  const publishFn=async(_id:string,layout:any)=>{await sleep(8);published=layout}
+
+  // Seed revision 1 + shared=true
+  await saveOrganizedLayout(storage,'p-race',{groups:[{id:'local-1',name:'初始',accepted:false,due:'',tasks:[]}],order:['local-1']},0,publishFn)
+  await setProjectSharing(storage,'p-race',true,publishFn)
+  assert.ok(published)
+
+  // B3: Two concurrent writes both passing expectedRevision=1 -> strictly ONE succeeds, ONE gets conflict!
+  const [rA,rB]=await Promise.allSettled([
+    saveOrganizedLayout(storage,'p-race',{groups:[{id:'local-a',name:'Alice',accepted:false,due:'',tasks:[]}],order:['local-a']},1,publishFn),
+    saveOrganizedLayout(storage,'p-race',{groups:[{id:'local-b',name:'Bob',accepted:false,due:'',tasks:[]}],order:['local-b']},1,publishFn)
+  ])
+  const fulfilled=[rA,rB].filter(r=>r.status==='fulfilled')
+  const rejected=[rA,rB].filter(r=>r.status==='rejected')
+  assert.equal(fulfilled.length,1,'strictly one concurrent write wins')
+  assert.equal(rejected.length,1,'the other concurrent write receives conflict')
+  assert.equal((rejected[0] as PromiseRejectedResult).reason?.code,'conflict')
+  assert.equal(map.get('layout-p-race').revision,2)
+  assert.equal(map.get('layout-p-race').groups[0].name,'Alice')
+
+  // B2: Interleaved save + unshare -> after unshare settles, shared file MUST remain deleted (null) and sharing false!
+  await Promise.all([
+    saveOrganizedLayout(storage,'p-race',{groups:[{id:'local-c',name:'Carol',accepted:false,due:'',tasks:[]}],order:['local-c']},2,publishFn),
+    setProjectSharing(storage,'p-race',false,publishFn)
+  ])
+  assert.equal(map.get('share-p-race'),false)
+  assert.equal(published,null,'in-flight save did not resurrect deleted shared file')
+})
+
+test('v0.3 B5/B6 确定性当前派发整组遥测、不伪造缺失父节点、告警和阶段白名单',()=>{
+  assert.equal(sanitizeAlertKind('/home/qa/hidden-category'),'attention')
+  assert.equal(sanitizeAlertKind('approval_needed'),'approval_needed')
+  assert.equal(parseStage({activity:'unknown',detail:'free text /home/secret'}),'')
+  assert.equal(parseStage({activity:'working',detail:'anything'}),'working')
+
+  // Two tasks linked to same agent: old completed + new active. Swapping input order MUST yield identical winning tuple!
+  const makeInput=(reverse:boolean):Inputs=>{
+    const sid='proj::C:/repo'
+    const oldTask:Task={id:'t-old',run:'r1',name:'旧任务',status:'completed',deps:[],created:'2026-12-20T01:00:00Z',finished:'2026-12-20T02:00:00Z',parent:'',result:'',current:'d-old'}
+    const newTask:Task={id:'t-new',run:'r1',name:'新任务',status:'in_progress',deps:[],created:'2026-12-24T01:00:00Z',finished:'',parent:'',result:'',current:'d-new'}
+    const dOld:Assignment={id:'d-old',task:'t-old',run:'r1',space:sid,agent:'codex',model:'old-model',state:'succeeded',liveness:'exited',livenessSource:'resource_release',sessionId:'sess-1'}
+    const dNew:Assignment={id:'d-new',task:'t-new',run:'r1',space:sid,agent:'codex',model:'new-model',state:'in_progress',liveness:'live',livenessObservedAt:1798090000000,livenessSource:'execution_host',sessionId:'sess-1'}
+    return {
+      project:{id:'proj',name:'测试',kind:'git',path:'C:/repo',remote:''},
+      spaces:[{id:sid,path:'C:/repo',name:'main',main:true,state:'active',updated:10,branch:'main',terminals:0,bot:'',parent:'',
+        agents:[
+          {id:'a1',parent:'ghost-parent',workspace:sid,name:'主会话',provider:'codex',session:'sess-1',updated:10,state:'working',job:''},
+          {id:'a1',parent:'ghost-parent',workspace:sid,name:'主会话重复',provider:'codex',session:'sess-1',updated:10,state:'working',job:''}
+        ]}],
+      people:new Map(),runs:new Map([['r1','run']]),
+      tasks:reverse?[newTask,oldTask]:[oldTask,newTask],
+      assignments:reverse?[dNew,dOld]:[dOld,dNew],
+      items:[],gates:[]
+    }
+  }
+  const b1=linkBoard(makeInput(false))
+  const b2=linkBoard(makeInput(true))
+  assert.equal(b1.agents.length,1,'dedupes duplicate agent IDs in linkBoard')
+  assert.equal(b1.parents.length,0,'does NOT fabricate external coordinator for unknown ghost-parent')
+  for(const b of [b1,b2]){
+    const a=b.agents[0]
+    assert.equal(a.primaryTaskId,'t-new')
+    assert.equal(a.model,'new-model')
+    assert.equal(a.liveness,'live')
+    assert.equal(a.livenessObservedAt,1798090000000)
+    assert.equal(a.livenessSource,'execution_host')
+  }
+})
+
+test('v0.3 B7 collect 独立槽位与完成顺序无关，且 history 单工作树失败不拖垮整批',async()=>{
+  const runCollect=async(workerDelay:number,runDelay:number)=>{
+    const cliFn=async(...args:string[])=>{
+      const cmd=args.slice(0,2).join(' ')
+      if(cmd==='worktree ps') return {worktrees:[{worktreeId:'p::C:/r',repoId:'p',displayName:'main',path:'C:/r',isMainWorktree:true,status:'active',agents:[]}]}
+      if(cmd==='agent list') return {agents:[]}
+      if(cmd==='bot list') return {bots:[]}
+      if(cmd==='orchestration worker-list'){
+        await new Promise(r=>setTimeout(r,workerDelay))
+        return {workers:[{dispatchId:'d1',taskId:'t1',runId:'r1',workerState:'succeeded',projection:{workspace:{id:'p::C:/r'},provider:{id:'codex',model:'m1'},outcome:'succeeded'}}]}
+      }
+      if(cmd==='orchestration run-list'){
+        await new Promise(r=>setTimeout(r,runDelay))
+        throw Error('run-list failed')
+      }
+      if(cmd==='orchestration task-list') return {tasks:[{id:'t1',run_id:'r1',display_name:'任务1',status:'success',dispatch_id:'d1',created_at:'2026-12-24'}]}
+      if(cmd==='orchestration gate-list') return {gates:[]}
+      return {}
+    }
+    return collect({id:'p',name:'demo',path:'C:/r',kind:'folder',remote:''},{cliFn})
+  }
+  const fastWorker=await runCollect(5,25)
+  const fastRunFail=await runCollect(25,5)
+  assert.equal(fastWorker.modules.orchestration?.ok,false)
+  assert.equal(fastWorker.modules.orchestration?.partial,true)
+  assert.ok(fastWorker.modules.orchestration?.updatedAt)
+  assert.equal(fastRunFail.modules.orchestration?.ok,false)
+  assert.equal(fastRunFail.modules.orchestration?.partial,true)
+  assert.ok(fastRunFail.modules.orchestration?.updatedAt)
+
+  // Single worktree listSessions failure preserves other worktrees
+  const fakeOrca={
+    host:{
+      has:()=>true,
+      async call(method:string,params:any){
+        if(method==='workspace.list') return {workspaces:[{id:'w1',path:'C:/r1',hostId:'local'},{id:'w2',path:'C:/r2',hostId:'local'}],truncated:false}
+        if(params.workspaceId==='w2') throw Error('w2 boom')
+        return {sessions:[{sessionId:'s1',agent:'codex',workspaceId:'w1',messageCount:5,totalTokens:200}],truncated:false}
+      }
+    }
+  } as any
+  const b={trees:[{id:'t1',path:'C:/r1'},{id:'t2',path:'C:/r2'}],warnings:[],modules:{}} as any
+  const h=await history(fakeOrca,b)
+  assert.equal(h.usage[0].tokens,200,'healthy worktree tokens survived sibling failure')
+  assert.equal(h.usage[1].tokens,null)
+  assert.equal(b.modules.history.ok,false)
+  assert.equal(b.modules.history.partial,true)
+  assert.ok(b.modules.history.updatedAt)
 })
 
 test('v0.3 Windows orca.cmd shim 回退与错误分类',async()=>{

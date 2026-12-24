@@ -104,6 +104,7 @@ test('v0.3 label() preserves /api-like titles and redacts ../ traversal and file
   assert.equal(label('GET /v2/orders/:id'),'GET /v2/orders/:id')
   assert.equal(label('topic/bug'),'topic/bug')
   assert.equal(label('v0.3..v0.4 release'),'v0.3..v0.4 release')
+  assert.equal(label('See https://github.com/org/repo'),'See https://github.com/org/repo')
 
   for(const bad of [
     '../secret',
@@ -111,18 +112,59 @@ test('v0.3 label() preserves /api-like titles and redacts ../ traversal and file
     '..\\windows\\system32',
     '..',
     'Read ../config.json',
+    '见：../secret',
     'Task C:/private/repo',
     'C:\\Users\\admin\\code',
     '\\\\server\\share\\file',
+    '//server/share/qa',
     'file:///etc/hosts',
     '/Users/alice/project',
     '/etc/passwd',
     '/home/dev/app',
     '/var/log/syslog',
+    '/workspace/qa/notes.txt',
+    '/data/qa/notes',
+    '定位：/home/alice/file',
     '~/secrets/token'
   ]){
     assert.equal(label(bad),'[path omitted]','expected redaction for: '+bad)
   }
+})
+
+test('v0.3 B5/B6/B7 MCP 告警和阶段白名单、完成口径与去重、新鲜度时间戳与整组遥测',()=>{
+  const dualBoard={
+    ...board,
+    tasks:[
+      {id:'t-done',status:'completed',name:'已完成',deps:[],ownerIds:[],agentId:'child',created:'2026-12-20T01:00:00Z',finished:'2026-12-20T02:00:00Z',current:'d-old',space:'p::C:/private',
+        attempts:[{id:'d-old',space:'p::C:/private',agent:'codex',model:'old-model',state:'succeeded',liveness:'exited',livenessSource:'resource_release'}]},
+      {id:'t-succ',status:'success',name:'成功态',deps:[],ownerIds:[],agentId:'child',created:'2026-12-24T01:00:00Z',finished:'',current:'d-new',space:'p::C:/private',
+        attempts:[{id:'d-new',space:'p::C:/private',agent:'codex',model:'new-model',state:'in_progress',liveness:'live',livenessObservedAt:1798090000000,livenessSource:'execution_host',stage:'free text /home/qa/leak',attention:{requiresAction:true,categories:['/home/qa/hidden-category']}}]}
+    ],
+    agents:[
+      {id:'child',parent:'ghost-parent',provider:'codex',name:'private',state:'working',workspace:'p::C:/private',session:'private',updated:1700000000000},
+      {id:'child',parent:'ghost-parent',provider:'codex',name:'private-dup',state:'working',workspace:'p::C:/private',session:'private',updated:1700000000000}
+    ],
+    parents:[],
+    warnings:[]
+  }
+  const ov=present('get_project_overview',{},p,dualBoard,null,{layoutUpdatedAt:5000,now:9000})
+  assert.equal(ov.completed,2,'both completed and success count as completed')
+  assert.equal(ov.agents,1,'duplicate agents deduplicated in overview')
+  assert.equal(ov.collectedAt,new Date(15).toISOString())
+  assert.equal(ov.layoutUpdatedAt,new Date(5000).toISOString())
+  assert.equal(ov.evaluatedAt,new Date(9000).toISOString())
+  assert.equal(ov.updatedAt,new Date(5000).toISOString(),'updatedAt reflects newer layoutUpdatedAt')
+
+  const ag=present('list_agents',{},p,dualBoard,null)
+  assert.equal(ag.total,1)
+  assert.equal(ag.items[0].model,'new-model','winning active dispatch chosen over older completed task')
+  assert.equal(ag.items[0].stage,null,'arbitrary free-text stage.detail blocked from MCP')
+  assert.deepEqual(ag.items[0].attentionCategories,['attention'],'path-like attention category sanitized')
+  assert.equal(ag.items[0].externalParent,false)
+  assert.equal(ag.items[0].missingParent,true)
+
+  const al=present('get_project_alerts',{},p,dualBoard,null)
+  assert.ok(!JSON.stringify(al).includes('/home/qa'),'no raw path in alerts kind')
 })
 
 test('v0.3 corrupt shared JSON degrades cleanly without overwrite and recovers on re-save',async()=>{

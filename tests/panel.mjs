@@ -238,24 +238,40 @@ try{
   assert.ok(boardCalls>callsBeforeClose,'queued refresh flushed after closing modal')
   console.log('通过 · v0.3 模块降级、脏文件折叠、搜索焦点保留、排队刷新、未保存警告与修订号冲突保留表单')
 
-  // Monotonic seq drops late out-of-order responses
-  let resolveSlow=null
+  // Monotonic seq & projectsSeq: late out-of-order projects AND board responses must NOT hijack #project or cause cross-project share!
+  let resolveSlowBoard=null, resolveSlowProjects=null
   const origReq=window.orca.plugin.request
+  const shareTargets=[]
   window.orca.plugin.request=async(method,body)=>{
-    if(method==='board'&&body.id==='a'&&resolveSlow===null){
-      return new Promise(r=>{resolveSlow=r})
+    if(method==='projects'&&resolveSlowProjects===null){
+      return new Promise(r=>{resolveSlowProjects=r})
+    }
+    if(method==='board'&&body.id==='a'&&resolveSlowBoard===null){
+      return new Promise(r=>{resolveSlowBoard=r})
+    }
+    if(method==='share'){
+      shareTargets.push(body.id)
+      return origReq(method,body)
     }
     return origReq(method,body)
   }
+  // Start a reload while on 'deg', which leaves a slow `projects` request in flight
+  click('#refresh')
+  await settle()
+  assert.ok(resolveSlowProjects,'slow projects request captured')
+  // Now switch cleanly to 'a' (bumping projectsSeq & seq), then switch to 'b'
   switchTo('a')
   await settle()
-  // While 'a' is still in flight, switch to 'b' (newer seq)
   switchTo('b')
   await settle()
   assert.equal(select('#project').value,'b')
-  // Now resolve the stale 'a' response late -> must be dropped!
-  resolveSlow({...active,project,updated:Date.now(),layout:{groups:[],order:[]},stages:makeStages(active.items,active.tasks,{groups:[],order:[]}),shared:false,alerts:[]})
+  // Resolve the stale `projects` response (returning only Project A) AND stale board A late -> MUST NOT mutate #project or view!
+  resolveSlowProjects({projects:[project],focused:'a'})
+  if(resolveSlowBoard){
+    resolveSlowBoard({...active,project,updated:Date.now(),layout:{groups:[],order:[]},stages:makeStages(active.items,active.tasks,{groups:[],order:[]}),shared:false,alerts:[]})
+  }
   await settle()
+  assert.equal(select('#project').value,'b','late stale projects response did NOT hijack #project select')
   assert.ok(!select('#view').textContent.includes('自动分组'),'late out-of-order response from project A was dropped')
   window.orca.plugin.request=origReq
 
@@ -293,12 +309,35 @@ try{
   const cardMatchedIds=selectAll('#agentBody [data-matched="true"]').map(n=>n.getAttribute('data-agent-id')).sort()
   assert.deepEqual(cardMatchedIds,treeMatchedIds,'cards view has identical matched ID set')
   assert.equal(selectAll('#agentBody [data-auxiliary="true"]').length,0,'flat cards view has no auxiliary ancestors')
+  assert.ok(select('#agentBody').textContent.includes('（推断）'),'B6: card view shows inferred task label')
+
+  // B8: Esc focus restoration in Card view even after re-render
+  const subCardBtn=select('.agent-card[data-agent-id="agent-sub"] .agent-card-main')
+  assert.ok(subCardBtn)
+  subCardBtn.focus()
+  subCardBtn.click()
+  assert.equal(select('#sheet').open,true)
+  select('#sheet').dispatchEvent(new window.Event('cancel',{cancelable:true}))
+  assert.equal(select('#sheet').open,false)
+  assert.equal(doc.activeElement,select('.agent-card[data-agent-id="agent-sub"] .agent-card-main'),'B8: Esc restored focus in Card view')
+
+  // B8: Esc focus restoration in Hierarchy view even after re-render
+  click(op('agent-view','tree'))
+  const subRowBtn=select('button.row[data-agent-id="agent-sub"]')
+  assert.ok(subRowBtn)
+  subRowBtn.focus()
+  subRowBtn.click()
+  assert.equal(select('#sheet').open,true)
+  select('#sheet').dispatchEvent(new window.Event('cancel',{cancelable:true}))
+  assert.equal(select('#sheet').open,false)
+  assert.equal(doc.activeElement,select('button.row[data-agent-id="agent-sub"]'),'B8: Esc restored focus in Hierarchy view')
 
   click(op('agent-view','graph'))
   assert.equal(select('#agentCount').textContent,'1 / 3 个会话')
-  const graphMatchedIds=selectAll('#agentBody [data-matched="true"]').map(n=>n.getAttribute('data-agent-id')).sort()
-  assert.deepEqual(graphMatchedIds,treeMatchedIds,'graph view has identical matched ID set')
+  assert.equal(selectAll('#agentBody .g-node[data-matched="true"]').length,treeMatchedIds.length,'graph view has identical matched count')
   assert.ok(select('#agentBody .g-node[data-auxiliary="true"]'),'graph marks context ancestor auxiliary')
+  // B8: Filtered graph view must NOT pull unrelated tasks onto non-matching ancestor node!
+  assert.equal(selectAll('#agentBody .g-node[data-node-kind="task"]').length,1,'only matched agent task shown, not ancestor unrelated tasks')
   assert.ok(select('#agentBody').textContent.includes('方向：父 → 子'),'visible parent->child direction legend')
 
   // Pinning never bypasses active filter! Pin agent-sub, then switch filter to 'failed' -> pinned agent-sub MUST disappear
@@ -335,10 +374,10 @@ try{
   click(op('agent-view','tree'))
   assert.ok(select('.row.is-selected[data-agent-id="agent-main"]'),'selected agent preserved in tree view')
   click(op('agent-view','graph'))
-  assert.ok(select('.g-node.selected[data-graph-node="agent:agent-main"]'),'selected agent preserved in graph view')
+  assert.ok(select('.g-node.selected[data-node-kind="agent"]'),'selected agent preserved in graph view')
   click('#refresh')
   await settle()
-  assert.ok(select('.g-node.selected[data-graph-node="agent:agent-main"]'),'selected agent preserved across refresh')
+  assert.ok(select('.g-node.selected[data-node-kind="agent"]'),'selected agent preserved across refresh')
 
   // Switch to Pure-SVG Relationship Graph checks
   const svg=select('.rel-graph')
@@ -346,15 +385,17 @@ try{
   const graphNodes=selectAll('.g-node[data-graph-node]')
   assert.ok(graphNodes.length>=5,'coordinator + main + sub + orphan + tasks rendered')
   assert.ok(selectAll('.g-edge[data-inferred="true"]').length>=1,'inferred task edge marked dashed')
+  // B8: Bypass edge (main col 1 -> task col 3 across subagent col 2) is routed via bypass lane
+  assert.ok(selectAll('.g-edge[data-bypass="true"]').length>=1,'B8: bypass edge routed around intermediate child column')
 
-  // Privacy sentinel check on graph DOM (no private paths, session IDs, or task results)
+  // B5: Privacy sentinel check on graph DOM (no private paths, raw session IDs, or task results in text OR attributes!)
   const graphText=select('#agentBody').innerHTML
-  for(const sentinel of ['PRIVATE_SESSION','SENSITIVE_RESULT_BODY','C:/private']){
-    assert.ok(!graphText.includes(sentinel),'graph leaked sentinel: '+sentinel)
+  for(const sentinel of ['PRIVATE_SESSION','SENSITIVE_RESULT_BODY','C:/private','agent-main','agent-sub']){
+    assert.ok(!graphText.includes(sentinel),'B5: graph leaked sentinel or raw ID into SVG DOM: '+sentinel)
   }
 
   // Click node highlights connected edges and opens detail sheet; Esc closes & restores focus
-  const mainNode=select('.g-node[data-graph-node="agent:agent-main"]')
+  const mainNode=select('.g-node.selected[data-node-kind="agent"]')
   assert.ok(mainNode)
   assert.equal(mainNode.getAttribute('tabindex'),'0')
   mainNode.focus()
@@ -368,7 +409,7 @@ try{
   assert.equal(doc.activeElement,mainNode,'Esc restored focus to triggering graph node')
 
   // Space opens coordinator node detail sheet
-  const coordNode=select('.g-node[data-graph-node="coord:coord-1"]')
+  const coordNode=select('.g-node[data-node-kind="coordinator"]')
   assert.ok(coordNode)
   coordNode.dispatchEvent(new window.KeyboardEvent('keydown',{key:' ',bubbles:true}))
   assert.equal(select('#sheet').open,true)
@@ -383,16 +424,23 @@ try{
 
   // Cycle safety (self-loop, 2-node cycle, 3-node deep cycle, duplicate parent pointers, same-name different-ID) + geometric non-overlap check
   const cyclicAgents=makeCyclicAgentsFixture()
-  // Inject duplicate ID (must dedup) AND two agents with SAME name but DIFFERENT IDs (must NOT merge!)
+  // Inject duplicate ID (must dedup), two agents with SAME name/DIFFERENT IDs, a long CJK title, a path-bearing reason, and stale liveness
   cyclicAgents.push({...cyclicAgents[0]})
   cyclicAgents.push({id:'same-name-1',parent:'',name:'同名会话',provider:'codex',state:'idle',session:'s-sn1',workspace:'w1',updated:Date.now()-9000,job:''})
   cyclicAgents.push({id:'same-name-2',parent:'',name:'同名会话',provider:'codex',state:'idle',session:'s-sn2',workspace:'w1',updated:Date.now()-9500,job:''})
+  cyclicAgents.push({
+    id:'stale-and-path',parent:'',name:'超长中文智能体会话标题验证截断宽度不会溢出节点边界',provider:'codex',
+    state:'working',session:'raw_sess_secret_999',workspace:'w1',updated:Date.now()-4000,
+    liveness:'live',livenessObservedAt:Date.now()-3600000,livenessSource:'execution_host',
+    attention:{requiresAction:true,categories:['attention'],reason:'定位：/home/alice/secret 与 见：../secret'},job:''
+  })
   const cycSnap=makeDegradedSnapshot({
     project:third,
     agents:cyclicAgents,
     parents:[],
     tasks:[],
     items:[],
+    modules:{orchestration:{ok:false,partial:true,updatedAt:Date.now()}},
     trees:[{id:'w1',name:'main',branch:'main',main:true,path:'C:/r',state:'active',updated:Date.now(),terminals:0,git:null}]
   })
   cycSnap.stages=[]
@@ -402,13 +450,29 @@ try{
   click('#refresh')
   await settle()
   assert.ok(Date.now()-t0<2000,'cyclic graph rendered within bounded time')
+  // B7: partial failure displays 部分不可用 distinct from 不可用
+  assert.ok(select('#notice').textContent.includes('编排：部分不可用'))
   const cycNodes=selectAll('.g-node[data-graph-node]')
   const cycKeys=cycNodes.map(n=>n.getAttribute('data-graph-node'))
   assert.equal(new Set(cycKeys).size,cycKeys.length,'zero duplicate graph nodes')
-  assert.equal(cycNodes.length,10,'all 10 unique agents present (including 2 same-name/different-ID nodes)')
-  assert.ok(cycKeys.includes('agent:same-name-1')&&cycKeys.includes('agent:same-name-2'),'same-name different-ID never merged')
+  assert.equal(cycNodes.length,11,'all 11 unique agents present (including 2 same-name/different-ID nodes)')
+  const sameNameTitles=cycNodes.filter(n=>n.querySelector('.g-node-title')?.textContent==='同名会话')
+  assert.equal(sameNameTitles.length,2,'same-name different-ID never merged')
   assert.ok(selectAll('.g-edge[data-cycle="true"]').length>=3,'self-loop, 2-cycle, deep-cycle broken as dashed cycle edges')
   assert.ok(select('#agentBody').textContent.includes('父节点缺失'),'missing-parent warning badge shown')
+  // B5: path-bearing reason & raw session ID redacted/excluded from graph SVG
+  const cycSvgHtml=select('#agentBody').innerHTML
+  assert.ok(!cycSvgHtml.includes('/home/alice/secret'),'B5: embedded CJK path redacted in graph')
+  assert.ok(!cycSvgHtml.includes('../secret'),'B5: embedded traversal redacted in graph')
+  assert.ok(!cycSvgHtml.includes('raw_sess_secret_999'),'B5: raw session ID not leaked in graph DOM')
+  // B8: CJK-aware truncation caps visual width inside 192px node
+  const cjkTitleEl=cycNodes.map(n=>n.querySelector('.g-node-title')?.textContent||'').find(t=>t.startsWith('超长中文'))
+  assert.ok(cjkTitleEl&&cjkTitleEl.length<=13&&cjkTitleEl.endsWith('…'),'B8: long CJK title truncated cleanly: '+cjkTitleEl)
+
+  // B6: Stale liveness=live does NOT match 运行中 filter, and missing stateStartedAt does NOT fabricate 停留
+  click(op('agent-filter','live'))
+  assert.ok(!select('#agentBody').textContent.includes('超长中文'),'B6: stale liveness=live excluded from 运行中')
+  click(op('agent-clear-filters'))
 
   // Verify zero bounding-box overlap between every pair of graph nodes
   const rects=cycNodes.map(n=>{
@@ -447,17 +511,20 @@ try{
   await settle()
   click(op('agent-view','graph'))
   assert.ok(select('.graph-cap'),'large graph cap banner shown')
-  assert.equal(selectAll('.g-node[data-op="agent"]').length,48,'capped to 48 agents')
+  assert.equal(selectAll('.g-node[data-node-kind="agent"]').length,48,'capped to 48 agents')
   click(op('graph-expand'))
-  assert.equal(selectAll('.g-node[data-op="agent"]').length,75,'expand all shows all 75 agents')
+  assert.equal(selectAll('.g-node[data-node-kind="agent"]').length,75,'expand all shows all 75 agents')
 
-  // Responsive & accessibility CSS contract checks (320 / 390 / 768 / 1440px, page wrapper no-overflow, focus-visible, .graph-scroll, .sub cap)
+  // B8: Responsive, contrast, sticky offset & accessibility CSS contract checks
   assert.ok(css.includes('overflow-x:hidden')&&css.includes('overflow-x:clip')&&css.includes('max-width:min(1140px,100%)'),'320px page wrapper no horizontal overflow')
+  assert.ok(css.includes('top:var(--header-h,136px)'),'B8: dynamic sticky header offset')
+  assert.ok(!css.includes('.auxiliary {opacity:')&&!css.includes('.g-node.dimmed {opacity:'),'B8: no low-opacity washout on text contrast')
+  assert.ok(css.includes('@media (max-width:420px)')&&css.includes('white-space:normal'),'B8: 320px badge wrapping prevents title crush')
   assert.ok(css.includes('.graph-scroll')&&css.includes('overflow-x:auto'),'graph horizontal scroll container')
   assert.ok(css.includes('.g-node:focus-visible'),'visible keyboard focus ring on graph nodes')
   assert.ok(css.includes('.sub.capped')&&css.includes('@media (max-width:500px)'),'narrow viewport indent cap')
   assert.ok(css.includes('@media (max-width:350px)')&&css.includes('@media (min-width:680px)'),'responsive breakpoints cover 320-1440px')
-  console.log('通过 · v0.3 智能体三视图一致性、诚实连接观测、置顶/清除筛选、纯 SVG 关系图（环/同名称不同ID/孤儿/大图/键盘焦点恢复/无重叠/320px）')
+  console.log('通过 · v0.3 B4-B8 全部回归（防错位、图脱敏、诚实连接、三视图一致性、焦点恢复、无遮挡绕线、对比度与 320px）')
 }finally{
   window.close()
 }

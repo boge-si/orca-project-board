@@ -11,10 +11,22 @@ export interface Alert {
 }
 const need=(s:string)=>['needs_you','needs-you','permission','blocked','waiting','failed','interrupted'].includes(s)
 
+export const SAFE_ALERT_KINDS=new Set([
+  'needs_you','needs-you','permission','blocked','waiting','failed','interrupted',
+  'overdue','decision','dirty','unmerged','behind','ahead','idle_24h',
+  'attention','failure','approval_needed','timeout','stale','stalled','error',
+  'conflict','rate_limited','cancelled','canceled','root_completion','input_required','review_required'
+])
+
+export function sanitizeAlertKind(raw:string|undefined,fallback='attention'):string{
+  const k=typeof raw==='string'?raw.trim().toLowerCase():''
+  return SAFE_ALERT_KINDS.has(k)?k:fallback
+}
+
 export function alerts(data:Snapshot,stages:ReturnType<typeof makeStages>){
   const rows:Alert[]=[]
   const add=(op:Alert['op'],id:string,kind:string,summary:string,tone:Alert['tone']='warn')=>
-    rows.push({op,id,kind,summary,tone})
+    rows.push({op,id,kind:sanitizeAlertKind(kind),summary,tone})
   for(const s of stages){
     if(need(s.state))add('stage',s.id,s.state,s.name)
     if(!s.accepted&&s.due&&Date.parse(s.due+'T23:59:59')<Date.now())add('stage',s.id,'overdue',s.name)
@@ -23,7 +35,7 @@ export function alerts(data:Snapshot,stages:ReturnType<typeof makeStages>){
   for(const a of data.agents){
     if(need(a.state))add('agent',a.id,a.state,a.name)
     else if(a.interrupted)add('agent',a.id,'interrupted',a.name)
-    else if(a.attention?.requiresAction)add('agent',a.id,a.attention.categories[0]||'attention',a.name)
+    else if(a.attention?.requiresAction)add('agent',a.id,sanitizeAlertKind(a.attention.categories?.[0],'attention'),a.name)
   }
   for(const t of data.tasks) if(need(t.status))add('task',t.id,t.status,t.name)
   for(const w of data.trees){

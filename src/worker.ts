@@ -18,6 +18,25 @@ type Snapshot=Awaited<ReturnType<typeof collect>>
 
 const SESSION_CALL_TIMEOUT_MS=12000
 
+// Per-project async mutex queue serializes layout & share mutations so concurrent
+// writes cannot overwrite each other and in-flight saves cannot resurrect deleted shares.
+const projectLocks=new Map<string,Promise<void>>()
+
+export async function withProjectLock<T>(projectId:string,fn:()=>Promise<T>):Promise<T>{
+  const prev=projectLocks.get(projectId)??Promise.resolve()
+  let release!:()=>void
+  const next=new Promise<void>(resolve=>{release=resolve})
+  const chained=prev.then(()=>next)
+  projectLocks.set(projectId,chained)
+  await prev
+  try{
+    return await fn()
+  }finally{
+    release()
+    if(projectLocks.get(projectId)===chained) projectLocks.delete(projectId)
+  }
+}
+
 async function withTimeout<T>(fn:(signal:AbortSignal)=>Promise<T>,timeoutMs:number,parentSignal?:AbortSignal):Promise<T>{
   if(parentSignal?.aborted) throw Object.assign(new Error('请求已取消'),{code:'cancelled'})
   const controller=new AbortController()
@@ -43,7 +62,10 @@ export async function history(orca:OrcaWorkerApi,board:Snapshot,signal?:AbortSig
   const data:Session[]=[]
   let truncated=false
   let ok=true
+  let partial=false
   let error=''
+  let succeededTrees=0
+  let failedTrees=0
   try{
     const list=await withTimeout(
       sig=>orca.host.call('workspace.list',{},{signal:sig}),
@@ -55,32 +77,59 @@ export async function history(orca:OrcaWorkerApi,board:Snapshot,signal?:AbortSig
     const results=await parallel(board.trees,async tree=>{
       if(signal?.aborted) throw Object.assign(new Error('请求已取消'),{code:'cancelled'})
       const workspaceId=ids.get(keyPath(tree.path))
-      if(!workspaceId) return {missing:true,truncated:false,sessions:[] as Session[]}
-      const h=await withTimeout(
-        sig=>orca.host.call('agent.listSessions',{workspaceId,limit:100},{signal:sig}),
-        SESSION_CALL_TIMEOUT_MS,
-        signal
-      )
-      const matched:Session[]=h.sessions
-        .filter(s=>s.workspaceId===workspaceId)
-        .map(s=>({...s,workspaceId:tree.id}))
-      return {missing:false,truncated:Boolean(h.truncated),sessions:matched}
+      if(!workspaceId) return {missing:true,failed:false,truncated:false,sessions:[] as Session[]}
+      try{
+        const h=await withTimeout(
+          sig=>orca.host.call('agent.listSessions',{workspaceId,limit:100},{signal:sig}),
+          SESSION_CALL_TIMEOUT_MS,
+          signal
+        )
+        const matched:Session[]=h.sessions
+          .filter(s=>s.workspaceId===workspaceId)
+          .map(s=>({...s,workspaceId:tree.id}))
+        return {missing:false,failed:false,truncated:Boolean(h.truncated),sessions:matched}
+      }catch(treeErr){
+        if((treeErr as {code?:string})?.code==='cancelled') throw treeErr
+        return {missing:false,failed:true,truncated:false,sessions:[] as Session[]}
+      }
     },3)
     for(const r of results){
-      if(r.missing||r.truncated) truncated=true
+      if(r.failed){
+        failedTrees++
+        truncated=true
+        continue
+      }
+      if(r.missing){
+        truncated=true
+        continue
+      }
+      succeededTrees++
+      if(r.truncated) truncated=true
       data.push(...r.sessions)
     }
-    if(truncated) board.warnings.push('会话统计范围不完整（单工作区最多读取 100 条）')
+    if(failedTrees>0){
+      ok=false
+      partial=succeededTrees>0
+      error=succeededTrees>0?'部分工作区会话用量读取失败':'会话用量暂不可读'
+      board.warnings.push(error)
+    }
+    if(truncated&&failedTrees===0){
+      partial=true
+      board.warnings.push('会话统计范围不完整（单工作区最多读取 100 条）')
+    }else if(truncated&&failedTrees>0&&succeededTrees>0){
+      board.warnings.push('会话统计范围不完整（单工作区最多读取 100 条）')
+    }
   }catch(err){
     ok=false
+    partial=false
     const code=(err as {code?:string})?.code
     error=code==='timeout'?'会话用量读取超时':'会话用量暂不可读'
     board.warnings.push(error)
   }
   const modules:ModuleMap=board.modules||{}
   modules.history=ok
-    ? {ok:true,partial:truncated,updatedAt:Date.now()}
-    : {ok:false,updatedAt:null,error}
+    ? {ok:true,partial,updatedAt:Date.now()}
+    : {ok:false,partial,updatedAt:partial?Date.now():null,error}
   board.modules=modules
   return {usage:usageFor(board.trees,data),truncated}
 }
@@ -137,33 +186,60 @@ export async function saveOrganizedLayout(
     throw Object.assign(new Error('修订号参数无效'),{code:'invalid_params'})
   }
   const parsed=readLayout(inputLayout)
-  const existing=await readStoredLayout(storage,projectId)
-  const currentRevision=existing.corrupt?0:(existing.layout.revision??0)
-  if(expectedRevision!==undefined && expectedRevision!==currentRevision){
-    throw Object.assign(
-      new Error('本地分组已在其他窗口更新，原数据未覆盖，请刷新后重试'),
-      {code:'conflict',currentRevision}
-    )
-  }
-  const nextLayout:Layout={
-    schemaVersion:LAYOUT_SCHEMA_VERSION,
-    revision:currentRevision+1,
-    groups:parsed.groups,
-    order:parsed.order
-  }
-  const isShared=(await storage.get(sharingKey(projectId)))===true
-  await storage.set(storageKey(projectId),nextLayout)
-  if(isShared){
-    try{
-      await publishFn(projectId,nextLayout)
-    }catch(error){
-      // 回滚本地存储以保留原始记录，防止两份数据不一致
-      if(existing.raw===undefined||existing.raw===null) await storage.delete(storageKey(projectId)).catch(()=>{})
-      else await storage.set(storageKey(projectId),existing.raw as Parameters<OrcaWorkerApi['storage']['set']>[1]).catch(()=>{})
-      throw error
+  return withProjectLock(projectId,async()=>{
+    const existing=await readStoredLayout(storage,projectId)
+    const currentRevision=existing.corrupt?0:(existing.layout.revision??0)
+    if(expectedRevision!==undefined && expectedRevision!==currentRevision){
+      throw Object.assign(
+        new Error('本地分组已在其他窗口更新，原数据未覆盖，请刷新后重试'),
+        {code:'conflict',currentRevision}
+      )
     }
-  }
-  return {saved:true,revision:nextLayout.revision!,layout:nextLayout}
+    const nextLayout:Layout={
+      schemaVersion:LAYOUT_SCHEMA_VERSION,
+      revision:currentRevision+1,
+      groups:parsed.groups,
+      order:parsed.order
+    }
+    await storage.set(storageKey(projectId),nextLayout)
+    // Re-check current share state inside the lock so an unshare cannot be undone by an in-flight save.
+    const isShared=(await storage.get(sharingKey(projectId)))===true
+    if(isShared){
+      try{
+        await publishFn(projectId,nextLayout)
+      }catch(error){
+        if(existing.raw===undefined||existing.raw===null) await storage.delete(storageKey(projectId)).catch(()=>{})
+        else await storage.set(storageKey(projectId),existing.raw as Parameters<OrcaWorkerApi['storage']['set']>[1]).catch(()=>{})
+        throw error
+      }
+    }
+    return {saved:true,revision:nextLayout.revision!,layout:nextLayout}
+  })
+}
+
+export async function setProjectSharing(
+  storage:OrcaWorkerApi['storage'],
+  projectId:string,
+  enabled:boolean,
+  publishFn:typeof publishLayout=publishLayout
+){
+  return withProjectLock(projectId,async()=>{
+    if(enabled){
+      const stored=await readStoredLayout(storage,projectId)
+      if(stored.corrupt) throw Object.assign(new Error('本地分组记录已损坏，请先重新保存后再开启共享'),{code:'conflict'})
+      await publishFn(projectId,stored.layout)
+      try{
+        await storage.set(sharingKey(projectId),true)
+      }catch(error){
+        await publishFn(projectId,null).catch(()=>{})
+        throw error
+      }
+    }else{
+      await storage.set(sharingKey(projectId),false)
+      await publishFn(projectId,null)
+    }
+    return {shared:enabled}
+  })
 }
 
 export default function activate(orca:OrcaWorkerApi){
@@ -207,7 +283,7 @@ export default function activate(orca:OrcaWorkerApi){
         board.warnings.push(disk.warning)
         board.modules.sharing={ok:false,updatedAt:null,error:disk.warning}
       }else if(!stored.corrupt){
-        board.modules.sharing={ok:true,updatedAt:Date.now()}
+        board.modules.sharing={ok:true,updatedAt:disk.updatedAt||Date.now()}
       }
     }
     board.warnings=[...new Set(board.warnings)]
@@ -231,17 +307,7 @@ export default function activate(orca:OrcaWorkerApi){
     const req=raw&&typeof raw==='object'&&!Array.isArray(raw)?(raw as {id?:unknown;enabled?:unknown}):{}
     const p=await known(req.id)
     if(typeof req.enabled!=='boolean') throw Object.assign(new Error('请选择共享状态'),{code:'invalid_params'})
-    if(req.enabled){
-      const stored=await readStoredLayout(orca.storage,p.id)
-      if(stored.corrupt) throw Object.assign(new Error('本地分组记录已损坏，请先重新保存后再开启共享'),{code:'conflict'})
-      await orca.storage.set(sharingKey(p.id),true)
-      try{await publishLayout(p.id,stored.layout)}
-      catch(error){await orca.storage.set(sharingKey(p.id),false);throw error}
-    }else{
-      await publishLayout(p.id,null)
-      await orca.storage.set(sharingKey(p.id),false)
-    }
-    return {shared:req.enabled}
+    return setProjectSharing(orca.storage,p.id,req.enabled)
   })
   orca.panels.handle('organize',async raw=>{
     const req=raw&&typeof raw==='object'&&!Array.isArray(raw)

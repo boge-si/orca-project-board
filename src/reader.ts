@@ -1,7 +1,7 @@
 import {execFile} from 'node:child_process'
 import {promisify} from 'node:util'
 import {existsSync} from 'node:fs'
-import {join} from 'node:path'
+import {win32 as win32Path} from 'node:path'
 import {belongsTo, linkBoard, shortPath, type Space, type Agent, type AgentAttention, type BotInfo,
   type ParentInfo, type Task, type Project, type GitInfo, type Item, type Assignment, type Gate,
   type ModuleMap} from './core.ts'
@@ -27,10 +27,11 @@ export function resolveOrcaCli(
   const explicit=text(env.ORCA_CLI_COMMAND)
   if(explicit) return [explicit]
   if(platform==='win32'){
-    const binDir=join(env.LOCALAPPDATA||'','Programs','orca','resources','bin')
-    const exe=join(binDir,'orca.exe')
+    // Always use Windows path semantics when resolving win32 shims so cross-platform tests & builds match on Linux.
+    const binDir=win32Path.join(env.LOCALAPPDATA||'','Programs','orca','resources','bin')
+    const exe=win32Path.join(binDir,'orca.exe')
     if(exists(exe)) return [exe]
-    const cmd=join(binDir,'orca.cmd')
+    const cmd=win32Path.join(binDir,'orca.cmd')
     if(exists(cmd)) return [cmd]
     return ['orca','orca.cmd']
   }
@@ -109,16 +110,26 @@ export async function paginate<T>(
   fetchPage:(cursor:string)=>Promise<Row>,
   extract:(data:Row)=>T[],
   maxPages=MAX_PAGES
-):Promise<{items:T[];incomplete:boolean}>{
+):Promise<{items:T[];incomplete:boolean;partialError?:boolean}>{
   const out:T[]=[]
   const seen=new Set<string>()
   let cursor=''
   let pages=0
   let incomplete=false
+  let partialError=false
   do{
     if(pages>=maxPages){incomplete=true;break}
     pages++
-    const data=await fetchPage(cursor)
+    let data:Row
+    try{
+      data=await fetchPage(cursor)
+    }catch(error){
+      // Keep already-fetched pages if a later cursor page fails; only throw if page 1 itself failed.
+      if(pages===1) throw error
+      incomplete=true
+      partialError=true
+      break
+    }
     out.push(...extract(data))
     const next=text(data.nextCursor)||text(data.page?.nextCursor)
     if(data.truncated===true) incomplete=true
@@ -129,7 +140,7 @@ export async function paginate<T>(
     }
     cursor=next
   }while(cursor)
-  return {items:out,incomplete}
+  return {items:out,incomplete,...(partialError?{partialError:true}:{})}
 }
 
 export function normalizeAgents(data:unknown,workspace:string,parent=''):Agent[]{
@@ -210,11 +221,20 @@ function parseAttention(raw:Row|undefined):AgentAttention|undefined{
   return {requiresAction,categories,...(reason?{reason}:{})}
 }
 
-function parseStage(raw:Row|undefined):string{
-  if(!raw||typeof raw!=='object') return text(raw)
-  return text(raw.activity)&&raw.activity!=='unknown'
-    ? text(raw.activity)
-    : text(raw.detail)||text(raw.worker)||text(raw.dispatch)
+const SAFE_STAGE_TOKEN=/^[a-z][a-z0-9_-]{0,39}$/i
+
+export function parseStage(raw:Row|undefined):string{
+  if(!raw||typeof raw!=='object') return SAFE_STAGE_TOKEN.test(text(raw))?text(raw):''
+  const candidates=[
+    text(raw.activity)&&text(raw.activity)!=='unknown'?text(raw.activity):'',
+    text(raw.worker),
+    text(raw.dispatch),
+    text(raw.detail)
+  ]
+  for(const c of candidates){
+    if(c&&SAFE_STAGE_TOKEN.test(c)) return c
+  }
+  return ''
 }
 
 export async function fetchAssignments(cliFn:(...args:string[])=>Promise<Row>=cli,maxPages=MAX_PAGES){
@@ -266,9 +286,9 @@ export async function fetchRunList(cliFn:(...args:string[])=>Promise<Row>=cli,ma
   )
 }
 
-async function botItems(bot:string){
+async function botItems(bot:string,cliFn:(...args:string[])=>Promise<Row>=cli){
   return paginate<Item>(
-    cursor=>cli('bot','item','list','--all','--bot',bot,'--limit','100',...(cursor?['--cursor',cursor]:[])),
+    cursor=>cliFn('bot','item','list','--all','--bot',bot,'--limit','100',...(cursor?['--cursor',cursor]:[])),
     data=>rows(data.items).map(i=>item(i,bot))
   )
 }
@@ -333,94 +353,142 @@ export async function readGit(
   }
 }
 
-export async function collect(project:Project){
+type SlotResult<T>={ok:boolean;value:T;updatedAt:number|null;error?:string}
+
+async function captureSlot<T>(label:string,fn:()=>Promise<T>,fallback:T):Promise<SlotResult<T>>{
+  try{
+    const value=await fn()
+    return {ok:true,value,updatedAt:Date.now()}
+  }catch{
+    return {ok:false,value:fallback,updatedAt:null,error:label+'读取失败'}
+  }
+}
+
+export async function collect(
+  project:Project,
+  deps:{
+    cliFn?:(...args:string[])=>Promise<Row>
+    gitFn?:(w:Space,base:string)=>Promise<GitInfo>
+  }={}
+){
+  const cliFn=deps.cliFn??cli
+  const gitFn=deps.gitFn??((w,base)=>readGit(w,base))
   const warnings:string[]=[]
   const now=()=>Date.now()
   const modules:ModuleMap={}
-  async function optional<T>(label:string,mod:keyof ModuleMap|null,fn:()=>Promise<T>,fallback:T):Promise<T>{
-    try{
-      const res=await fn()
-      if(mod && !modules[mod]) modules[mod]={ok:true,updatedAt:now()}
-      return res
-    }catch(error){
-      warnings.push(label+'读取失败')
-      if(mod){
-        const prev=modules[mod]
-        modules[mod]={ok:false,partial:prev?.ok||prev?.partial,updatedAt:prev?.updatedAt??null,error:label+'读取失败'}
-      }
-      return fallback
-    }
-  }
-  const [state,agentsRaw,workersRes,botsInfo,runsRes]=await Promise.all([
-    cli('worktree','ps','--limit','10000'),
-    optional('父会话','agents',async()=>rows((await cli('agent','list')).agents),[]),
-    optional('派发','orchestration',()=>fetchAssignments(),{items:[],incomplete:false}),
-    optional('机器人','bots',async()=>parseBots(await cli('bot','list')),[]),
-    optional('运行名称','orchestration',()=>fetchRunList(),{items:[],incomplete:false})
+
+  // Independent slots prevent completion-order races from altering module partial/updatedAt state.
+  const [state,agentsSlot,workersSlot,botsSlot,runsSlot]=await Promise.all([
+    cliFn('worktree','ps','--limit','10000'),
+    captureSlot('父会话',async()=>rows((await cliFn('agent','list')).agents),[] as Row[]),
+    captureSlot('派发',()=>fetchAssignments(cliFn),{items:[] as Assignment[],incomplete:false}),
+    captureSlot('机器人',async()=>parseBots(await cliFn('bot','list')),[] as BotInfo[]),
+    captureSlot('运行名称',()=>fetchRunList(cliFn),{items:[] as {id:string;objective:string}[],incomplete:false})
   ])
+
   modules.worktrees={ok:true,partial:Boolean(state.truncated),updatedAt:now()}
-  if(state.truncated)warnings.push('工作区列表不完整')
-  if(workersRes.incomplete){
-    warnings.push('派发列表不完整')
-    modules.orchestration={...(modules.orchestration||{ok:true,updatedAt:now()}),partial:true}
-  }
-  if(runsRes.incomplete){
-    warnings.push('运行列表不完整')
-    modules.orchestration={...(modules.orchestration||{ok:true,updatedAt:now()}),partial:true}
-  }
+  if(state.truncated) warnings.push('工作区列表不完整')
+
+  modules.agents=agentsSlot.ok
+    ? {ok:true,partial:false,updatedAt:agentsSlot.updatedAt}
+    : {ok:false,partial:false,updatedAt:null,error:agentsSlot.error}
+  if(!agentsSlot.ok&&agentsSlot.error) warnings.push(agentsSlot.error)
+
+  if(!workersSlot.ok&&workersSlot.error) warnings.push(workersSlot.error)
+  if(workersSlot.value.incomplete) warnings.push('派发列表不完整')
+  if(!runsSlot.ok&&runsSlot.error) warnings.push(runsSlot.error)
+  if(runsSlot.value.incomplete) warnings.push('运行列表不完整')
+  if(!botsSlot.ok&&botsSlot.error) warnings.push(botsSlot.error)
+
   const spaces=rows(state.worktrees).filter(w=>w.repoId===project.id&&(!w.hostId||w.hostId==='local')).map(space)
     .sort((a,b)=>Number(b.main)-Number(a.main)||a.name.localeCompare(b.name))
-  const dispatch=workersRes.items.filter(d=>belongsTo(d.space,project,spaces))
+  const dispatch=workersSlot.value.items.filter(d=>belongsTo(d.space,project,spaces))
   const runIds=[...new Set(dispatch.map(d=>d.run))]
-  const runs=new Map<string,string>(runsRes.items.map(r=>[r.id,r.objective]))
-  const people=new Map<string,string>(agentsRaw.filter(a=>a.paneKey&&a.title).map(a=>[a.paneKey,a.title]))
-  const peopleMeta=new Map<string,Partial<ParentInfo>>(agentsRaw.filter(a=>a.paneKey).map(a=>[a.paneKey,{
+  const runs=new Map<string,string>(runsSlot.value.items.map(r=>[r.id,r.objective]))
+  const people=new Map<string,string>(agentsSlot.value.filter(a=>a.paneKey&&a.title).map(a=>[a.paneKey,a.title]))
+  const peopleMeta=new Map<string,Partial<ParentInfo>>(agentsSlot.value.filter(a=>a.paneKey).map(a=>[a.paneKey,{
     kind:text(a.kind)||undefined,
     state:text(a.state)||undefined,
     updated:Number(a.updatedAt)||undefined
   }]))
   const base=spaces.find(w=>w.main)?.branch||''
+
   let gitOk=0, gitFailed=0, gitPartial=false
-  let botItemsIncomplete=false
+  let botItemOk=0, botItemFailed=0, botItemsIncomplete=false
+  let runDetailOk=0, runDetailFailed=0
+
   const [trees,itemBatches,batches]=await Promise.all([
     parallel(spaces,async w=>{
       let git:GitInfo|null=null
       if(project.kind==='git'){
-        git=await optional(w.name+' Git ',null,()=>readGit(w,base),null)
-        if(git){
+        const slot=await captureSlot(w.name+' Git ',()=>gitFn(w,base),null as GitInfo|null)
+        if(slot.ok&&slot.value){
+          git=slot.value
           gitOk++
           if(git.divergenceUnavailable) gitPartial=true
         }else{
           gitFailed++
+          if(slot.error) warnings.push(slot.error)
         }
       }
       const {agents,...rest}=w
       return {...rest,git}
     }),
-    parallel(botsInfo,bot=>optional(bot.name+' 事项','bots',async()=>{
-      const res=await botItems(bot.name)
-      if(res.incomplete) botItemsIncomplete=true
-      return res.items
-    },[]),2),
+    parallel(botsSlot.value,async bot=>{
+      const slot=await captureSlot(bot.name+' 事项',()=>botItems(bot.name,cliFn),{items:[] as Item[],incomplete:false})
+      if(slot.ok){
+        botItemOk++
+        if(slot.value.incomplete) botItemsIncomplete=true
+        return slot.value.items
+      }
+      botItemFailed++
+      if(slot.error) warnings.push(slot.error)
+      return [] as Item[]
+    },2),
     parallel(runIds,async id=>{
-      const [tasks,gates]=await Promise.all([
-        optional('编排任务','orchestration',async()=>rows((await cli('orchestration','task-list','--run',id,'--full')).tasks).map(task),[]),
-        optional('决策','orchestration',async()=>rows((await cli('orchestration','gate-list','--run',id,'--full')).gates).map((g):Gate=>({
+      const [taskSlot,gateSlot]=await Promise.all([
+        captureSlot('编排任务',async()=>rows((await cliFn('orchestration','task-list','--run',id,'--full')).tasks).map(task),[] as Task[]),
+        captureSlot('决策',async()=>rows((await cliFn('orchestration','gate-list','--run',id,'--full')).gates).map((g):Gate=>({
           task:text(g.task_id||g.taskId),state:text(g.status||g.state),title:text(g.question||g.title||g.prompt)||'待处理决策'
-        })),[])])
-      return {tasks,gates}
+        })),[] as Gate[])
+      ])
+      if(taskSlot.ok) runDetailOk++; else {runDetailFailed++; if(taskSlot.error) warnings.push(taskSlot.error)}
+      if(gateSlot.ok) runDetailOk++; else {runDetailFailed++; if(gateSlot.error) warnings.push(gateSlot.error)}
+      return {tasks:taskSlot.value,gates:gateSlot.value}
     },2)
   ])
+
+  // Deterministic module aggregation (independent of Promise completion order).
+  const orchSuccesses=[workersSlot.ok?1:0,runsSlot.ok?1:0,runDetailOk].reduce((a,b)=>a+b,0)
+  const orchFailures=[workersSlot.ok?0:1,runsSlot.ok?0:1,runDetailFailed].reduce((a,b)=>a+b,0)
+  const orchIncomplete=workersSlot.value.incomplete||runsSlot.value.incomplete
+  const orchUpdatedAt=orchSuccesses>0
+    ? Math.max(workersSlot.updatedAt||0,runsSlot.updatedAt||0,runDetailOk>0?now():0)
+    : null
+  modules.orchestration={
+    ok:orchFailures===0,
+    partial:(orchSuccesses>0&&orchFailures>0)||orchIncomplete,
+    updatedAt:orchUpdatedAt,
+    ...(orchFailures>0?{error:orchSuccesses>0?'部分编排数据读取失败':'编排数据读取失败'}:{})
+  }
+
+  const botsAnyOk=botsSlot.ok||botItemOk>0
+  const botsAnyFail=!botsSlot.ok||botItemFailed>0
+  if(botItemsIncomplete) warnings.push('机器人事项列表不完整')
+  modules.bots={
+    ok:!botsAnyFail,
+    partial:(botsAnyOk&&botsAnyFail)||botItemsIncomplete,
+    updatedAt:botsAnyOk?Math.max(botsSlot.updatedAt||0,botItemOk>0?now():0):null,
+    ...(botsAnyFail?{error:botsAnyOk?'部分机器人事项读取失败':botsSlot.error||'机器人读取失败'}:{})
+  }
+
   if(project.kind==='git'){
     modules.git=gitFailed>0
-      ? {ok:gitOk>0,partial:gitOk>0||gitPartial,updatedAt:gitOk>0?now():null,error:'部分工作树 Git 状态不可读'}
+      ? {ok:false,partial:gitOk>0||gitPartial,updatedAt:gitOk>0?now():null,error:gitOk>0?'部分工作树 Git 状态不可读':'Git 状态不可读'}
       : {ok:true,partial:gitPartial,updatedAt:now()}
   }
-  if(botItemsIncomplete){
-    warnings.push('机器人事项列表不完整')
-    modules.bots={...(modules.bots||{ok:true,updatedAt:now()}),partial:true}
-  }
-  const linked=linkBoard({project,spaces,people,peopleMeta,bots:botsInfo,assignments:dispatch,runs,items:itemBatches.flat(),
+
+  const linked=linkBoard({project,spaces,people,peopleMeta,bots:botsSlot.value,assignments:dispatch,runs,items:itemBatches.flat(),
     tasks:batches.flatMap(b=>b.tasks),gates:batches.flatMap(b=>b.gates)})
   const uniqueWarnings=[...new Set(warnings)]
   const updated=Date.now()

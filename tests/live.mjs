@@ -4,6 +4,8 @@ import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {unzipSync} from 'fflate'
 import {catalog,collect} from '../src/reader.ts'
+import {isCompletedStatus} from '../src/core.ts'
+import activate from '../src/worker.ts'
 import {tools} from '../mcp/queries.ts'
 
 const {version}=JSON.parse(readFileSync('orca-plugin.json','utf8'))
@@ -52,10 +54,27 @@ try{
     worktrees:'list_worktrees',alerts:'get_project_alerts'})){
     assert.equal(overview[metric],data[tool].total)
   }
-  const compare=await collect(direct.find(p=>p.name===target.name))
+  const targetProject=direct.find(p=>p.name===target.name)
+  const compare=await collect(targetProject)
   assert.equal(compare.tasks.length,overview.tasks)
   assert.equal(compare.dispatchCount,overview.dispatches)
   assert.equal(compare.trees.length,overview.worktrees)
+  assert.equal(compare.agents.length,overview.agents)
+  assert.equal(compare.tasks.filter(t=>isCompletedStatus(t.status)).length,overview.completed)
+  // B7: Invoke real panel worker `board` handler (strictly read-only) and verify parity with MCP snapshot
+  const handlers=new Map()
+  activate({
+    host:{has:()=>false,async call(){return {workspaces:[],truncated:false,sessions:[]}}},
+    panels:{handle(name,fn){handlers.set(name,fn);return {dispose(){}}}},
+    storage:{async get(){return undefined},async set(){},async delete(){}}
+  })
+  const panelSnap=await handlers.get('board')({id:targetProject.id})
+  assert.equal(panelSnap.tasks.length,overview.tasks,'panel board vs MCP tasks parity')
+  assert.equal(panelSnap.tasks.filter(t=>isCompletedStatus(t.status)).length,overview.completed,'panel board vs MCP completed parity')
+  assert.equal(panelSnap.dispatchCount,overview.dispatches,'panel board vs MCP dispatches parity')
+  assert.equal(panelSnap.agents.length,overview.agents,'panel board vs MCP agents parity')
+  assert.equal(panelSnap.trees.length,overview.worktrees,'panel board vs MCP worktrees parity')
+  assert.ok(overview.collectedAt&&overview.evaluatedAt&&overview.updatedAt,'MCP freshness timestamps present')
   const other=projects.items.find(p=>p.projectId!==target.projectId)
   if(other){
     const list=await read('list_tasks',{projectId:other.projectId,limit:2})
