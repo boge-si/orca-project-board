@@ -430,11 +430,11 @@ try{
   cyclicAgents.push({id:'same-name-1',parent:'',name:'同名会话',provider:'codex',state:'idle',session:'s-sn1',workspace:'w1',updated:Date.now()-9000,job:''})
   cyclicAgents.push({id:'same-name-2',parent:'',name:'同名会话',provider:'codex',state:'idle',session:'s-sn2',workspace:'w1',updated:Date.now()-9500,job:''})
   cyclicAgents.push({
-    id:'stale-and-path',parent:'',name:'超长中文智能体会话标题验证截断宽度不会溢出节点边界',provider:'codex',
+    id:'stale-and-path',parent:'ext-leak-parent',name:'超长中文智能体会话标题验证截断宽度不会溢出节点边界',provider:'codex',
     state:'working',session:'raw_sess_secret_999',workspace:'w1',updated:Date.now()-4000,
     liveness:'live',livenessObservedAt:Date.now()-3600000,livenessSource:'C:/qa/SOURCE_LEAK',
     stage:'STAGE_DETAIL_SENTINEL',
-    attention:{requiresAction:true,categories:['attention'],reason:'日志在/home/qa/notes 与 “/home/qa/notes” 与 请看../secret 与 log_C:/qa/logs'},job:''
+    attention:{requiresAction:true,categories:['attention'],reason:'日志在/home/qa/notes 与 “/home/qa/notes” 与 请看../secret 与 log_C:/qa/logs 与 log_/home/qa/notes 与 log_../secret 与 log_~/notes'},job:''
   })
   cyclicAgents.push({
     id:'wide-latin-leak',parent:'',name:'WWWWWWWWWWWWWWWWWWWWWWWW',provider:'codex',
@@ -443,12 +443,18 @@ try{
   const cycSnap=makeDegradedSnapshot({
     project:third,
     agents:cyclicAgents,
-    parents:[],
-    tasks:[],
+    parents:[{id:'ext-leak-parent',name:'外部泄漏父节点',kind:'codex',state:'/home/qa/STATE_LEAK',paused:null}],
+    bots:[{id:'bot-leak',name:'LeakBot',agent:'codex',kind:'codex',state:'/home/qa/STATE_LEAK',paused:null,specialty:''}],
+    tasks:[{
+      id:'task-leak',run:'r1',runName:'run',name:'log_/home/qa/notes',status:'/home/qa/STATE_LEAK',
+      deps:[],ownerIds:[],agentId:'wide-latin-leak',space:'w1',spaceName:'main',historical:false,
+      current:'d1',created:'2026-12-24',finished:'',result:'',coordinator:'',attempts:[{id:'d1',space:'w1',agent:'codex',model:'',state:'working'}]
+    }],
     items:[],
     historyTruncated:false,
-    modules:{orchestration:{ok:false,partial:true,updatedAt:Date.now()},history:{ok:false,partial:true,updatedAt:Date.now()}},
-    trees:[{id:'w1',name:'main',branch:'main',main:true,path:'C:/r',state:'active',updated:Date.now(),terminals:0,git:null}]
+    workspaceListTruncated:true,
+    modules:{orchestration:{ok:false,partial:true,updatedAt:Date.now()},history:{ok:true,partial:true,updatedAt:Date.now()}},
+    trees:[{id:'w1',name:'main',branch:'main',main:true,path:'C:/r',state:'active',updated:Date.now(),terminals:0,bot:'LeakBot',git:null}]
   })
   cycSnap.stages=[]
   cycSnap.alerts=[]
@@ -457,22 +463,30 @@ try{
   click('#refresh')
   await settle()
   assert.ok(Date.now()-t0<2000,'cyclic graph rendered within bounded time')
-  // B7 + Polish 2: partial failure displays 部分不可用 AND does NOT falsely claim 100-session truncation!
+  // B7 + Cleanup (2): workspaceListTruncated does NOT claim 100-session cap!
   assert.ok(select('#notice').textContent.includes('编排：部分不可用'))
-  assert.ok(!select('#view').textContent.includes('已触发 100 条/工作区上限'),'Polish 2: no false 100-session cap on partial history error')
+  assert.ok(!select('#view').textContent.includes('已触发 100 条/工作区上限'),'Cleanup 2: workspaceListTruncated does not falsely claim 100-session cap')
+  assert.ok(select('#view').textContent.includes('工作区索引列表不完整'),'Cleanup 2: distinct workspace-list truncation notice shown')
   const cycNodes=selectAll('.g-node[data-graph-node]')
   const cycKeys=cycNodes.map(n=>n.getAttribute('data-graph-node'))
   assert.equal(new Set(cycKeys).size,cycKeys.length,'zero duplicate graph nodes')
-  assert.equal(cycNodes.length,12,'all 12 unique agents present (including 2 same-name/different-ID nodes)')
+  assert.equal(selectAll('.g-node[data-node-kind="agent"]').length,12,'all 12 unique agents present (including 2 same-name/different-ID nodes)')
   const sameNameTitles=cycNodes.filter(n=>n.querySelector('.g-node-title')?.textContent==='同名会话')
   assert.equal(sameNameTitles.length,2,'same-name different-ID never merged')
   assert.ok(selectAll('.g-edge[data-cycle="true"]').length>=3,'self-loop, 2-cycle, deep-cycle broken as dashed cycle edges')
   assert.ok(select('#agentBody').textContent.includes('父节点缺失'),'missing-parent warning badge shown')
-  // R3: ALL path leaks, state/source leaks, raw session IDs, and single-word stage sentinels scrubbed from graph SVG!
+  // F1a + F1b: ALL 4 node kinds (external coordinator, bot, agent, task) scrub /home/qa/STATE_LEAK and underscore Unix/traversal/home paths!
   const cycSvgHtml=select('#agentBody').innerHTML
-  for(const leak of ['/home/qa/notes','../secret','log_C:/qa/logs','C:/qa/SOURCE_LEAK','/home/qa/STATE_LEAK','STAGE_DETAIL_SENTINEL','raw_sess_secret_999','raw_sess_secret_888']){
-    assert.ok(!cycSvgHtml.includes(leak),'R3: graph SVG leaked: '+leak)
+  for(const leak of ['/home/qa/notes','../secret','log_C:/qa/logs','log_/home/qa/notes','log_../secret','log_~/notes','C:/qa/SOURCE_LEAK','/home/qa/STATE_LEAK','STAGE_DETAIL_SENTINEL','raw_sess_secret_999','raw_sess_secret_888']){
+    assert.ok(!cycSvgHtml.includes(leak),'F1: graph SVG leaked across 4 node kinds: '+leak)
   }
+  // Cleanup (1): coordinator/bot modal with paused:null renders 未知 (not 否!)
+  const leakCoordNode=select('.g-node[data-node-kind="coordinator"]')
+  assert.ok(leakCoordNode)
+  leakCoordNode.dispatchEvent(new window.KeyboardEvent('keydown',{key:'Enter',bubbles:true}))
+  assert.equal(select('#sheet').open,true)
+  assert.ok(select('#sheet').textContent.includes('暂停未知'),'Cleanup 1: paused=null renders 未知 instead of 否')
+  click(op('close'))
   // B8 + Polish 4: CJK and wide-Latin titles truncated cleanly inside 192px node box
   const cjkTitleEl=cycNodes.map(n=>n.querySelector('.g-node-title')?.textContent||'').find(t=>t.startsWith('超长中文'))
   assert.ok(cjkTitleEl&&cjkTitleEl.length<=12&&cjkTitleEl.endsWith('…'),'B8: long CJK title truncated cleanly: '+cjkTitleEl)

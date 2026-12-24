@@ -297,9 +297,25 @@ test('v0.3 R1/R2 关闭共享 rm EPERM 不改旗标、保存读共享 EIO 不推
   assert.equal(map.get('share-p-r12'),true,'share flag stays true when rm fails with EPERM')
   assert.ok(published,'shared copy still exists')
   failRm=false
-  await setProjectSharing(storage,'p-r12',false,publishFn)
+
+  // F2: storage.set('share-p-r12', false) throws EIO AFTER rm succeeded -> restores shared file atomically!
+  let failShareSet=true
+  const storageEio={
+    ...storage,
+    async set(k:string,v:any){
+      if(failShareSet&&k==='share-p-r12'&&v===false) throw Object.assign(new Error('EIO'),{code:'EIO'})
+      return storage.set(k,v)
+    }
+  }
+  await assert.rejects(()=>setProjectSharing(storageEio,'p-r12',false,publishFn),/EIO/)
+  assert.equal(map.get('share-p-r12'),true,'F2: share flag stays true on storage.set EIO')
+  assert.ok(published,'F2: deleted shared copy restored atomically after storage.set EIO')
+  assert.equal(published.groups[0].name,'retried-ok')
+
+  failShareSet=false
+  await setProjectSharing(storageEio,'p-r12',false,publishFn)
   assert.equal(map.get('share-p-r12'),false)
-  assert.equal(published,null,'retry unshare deletes shared file')
+  assert.equal(published,null,'retry unshare deletes shared file cleanly')
 })
 
 test('v0.3 B2/B3 并发双写同修订号严格单胜出，且保存与关闭共享串行化不复活已删副本',async()=>{
@@ -432,8 +448,9 @@ test('v0.3 B7 collect 独立槽位与完成顺序无关，且 history 单工作�
   }
   const fastWorker=await runCollect(5,25)
   const fastRunFail=await runCollect(25,5)
-  // Polish 3: bot missing state & paused must NOT synthesize 'active'
+  // Polish 3 & Cleanup (1): bot missing state & paused -> state:'unknown' and paused:null (never false or active)
   assert.equal(fastWorker.bots[0].state,'unknown')
+  assert.equal(fastWorker.bots[0].paused,null)
   assert.equal(fastWorker.modules.orchestration?.ok,false)
   assert.equal(fastWorker.modules.orchestration?.partial,true)
   assert.ok(fastWorker.modules.orchestration?.updatedAt)
@@ -460,6 +477,23 @@ test('v0.3 B7 collect 独立槽位与完成顺序无关，且 history 单工作�
   assert.equal(b.modules.history.ok,false)
   assert.equal(b.modules.history.partial,true)
   assert.ok(b.modules.history.updatedAt)
+
+  // Cleanup (2): workspace.list truncated separated from per-worktree 100-session truncation
+  const wsTruncOrca={
+    host:{
+      has:()=>true,
+      async call(method:string,params:any){
+        if(method==='workspace.list') return {workspaces:[{id:'w1',path:'C:/r1',hostId:'local'}],truncated:true}
+        return {sessions:[{sessionId:'s1',agent:'codex',workspaceId:params.workspaceId,messageCount:2,totalTokens:50}],truncated:false}
+      }
+    }
+  } as any
+  const bWs={trees:[{id:'t1',path:'C:/r1'}],warnings:[],modules:{}} as any
+  const hWs=await history(wsTruncOrca,bWs)
+  assert.equal(hWs.truncated,false,'workspace.list truncation does NOT claim 100-session cap')
+  assert.equal(hWs.workspaceListTruncated,true)
+  assert.ok(bWs.warnings.some((w:string)=>w.includes('工作区索引列表不完整')))
+  assert.ok(!bWs.warnings.some((w:string)=>w.includes('100 条')))
 })
 
 test('v0.3 Windows orca.cmd shim 回退与错误分类',async()=>{

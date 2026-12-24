@@ -1,7 +1,7 @@
 import type { OrcaWorkerApi, PanelRequestContext } from 'orca/worker'
 import { catalog, collect, parallel, recentProject } from './reader.ts'
 import { alerts } from './alerts.ts'
-import { publishLayout, readSharedLayout } from './sharing.ts'
+import { publishLayout, readSharedLayout, readSharedRaw, restoreSharedRaw } from './sharing.ts'
 import {
   LAYOUT_SCHEMA_VERSION,
   keyPath,
@@ -60,7 +60,8 @@ async function withTimeout<T>(fn:(signal:AbortSignal)=>Promise<T>,timeoutMs:numb
 
 export async function history(orca:OrcaWorkerApi,board:Snapshot,signal?:AbortSignal){
   const data:Session[]=[]
-  let capTruncated=false
+  let sessionCapTruncated=false
+  let workspaceListTruncated=false
   let missingTrees=0
   let ok=true
   let partial=false
@@ -74,7 +75,7 @@ export async function history(orca:OrcaWorkerApi,board:Snapshot,signal?:AbortSig
       signal
     )
     const ids=new Map(list.workspaces.filter(w=>!w.hostId||w.hostId==='local').map(w=>[keyPath(w.path),w.id]))
-    capTruncated=Boolean(list.truncated)
+    workspaceListTruncated=Boolean(list.truncated)
     const results=await parallel(board.trees,async tree=>{
       if(signal?.aborted) throw Object.assign(new Error('请求已取消'),{code:'cancelled'})
       const workspaceId=ids.get(keyPath(tree.path))
@@ -104,7 +105,7 @@ export async function history(orca:OrcaWorkerApi,board:Snapshot,signal?:AbortSig
         continue
       }
       succeededTrees++
-      if(r.truncated) capTruncated=true
+      if(r.truncated) sessionCapTruncated=true
       data.push(...r.sessions)
     }
     if(failedTrees>0){
@@ -113,9 +114,12 @@ export async function history(orca:OrcaWorkerApi,board:Snapshot,signal?:AbortSig
       error=succeededTrees>0?'部分工作区会话用量读取失败':'会话用量暂不可读'
       board.warnings.push(error)
     }
-    if(capTruncated){
+    if(sessionCapTruncated){
       partial=true
       board.warnings.push('会话统计范围不完整（单工作区最多读取 100 条）')
+    }else if(workspaceListTruncated){
+      partial=true
+      board.warnings.push('工作区索引列表不完整，部分工作区历史统计可能缺失')
     }else if(missingTrees>0&&failedTrees===0){
       partial=true
       board.warnings.push('部分工作区未匹配到历史会话索引')
@@ -132,7 +136,7 @@ export async function history(orca:OrcaWorkerApi,board:Snapshot,signal?:AbortSig
     ? {ok:true,partial,updatedAt:Date.now()}
     : {ok:false,partial,updatedAt:partial?Date.now():null,error}
   board.modules=modules
-  return {usage:usageFor(board.trees,data),truncated:capTruncated}
+  return {usage:usageFor(board.trees,data),truncated:sessionCapTruncated,workspaceListTruncated}
 }
 
 const storageKey=(id:string)=>'layout-'+encodeURIComponent(id)
@@ -237,13 +241,42 @@ export async function setProjectSharing(
         throw error
       }
     }else{
-      // Delete shared file FIRST while holding the per-project mutex: if rm fails (e.g. EPERM),
-      // the sharing flag remains true so panel & MCP stay truthful and the user can retry unshare.
+      // Capture previous shared copy BEFORE rm so if storage.set(share-<id>, false) fails (e.g. EIO),
+      // we atomically restore the deleted shared copy so disk, flag, and MCP stay consistent at shared=true.
+      const prevRaw=publishFn===publishLayout ? await readSharedRaw(projectId).catch(()=>null) : null
+      const prevStored=prevRaw===null ? await readStoredLayout(storage,projectId).catch(()=>null) : null
       await publishFn(projectId,null)
-      await storage.set(sharingKey(projectId),false)
+      try{
+        await storage.set(sharingKey(projectId),false)
+      }catch(error){
+        if(prevRaw!==null) await restoreSharedRaw(projectId,prevRaw).catch(()=>{})
+        else if(prevStored&&!prevStored.corrupt) await publishFn(projectId,prevStored.layout).catch(()=>{})
+        throw error
+      }
     }
     return {shared:enabled}
   })
+}
+
+export async function inspectSharedHealth(
+  projectId:string,
+  shared:boolean,
+  storedCorrupt:boolean,
+  readFn:typeof readSharedLayout=readSharedLayout
+){
+  if(!shared) return null
+  const disk=await readFn(projectId)
+  if(disk.corrupt&&disk.warning){
+    return {ok:false,updatedAt:null,warning:disk.warning}
+  }
+  if(!disk.layout){
+    const warning='已开启共享但本机共享副本缺失，请重新开关共享或保存分组以重建'
+    return {ok:false,updatedAt:null,warning}
+  }
+  if(!storedCorrupt){
+    return {ok:true,updatedAt:disk.updatedAt||Date.now(),warning:undefined}
+  }
+  return null
 }
 
 export default function activate(orca:OrcaWorkerApi){
@@ -281,13 +314,13 @@ export default function activate(orca:OrcaWorkerApi){
       board.warnings.push(stored.warning)
       board.modules.sharing={ok:false,updatedAt:null,error:stored.warning}
     }
-    if(shared){
-      const disk=await readSharedLayout(p.id)
-      if(disk.corrupt&&disk.warning){
-        board.warnings.push(disk.warning)
-        board.modules.sharing={ok:false,updatedAt:null,error:disk.warning}
-      }else if(!stored.corrupt){
-        board.modules.sharing={ok:true,updatedAt:disk.updatedAt||Date.now()}
+    const shareHealth=await inspectSharedHealth(p.id,shared,stored.corrupt)
+    if(shareHealth){
+      if(!shareHealth.ok&&shareHealth.warning){
+        board.warnings.push(shareHealth.warning)
+        board.modules.sharing={ok:false,updatedAt:null,error:shareHealth.warning}
+      }else if(shareHealth.ok){
+        board.modules.sharing={ok:true,updatedAt:shareHealth.updatedAt}
       }
     }
     board.warnings=[...new Set(board.warnings)]
@@ -300,6 +333,7 @@ export default function activate(orca:OrcaWorkerApi){
       ...board,
       usage:hist.usage,
       historyTruncated:hist.truncated,
+      workspaceListTruncated:hist.workspaceListTruncated,
       layout:stored.layout,
       layoutCorrupt:stored.corrupt,
       stages,

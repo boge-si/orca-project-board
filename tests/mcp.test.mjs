@@ -5,6 +5,7 @@ import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {createHash} from 'node:crypto'
 import {publishLayout,readSharedLayout,sharedLayout} from '../src/sharing.ts'
+import {inspectSharedHealth,setProjectSharing} from '../src/worker.ts'
 import {cachedCollect,clearQueryCache,label,present,tools} from '../mcp/queries.ts'
 
 const p={id:'p',name:'demo',path:'C:/private',kind:'git',remote:'private'}
@@ -114,6 +115,7 @@ test('v0.3 label() preserves /api-like titles and redacts ../ traversal and file
     'Read ../config.json',
     '见：../secret',
     '请看../secret',
+    'log_../secret',
     'Task C:/private/repo',
     'log_C:/qa/logs',
     'C:\\Users\\admin\\code',
@@ -129,8 +131,10 @@ test('v0.3 label() preserves /api-like titles and redacts ../ traversal and file
     '定位：/home/alice/file',
     '日志在/home/qa/notes',
     '“/home/qa/notes”',
+    'log_/home/qa/notes',
     '~/secrets/token',
-    '请看~/secrets/token'
+    '请看~/secrets/token',
+    'log_~/notes'
   ]){
     assert.equal(label(bad),'[path omitted]','expected redaction for: '+bad)
   }
@@ -294,4 +298,47 @@ test('v0.3 single-flight short-TTL snapshot cache deduplicates concurrent MCP bu
   await cachedCollect(p,fetcher,()=>clock)
   assert.equal(calls,2)
   clearQueryCache()
+})
+
+test('v0.3 F2 real-file unshare storage.set EIO restores disk file atomically so MCP stays shared',async()=>{
+  const dir=mkdtempSync(join(tmpdir(),'board-f2-'))
+  const key=process.platform==='win32'?'USERPROFILE':'HOME'
+  const previous=process.env[key]
+  process.env[key]=dir
+  try{
+    const store=new Map()
+    store.set('layout-p',{schemaVersion:1,revision:1,...layout})
+    let failUnshareFlag=false
+    const storage={
+      async get(k){return store.get(k)},
+      async set(k,v){
+        if(failUnshareFlag&&k==='share-p'&&v===false) throw Object.assign(new Error('EIO'),{code:'EIO'})
+        store.set(k,v)
+      },
+      async delete(k){store.delete(k)}
+    }
+    await setProjectSharing(storage,'p',true)
+    assert.deepEqual((await readSharedLayout('p')).layout,{schemaVersion:1,revision:1,...layout})
+
+    // storage.set('share-p', false) throws EIO after rm succeeded -> disk file MUST be restored!
+    failUnshareFlag=true
+    await assert.rejects(()=>setProjectSharing(storage,'p',false),/EIO/)
+    assert.equal(store.get('share-p'),true)
+    assert.deepEqual((await readSharedLayout('p')).layout,{schemaVersion:1,revision:1,...layout},'disk file restored after EIO')
+
+    // Retry after EIO clears deletes file and sets share-p=false
+    failUnshareFlag=false
+    await setProjectSharing(storage,'p',false)
+    assert.equal(store.get('share-p'),false)
+    assert.equal((await readSharedLayout('p')).layout,null)
+
+    // F2 part 2: share flag is true yet file is missing on disk -> inspectSharedHealth surfaces degraded warning!
+    const missingHealth=await inspectSharedHealth('p',true,false)
+    assert.equal(missingHealth.ok,false)
+    assert.match(missingHealth.warning,/共享副本缺失/)
+  }finally{
+    if(previous==null)delete process.env[key]
+    else process.env[key]=previous
+    rmSync(dir,{recursive:true,force:true})
+  }
 })

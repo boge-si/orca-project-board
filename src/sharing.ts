@@ -47,6 +47,44 @@ export async function sharedLayout(id:string):Promise<Layout|null>{
   return (await readSharedLayout(id)).layout
 }
 
+export async function readSharedRaw(id:string):Promise<string|null>{
+  try{
+    return await readFile(file(id),'utf8')
+  }catch(error){
+    if((error as NodeJS.ErrnoException)?.code==='ENOENT') return null
+    throw error
+  }
+}
+
+export async function restoreSharedRaw(id:string,raw:string,hooks?:PublishHooks){
+  const target=file(id)
+  await mkdir(location(),{recursive:true,mode:0o700})
+  const tmp=`${target}.${process.pid}.${randomBytes(8).toString('hex')}.tmp`
+  const doRename=hooks?.renameFn??rename
+  const baseDelay=hooks?.retryDelayMs??25
+  const maxRetries=hooks?.maxRetries??5
+  let renamed=false
+  try{
+    await writeFile(tmp,raw,{mode:0o600})
+    let lastError:unknown
+    for(let attempt=0;attempt<maxRetries;attempt++){
+      try{
+        await doRename(tmp,target)
+        renamed=true
+        return
+      }catch(error){
+        lastError=error
+        const code=(error as NodeJS.ErrnoException)?.code
+        if(!code||!RETRYABLE_RENAME.has(code)||attempt===maxRetries-1) throw error
+        await sleep(baseDelay*(1<<attempt))
+      }
+    }
+    throw lastError
+  }finally{
+    if(!renamed) await rm(tmp,{force:true}).catch(()=>{})
+  }
+}
+
 // 仅看板调用写入方法。MCP 只读完整快照，不访问 Orca 的私有存储。
 // 注意：POSIX 权限位 0o700 / 0o600 仅在 Unix/macOS 生效；Windows NTFS 会忽略它们，访问控制由 Windows 用户目录 ACL 管理。
 export async function publishLayout(id:string,layout:Layout|null,hooks?:PublishHooks){

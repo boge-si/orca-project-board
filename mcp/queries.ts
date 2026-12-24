@@ -30,13 +30,13 @@ type PresentExtra={sharingCorrupt?:boolean;layoutUpdatedAt?:number|null;now?:num
 // Orca workspace keys can contain an absolute path. Give clients stable, project-local references.
 const ref=(value:string)=>createHash('sha256').update(value).digest('hex').slice(0,24)
 
-// Redact filesystem paths (drive including after underscore like log_C:/..., backslash/forward-slash UNC,
-// file://, ~/, traversal, OS/workspace/data roots even directly adjacent to CJK or curly quotes)
+// Redact filesystem paths (drive, Unix root, traversal, home including after underscore like log_/home/...,
+// log_../..., log_~/..., backslash/forward-slash UNC, file://, CJK/curly-quote adjacent)
 // while keeping API routes like "/api/v1/users" and http(s):// URLs intact.
 const OS_ROOTS='Users|home|etc|var|tmp|opt|root|proc|sys|mnt|srv|usr|bin|sbin|dev|lib|boot|run|media|Library|Volumes|Applications|System|private|workspace|workspaces|data|repos|projects'
-const OS_PATH_RE=new RegExp(`(?:^|[^A-Za-z0-9_.\\-/])\\/(?:${OS_ROOTS})(?:\\/|$)`)
-const TRAVERSAL_RE=/(?:^|[^A-Za-z0-9_.])\.\.(?:[\\/]|$)/
-const HOME_REL_RE=/(?:^|[^A-Za-z0-9_.\-/])~[\\/]/
+const OS_PATH_RE=new RegExp(`(?:^|[^A-Za-z0-9.\\-/])\\/(?:${OS_ROOTS})(?:\\/|$)`)
+const TRAVERSAL_RE=/(?:^|[^A-Za-z0-9.])\.\.(?:[\\/]|$)/
+const HOME_REL_RE=/(?:^|[^A-Za-z0-9.\-/])~[\\/]/
 const UNC_SLASH_RE=/(?<!:)\/\/[^\s/]+\/[^\s/]+/
 const DRIVE_OR_FILE_RE=/(?:(?:^|[^A-Za-z])[A-Za-z]:[\\/]|\\\\[^\s\\]+|file:\/\/)/i
 

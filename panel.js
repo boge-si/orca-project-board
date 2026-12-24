@@ -62,11 +62,12 @@ const prefsKey = 'activeProject'
 const MAX_GRAPH_AGENTS = 48
 
 // Redact local filesystem paths in Relationship Graph labels, tooltips, states, sources, and reasons
-// (including log_C:/..., 日志在/home/..., “/home/...”, 请看../secret, //server/share/...) while keeping /api/v1/users & https:// intact.
+// (including log_C:/..., log_/home/..., log_../..., log_~/..., 日志在/home/..., “/home/...”, 请看../secret, //server/share/...)
+// while keeping /api/v1/users & https:// intact.
 const GRAPH_OS_ROOTS='Users|home|etc|var|tmp|opt|root|proc|sys|mnt|srv|usr|bin|sbin|dev|lib|boot|run|media|Library|Volumes|Applications|System|private|workspace|workspaces|data|repos|projects'
-const GRAPH_OS_PATH_RE=new RegExp('(?:^|[^A-Za-z0-9_.\\-/])\\/(?:'+GRAPH_OS_ROOTS+')(?:\\/|$)')
-const GRAPH_TRAVERSAL_RE=/(?:^|[^A-Za-z0-9_.])\.\.(?:[\\/]|$)/
-const GRAPH_HOME_REL_RE=/(?:^|[^A-Za-z0-9_.\-/])~[\\/]/
+const GRAPH_OS_PATH_RE=new RegExp('(?:^|[^A-Za-z0-9.\\-/])\\/(?:'+GRAPH_OS_ROOTS+')(?:\\/|$)')
+const GRAPH_TRAVERSAL_RE=/(?:^|[^A-Za-z0-9.])\.\.(?:[\\/]|$)/
+const GRAPH_HOME_REL_RE=/(?:^|[^A-Za-z0-9.\-/])~[\\/]/
 const GRAPH_UNC_SLASH_RE=/(?<!:)\/\/[^\s/]+\/[^\s/]+/
 const GRAPH_DRIVE_OR_FILE_RE=/(?:(?:^|[^A-Za-z])[A-Za-z]:[\\/]|\\\\[^\s\\]+|file:\/\/)/i
 const GRAPH_SAFE_STAGES=new Set([
@@ -385,7 +386,11 @@ function usageSummary(){
   const tokens=records.length?records.reduce((n,s)=>n+s.tokens,0):null
   const all=data.usage.reduce((n,s)=>n+s.count,0)
   const histPartialFail=data.modules?.history&&!data.modules.history.ok&&data.modules.history.partial
-  const truncNote=data.historyTruncated?' 已触发 100 条/工作区上限，统计可能不完整。':(histPartialFail?' 部分工作区历史不可读，仅统计可用工作区。':'')
+  const truncNote=data.historyTruncated
+    ?' 已触发 100 条/工作区上限，统计可能不完整。'
+    :(data.workspaceListTruncated
+      ?' 工作区索引列表不完整，部分工作区历史可能未计入。'
+      :(histPartialFail?' 部分工作区历史不可读，仅统计可用工作区。':''))
   const uniqueAgents=[...dedupedAgents().values()]
   return '<div class="stats">'+
     '<div><strong>'+uniqueAgents.filter(a=>a.parent).length+'</strong><small>子会话</small></div>'+
@@ -693,21 +698,22 @@ function buildRelationshipGraph(res){
       tip:tipParts.join(' · ')
     })
 
-    // Coordinator / Bot parent (col 0) — never default missing state to 'active'
+    // Coordinator / Bot parent (col 0) — never default missing state to 'active'; always sanitize state via safeGraphStateText
     if(a.parent&&parentMetaMap.has(a.parent)){
       const p=parentMetaMap.get(a.parent)
       const cLogical='coord:'+p.id
       const cOKey=opaqueGraphKey(cLogical)
-      const cState=p.paused?'paused':(p.state||'unknown')
+      const cState=p.paused===true?'paused':(p.state||'unknown')
       const safeCoordName=redactGraphText(p.name)
       const safeSpec=redactGraphText(p.specialty)
+      const safeCState=safeGraphStateText(cState)
       addNode({
         opaqueKey:cOKey,logicalKey:cLogical,op:'coordinator',id:p.id,col:0,orphan:false,auxiliary:true,
         title:safeCoordName,
-        sub:word([redactGraphText(p.kind)||'协调会话',p.paused?'已暂停':stateText(cState)]),
+        sub:word([redactGraphText(p.kind)||'协调会话',p.paused===true?'已暂停':safeCState]),
         state:cState,
-        tone:p.paused?'warn':color(cState),
-        tip:[safeCoordName,p.kind?'类型: '+redactGraphText(p.kind):'',p.paused?'已暂停':'状态: '+stateText(cState),safeSpec].filter(Boolean).join(' · ')
+        tone:p.paused===true?'warn':color(cState),
+        tip:[safeCoordName,p.kind?'类型: '+redactGraphText(p.kind):'',p.paused===true?'已暂停':'状态: '+safeCState,safeSpec].filter(Boolean).join(' · ')
       })
       addEdge(cOKey,agentOKey,'coord')
     }else if(!a.parent&&tree?.bot){
@@ -715,16 +721,17 @@ function buildRelationshipGraph(res){
       const cId=matchedBot?.id||('bot:'+tree.bot)
       const cLogical='coord:'+cId
       const cOKey=opaqueGraphKey(cLogical)
-      const cState=matchedBot?(matchedBot.paused?'paused':(matchedBot.state||'unknown')):'unknown'
+      const cState=matchedBot?(matchedBot.paused===true?'paused':(matchedBot.state||'unknown')):'unknown'
       const safeBotName=redactGraphText(matchedBot?.name||tree.bot)
       const safeSpec=redactGraphText(matchedBot?.specialty)
+      const safeBState=safeGraphStateText(cState)
       addNode({
         opaqueKey:cOKey,logicalKey:cLogical,op:'coordinator',id:cId,col:0,orphan:false,auxiliary:true,
         title:safeBotName,
-        sub:word([matchedBot?redactGraphText(matchedBot.kind)||'机器人':'机器人(元数据缺失)',matchedBot?.paused?'已暂停':stateText(cState)]),
+        sub:word([matchedBot?redactGraphText(matchedBot.kind)||'机器人':'机器人(元数据缺失)',matchedBot?.paused===true?'已暂停':safeBState]),
         state:cState,
-        tone:matchedBot?.paused?'warn':color(cState),
-        tip:[safeBotName,matchedBot?'状态: '+stateText(cState):'机器人列表缺失，状态未知',safeSpec].filter(Boolean).join(' · ')
+        tone:matchedBot?.paused===true?'warn':color(cState),
+        tip:[safeBotName,matchedBot?'状态: '+safeBState:'机器人列表缺失，状态未知',safeSpec].filter(Boolean).join(' · ')
       })
       addEdge(cOKey,agentOKey,'coord')
     }else if(a.parent&&agentMap.has(a.parent)&&a.parent!==a.id){
@@ -933,7 +940,7 @@ function agents(){
     '<div id="agentBody">'+renderAgentViewContent(res)+'</div>'+
     '<section>'+title('工作区用量')+data.usage.map(u=>btn('tree',u.id,'<span class="fill">'+esc(treeById(u.id)?.name)+
       '<small>'+u.count+' 个历史会话 · '+num(u.messages)+' 条消息</small></span><b>'+num(u.tokens)+' Token</b>','row')).join('')+
-    hint('每个工作区最多读取最近 100 个历史会话。没有记录时显示 —，不估算费用。'+(data.historyTruncated?' 当前已触发 100 条截断上限。':(data.modules?.history&&!data.modules.history.ok&&data.modules.history.partial?' 部分工作区历史暂不可读。':'')))+'</section>'
+    hint('每个工作区最多读取最近 100 个历史会话。没有记录时显示 —，不估算费用。'+(data.historyTruncated?' 当前已触发 100 条截断上限。':(data.workspaceListTruncated?' 当前工作区索引列表不完整。':(data.modules?.history&&!data.modules.history.ok&&data.modules.history.partial?' 部分工作区历史暂不可读。':''))))+'</section>'
 }
 
 function updateAgentBody(){

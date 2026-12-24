@@ -27,10 +27,10 @@ export type Agent = {
   nextAction?:string
 }
 export type BotInfo = {
-  id:string; name:string; agent:string; kind:string; state:string; paused:boolean; specialty:string
+  id:string; name:string; agent:string; kind:string; state:string; paused:boolean|null; specialty:string
 }
 export type ParentInfo = {
-  id:string; name:string; kind?:string; state?:string; paused?:boolean; specialty?:string; updated?:number
+  id:string; name:string; kind?:string; state?:string; paused?:boolean|null; specialty?:string; updated?:number
 }
 export type Space = {
   id:string; name:string; branch:string; path:string; main:boolean; state:string
@@ -237,7 +237,7 @@ export function linkBoard(input:Inputs) {
       const updated=meta?.updated
       if(kind) entry.kind=kind
       if(state) entry.state=state
-      if(typeof paused==='boolean') entry.paused=paused
+      if(typeof paused==='boolean'||paused===null) entry.paused=paused
       if(specialty) entry.specialty=specialty
       if(typeof updated==='number'&&updated>0) entry.updated=updated
       return entry

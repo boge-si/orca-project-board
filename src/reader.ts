@@ -305,8 +305,8 @@ async function botItems(bot:string,cliFn:(...args:string[])=>Promise<Row>=cli){
 
 function parseBots(data:Row):BotInfo[]{
   return rows(data.bots).map(b=>{
-    const paused=b.paused===true
-    const state=text(b.state)||(paused?'paused':'unknown')
+    const paused=typeof b.paused==='boolean'?b.paused:null
+    const state=text(b.state)||(paused===true?'paused':'unknown')
     return {
       id:text(b.id)||text(b.name),
       name:text(b.name),
