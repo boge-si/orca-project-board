@@ -113,7 +113,9 @@ test('v0.3 label() preserves /api-like titles and redacts ../ traversal and file
     '..',
     'Read ../config.json',
     '见：../secret',
+    '请看../secret',
     'Task C:/private/repo',
+    'log_C:/qa/logs',
     'C:\\Users\\admin\\code',
     '\\\\server\\share\\file',
     '//server/share/qa',
@@ -125,7 +127,10 @@ test('v0.3 label() preserves /api-like titles and redacts ../ traversal and file
     '/workspace/qa/notes.txt',
     '/data/qa/notes',
     '定位：/home/alice/file',
-    '~/secrets/token'
+    '日志在/home/qa/notes',
+    '“/home/qa/notes”',
+    '~/secrets/token',
+    '请看~/secrets/token'
   ]){
     assert.equal(label(bad),'[path omitted]','expected redaction for: '+bad)
   }
@@ -165,6 +170,24 @@ test('v0.3 B5/B6/B7 MCP 告警和阶段白名单、完成口径与去重、新�
 
   const al=present('get_project_alerts',{},p,dualBoard,null)
   assert.ok(!JSON.stringify(al).includes('/home/qa'),'no raw path in alerts kind')
+
+  // R4: newer status:'live' task (no liveness) vs older status:'running' task (exited/1000) -> cohesive tuple
+  const liveEdgeBoard={
+    ...board,
+    tasks:[
+      {id:'t-old',status:'running',name:'旧',deps:[],ownerIds:[],agentId:'child',created:'2026-12-20T01:00:00Z',finished:'',current:'d-old',space:'p::C:/private',
+        attempts:[{id:'d-old',space:'p::C:/private',agent:'codex',model:'old-model',state:'running',liveness:'exited',livenessObservedAt:1000,livenessSource:'resource_release'}]},
+      {id:'t-live',status:'live',name:'新',deps:[],ownerIds:[],agentId:'child',created:'2026-12-24T01:00:00Z',finished:'',current:'d-live',space:'p::C:/private',
+        attempts:[{id:'d-live',space:'p::C:/private',agent:'codex',model:'gpt-5-codex',state:'live'}]}
+    ],
+    agents:[{id:'child',parent:'',provider:'codex',name:'private',state:'live',workspace:'p::C:/private',session:'private',updated:1700000000000,primaryTaskId:'t-live'}],
+    parents:[],warnings:[]
+  }
+  const agLive=present('list_agents',{},p,liveEdgeBoard,null)
+  assert.equal(agLive.items[0].model,'gpt-5-codex')
+  assert.equal(agLive.items[0].liveness,null)
+  assert.equal(agLive.items[0].livenessObservedAt,null)
+  assert.equal(agLive.items[0].livenessSource,null)
 })
 
 test('v0.3 corrupt shared JSON degrades cleanly without overwrite and recovers on re-save',async()=>{

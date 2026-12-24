@@ -80,7 +80,7 @@ export const shortPath = (id:string) => id.replaceAll('\\','/').split('/').pop()
 export const keyPath = (id:string) => id.replaceAll('\\','/').toLowerCase()
 
 export const isCompletedStatus = (s:string) => ['completed','done','succeeded','success'].includes(s)
-export const isActiveStatus = (s:string) => ['working','running','dispatched','active','in_progress'].includes(s)
+export const isActiveStatus = (s:string) => ['working','running','dispatched','active','in_progress','live'].includes(s)
 export const isAttentionStatus = (s:string) =>
   ['needs_you','needs-you','permission','blocked','waiting','failed','interrupted','failure'].includes(s)
 

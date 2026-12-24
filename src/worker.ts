@@ -60,7 +60,8 @@ async function withTimeout<T>(fn:(signal:AbortSignal)=>Promise<T>,timeoutMs:numb
 
 export async function history(orca:OrcaWorkerApi,board:Snapshot,signal?:AbortSignal){
   const data:Session[]=[]
-  let truncated=false
+  let capTruncated=false
+  let missingTrees=0
   let ok=true
   let partial=false
   let error=''
@@ -73,7 +74,7 @@ export async function history(orca:OrcaWorkerApi,board:Snapshot,signal?:AbortSig
       signal
     )
     const ids=new Map(list.workspaces.filter(w=>!w.hostId||w.hostId==='local').map(w=>[keyPath(w.path),w.id]))
-    truncated=Boolean(list.truncated)
+    capTruncated=Boolean(list.truncated)
     const results=await parallel(board.trees,async tree=>{
       if(signal?.aborted) throw Object.assign(new Error('请求已取消'),{code:'cancelled'})
       const workspaceId=ids.get(keyPath(tree.path))
@@ -96,15 +97,14 @@ export async function history(orca:OrcaWorkerApi,board:Snapshot,signal?:AbortSig
     for(const r of results){
       if(r.failed){
         failedTrees++
-        truncated=true
         continue
       }
       if(r.missing){
-        truncated=true
+        missingTrees++
         continue
       }
       succeededTrees++
-      if(r.truncated) truncated=true
+      if(r.truncated) capTruncated=true
       data.push(...r.sessions)
     }
     if(failedTrees>0){
@@ -113,11 +113,12 @@ export async function history(orca:OrcaWorkerApi,board:Snapshot,signal?:AbortSig
       error=succeededTrees>0?'部分工作区会话用量读取失败':'会话用量暂不可读'
       board.warnings.push(error)
     }
-    if(truncated&&failedTrees===0){
+    if(capTruncated){
       partial=true
       board.warnings.push('会话统计范围不完整（单工作区最多读取 100 条）')
-    }else if(truncated&&failedTrees>0&&succeededTrees>0){
-      board.warnings.push('会话统计范围不完整（单工作区最多读取 100 条）')
+    }else if(missingTrees>0&&failedTrees===0){
+      partial=true
+      board.warnings.push('部分工作区未匹配到历史会话索引')
     }
   }catch(err){
     ok=false
@@ -131,7 +132,7 @@ export async function history(orca:OrcaWorkerApi,board:Snapshot,signal?:AbortSig
     ? {ok:true,partial,updatedAt:Date.now()}
     : {ok:false,partial,updatedAt:partial?Date.now():null,error}
   board.modules=modules
-  return {usage:usageFor(board.trees,data),truncated}
+  return {usage:usageFor(board.trees,data),truncated:capTruncated}
 }
 
 const storageKey=(id:string)=>'layout-'+encodeURIComponent(id)
@@ -195,6 +196,9 @@ export async function saveOrganizedLayout(
         {code:'conflict',currentRevision}
       )
     }
+    // Read current share state BEFORE mutating local storage (protected by per-project mutex)
+    // so a storage.get failure never advances local revision or leaves partial writes.
+    const isShared=(await storage.get(sharingKey(projectId)))===true
     const nextLayout:Layout={
       schemaVersion:LAYOUT_SCHEMA_VERSION,
       revision:currentRevision+1,
@@ -202,8 +206,6 @@ export async function saveOrganizedLayout(
       order:parsed.order
     }
     await storage.set(storageKey(projectId),nextLayout)
-    // Re-check current share state inside the lock so an unshare cannot be undone by an in-flight save.
-    const isShared=(await storage.get(sharingKey(projectId)))===true
     if(isShared){
       try{
         await publishFn(projectId,nextLayout)
@@ -235,8 +237,10 @@ export async function setProjectSharing(
         throw error
       }
     }else{
-      await storage.set(sharingKey(projectId),false)
+      // Delete shared file FIRST while holding the per-project mutex: if rm fails (e.g. EPERM),
+      // the sharing flag remains true so panel & MCP stay truthful and the user can retry unshare.
       await publishFn(projectId,null)
+      await storage.set(sharingKey(projectId),false)
     }
     return {shared:enabled}
   })

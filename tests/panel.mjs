@@ -424,15 +424,21 @@ try{
 
   // Cycle safety (self-loop, 2-node cycle, 3-node deep cycle, duplicate parent pointers, same-name different-ID) + geometric non-overlap check
   const cyclicAgents=makeCyclicAgentsFixture()
-  // Inject duplicate ID (must dedup), two agents with SAME name/DIFFERENT IDs, a long CJK title, a path-bearing reason, and stale liveness
+  // Inject duplicate ID (must dedup), two agents with SAME name/DIFFERENT IDs, a long CJK title, a wide-Latin title,
+  // path-bearing state/source/reason/single-word stage sentinel, and stale liveness
   cyclicAgents.push({...cyclicAgents[0]})
   cyclicAgents.push({id:'same-name-1',parent:'',name:'同名会话',provider:'codex',state:'idle',session:'s-sn1',workspace:'w1',updated:Date.now()-9000,job:''})
   cyclicAgents.push({id:'same-name-2',parent:'',name:'同名会话',provider:'codex',state:'idle',session:'s-sn2',workspace:'w1',updated:Date.now()-9500,job:''})
   cyclicAgents.push({
     id:'stale-and-path',parent:'',name:'超长中文智能体会话标题验证截断宽度不会溢出节点边界',provider:'codex',
     state:'working',session:'raw_sess_secret_999',workspace:'w1',updated:Date.now()-4000,
-    liveness:'live',livenessObservedAt:Date.now()-3600000,livenessSource:'execution_host',
-    attention:{requiresAction:true,categories:['attention'],reason:'定位：/home/alice/secret 与 见：../secret'},job:''
+    liveness:'live',livenessObservedAt:Date.now()-3600000,livenessSource:'C:/qa/SOURCE_LEAK',
+    stage:'STAGE_DETAIL_SENTINEL',
+    attention:{requiresAction:true,categories:['attention'],reason:'日志在/home/qa/notes 与 “/home/qa/notes” 与 请看../secret 与 log_C:/qa/logs'},job:''
+  })
+  cyclicAgents.push({
+    id:'wide-latin-leak',parent:'',name:'WWWWWWWWWWWWWWWWWWWWWWWW',provider:'codex',
+    state:'/home/qa/STATE_LEAK',session:'raw_sess_secret_888',workspace:'w1',updated:Date.now()-4500,job:''
   })
   const cycSnap=makeDegradedSnapshot({
     project:third,
@@ -440,7 +446,8 @@ try{
     parents:[],
     tasks:[],
     items:[],
-    modules:{orchestration:{ok:false,partial:true,updatedAt:Date.now()}},
+    historyTruncated:false,
+    modules:{orchestration:{ok:false,partial:true,updatedAt:Date.now()},history:{ok:false,partial:true,updatedAt:Date.now()}},
     trees:[{id:'w1',name:'main',branch:'main',main:true,path:'C:/r',state:'active',updated:Date.now(),terminals:0,git:null}]
   })
   cycSnap.stages=[]
@@ -450,24 +457,27 @@ try{
   click('#refresh')
   await settle()
   assert.ok(Date.now()-t0<2000,'cyclic graph rendered within bounded time')
-  // B7: partial failure displays 部分不可用 distinct from 不可用
+  // B7 + Polish 2: partial failure displays 部分不可用 AND does NOT falsely claim 100-session truncation!
   assert.ok(select('#notice').textContent.includes('编排：部分不可用'))
+  assert.ok(!select('#view').textContent.includes('已触发 100 条/工作区上限'),'Polish 2: no false 100-session cap on partial history error')
   const cycNodes=selectAll('.g-node[data-graph-node]')
   const cycKeys=cycNodes.map(n=>n.getAttribute('data-graph-node'))
   assert.equal(new Set(cycKeys).size,cycKeys.length,'zero duplicate graph nodes')
-  assert.equal(cycNodes.length,11,'all 11 unique agents present (including 2 same-name/different-ID nodes)')
+  assert.equal(cycNodes.length,12,'all 12 unique agents present (including 2 same-name/different-ID nodes)')
   const sameNameTitles=cycNodes.filter(n=>n.querySelector('.g-node-title')?.textContent==='同名会话')
   assert.equal(sameNameTitles.length,2,'same-name different-ID never merged')
   assert.ok(selectAll('.g-edge[data-cycle="true"]').length>=3,'self-loop, 2-cycle, deep-cycle broken as dashed cycle edges')
   assert.ok(select('#agentBody').textContent.includes('父节点缺失'),'missing-parent warning badge shown')
-  // B5: path-bearing reason & raw session ID redacted/excluded from graph SVG
+  // R3: ALL path leaks, state/source leaks, raw session IDs, and single-word stage sentinels scrubbed from graph SVG!
   const cycSvgHtml=select('#agentBody').innerHTML
-  assert.ok(!cycSvgHtml.includes('/home/alice/secret'),'B5: embedded CJK path redacted in graph')
-  assert.ok(!cycSvgHtml.includes('../secret'),'B5: embedded traversal redacted in graph')
-  assert.ok(!cycSvgHtml.includes('raw_sess_secret_999'),'B5: raw session ID not leaked in graph DOM')
-  // B8: CJK-aware truncation caps visual width inside 192px node
+  for(const leak of ['/home/qa/notes','../secret','log_C:/qa/logs','C:/qa/SOURCE_LEAK','/home/qa/STATE_LEAK','STAGE_DETAIL_SENTINEL','raw_sess_secret_999','raw_sess_secret_888']){
+    assert.ok(!cycSvgHtml.includes(leak),'R3: graph SVG leaked: '+leak)
+  }
+  // B8 + Polish 4: CJK and wide-Latin titles truncated cleanly inside 192px node box
   const cjkTitleEl=cycNodes.map(n=>n.querySelector('.g-node-title')?.textContent||'').find(t=>t.startsWith('超长中文'))
-  assert.ok(cjkTitleEl&&cjkTitleEl.length<=13&&cjkTitleEl.endsWith('…'),'B8: long CJK title truncated cleanly: '+cjkTitleEl)
+  assert.ok(cjkTitleEl&&cjkTitleEl.length<=12&&cjkTitleEl.endsWith('…'),'B8: long CJK title truncated cleanly: '+cjkTitleEl)
+  const wideLatinEl=cycNodes.map(n=>n.querySelector('.g-node-title')?.textContent||'').find(t=>t.startsWith('WWW'))
+  assert.ok(wideLatinEl&&wideLatinEl.length<=14&&wideLatinEl.endsWith('…'),'Polish 4: wide Latin W title truncated cleanly: '+wideLatinEl)
 
   // B6: Stale liveness=live does NOT match 运行中 filter, and missing stateStartedAt does NOT fabricate 停留
   click(op('agent-filter','live'))

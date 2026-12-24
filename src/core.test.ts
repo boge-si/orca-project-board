@@ -241,6 +241,65 @@ test('v0.3 run-list 完整分页，并在截断、重复游标或超页上限时
   assert.equal(midErr.incomplete,true)
   assert.equal(midErr.partialError,true)
   assert.deepEqual(midErr.items.map(r=>r.id),['r1'])
+
+  // Polish 1: Malformed later page ({runs: null}) ALSO preserves page 1 and marks incomplete
+  let p2=0
+  const malformedPage2=await fetchRunList(async()=>{
+    p2++
+    if(p2===1) return {runs:[{id:'r1',objective:'First'}],nextCursor:'c1'}
+    return {runs:null}
+  })
+  assert.equal(malformedPage2.incomplete,true)
+  assert.equal(malformedPage2.partialError,true)
+  assert.deepEqual(malformedPage2.items.map(r=>r.id),['r1'])
+})
+
+test('v0.3 R1/R2 关闭共享 rm EPERM 不改旗标、保存读共享 EIO 不推进本地版本且可原版本重试',async()=>{
+  const map=new Map<string,any>()
+  let published:any=null
+  let failShareGet=false
+  let failRm=false
+  const storage={
+    async get(k:string){
+      if(failShareGet&&k.startsWith('share-')) throw Object.assign(new Error('EIO'),{code:'EIO'})
+      return map.get(k)
+    },
+    async set(k:string,v:any){map.set(k,v)},
+    async delete(k:string){map.delete(k)}
+  }
+  const publishFn=async(_id:string,layout:any)=>{
+    if(layout===null&&failRm) throw Object.assign(new Error('EPERM'),{code:'EPERM'})
+    published=layout
+  }
+
+  // Seed rev 1 + shared=true
+  await saveOrganizedLayout(storage,'p-r12',{groups:[{id:'local-1',name:'orig',accepted:false,due:'',tasks:[]}],order:['local-1']},0,publishFn)
+  await setProjectSharing(storage,'p-r12',true,publishFn)
+  assert.equal(map.get('share-p-r12'),true)
+  assert.equal(published.groups[0].name,'orig')
+
+  // R2: storage.get('share-p-r12') throws EIO during save -> local rev MUST stay 1 & 'orig', retry with rev 1 succeeds!
+  failShareGet=true
+  await assert.rejects(
+    ()=>saveOrganizedLayout(storage,'p-r12',{groups:[{id:'local-1',name:'write-failed',accepted:false,due:'',tasks:[]}],order:['local-1']},1,publishFn),
+    /EIO/
+  )
+  assert.equal(map.get('layout-p-r12').revision,1,'local revision untouched on share-get EIO')
+  assert.equal(map.get('layout-p-r12').groups[0].name,'orig','local name untouched on share-get EIO')
+  failShareGet=false
+  const retried=await saveOrganizedLayout(storage,'p-r12',{groups:[{id:'local-1',name:'retried-ok',accepted:false,due:'',tasks:[]}],order:['local-1']},1,publishFn)
+  assert.equal(retried.revision,2,'retry with original revision 1 succeeds after EIO clears')
+  assert.equal(published.groups[0].name,'retried-ok')
+
+  // R1: rm throws EPERM on unshare -> share flag MUST stay true so panel matches disk/MCP; retry succeeds!
+  failRm=true
+  await assert.rejects(()=>setProjectSharing(storage,'p-r12',false,publishFn),/EPERM/)
+  assert.equal(map.get('share-p-r12'),true,'share flag stays true when rm fails with EPERM')
+  assert.ok(published,'shared copy still exists')
+  failRm=false
+  await setProjectSharing(storage,'p-r12',false,publishFn)
+  assert.equal(map.get('share-p-r12'),false)
+  assert.equal(published,null,'retry unshare deletes shared file')
 })
 
 test('v0.3 B2/B3 并发双写同修订号严格单胜出，且保存与关闭共享串行化不复活已删副本',async()=>{
@@ -281,11 +340,40 @@ test('v0.3 B2/B3 并发双写同修订号严格单胜出，且保存与关闭共
   assert.equal(published,null,'in-flight save did not resurrect deleted shared file')
 })
 
-test('v0.3 B5/B6 确定性当前派发整组遥测、不伪造缺失父节点、告警和阶段白名单',()=>{
+test('v0.3 B5/B6/R3/R4 确定性当前派发整组遥测、live 工作态一致、不伪造缺失父节点、告警和阶段白名单',()=>{
   assert.equal(sanitizeAlertKind('/home/qa/hidden-category'),'attention')
   assert.equal(sanitizeAlertKind('approval_needed'),'approval_needed')
   assert.equal(parseStage({activity:'unknown',detail:'free text /home/secret'}),'')
+  assert.equal(parseStage({activity:'unknown',detail:'STAGE_DETAIL_SENTINEL'}),'')
   assert.equal(parseStage({activity:'working',detail:'anything'}),'working')
+
+  // R4: newer task with status:'live' (no liveness) vs older task with status:'running' (exited/1000)
+  // Both input orders must pick the newer 'live' task with clean undefined liveness (no cross-dispatch mixing).
+  const makeLiveEdge=(reverse:boolean):Inputs=>{
+    const sid='proj::C:/repo'
+    const oldRun:Task={id:'t-old',run:'r1',name:'旧运行',status:'running',deps:[],created:'2026-12-20T01:00:00Z',finished:'',parent:'',result:'',current:'d-old'}
+    const newLive:Task={id:'t-live',run:'r1',name:'新活跃',status:'live',deps:[],created:'2026-12-24T01:00:00Z',finished:'',parent:'',result:'',current:'d-live'}
+    const dOld:Assignment={id:'d-old',task:'t-old',run:'r1',space:sid,agent:'codex',model:'old-model',state:'running',liveness:'exited',livenessObservedAt:1000,livenessSource:'resource_release',sessionId:'sess-live'}
+    const dLive:Assignment={id:'d-live',task:'t-live',run:'r1',space:sid,agent:'codex',model:'gpt-5-codex',state:'live',sessionId:'sess-live'}
+    return {
+      project:{id:'proj',name:'测试',kind:'git',path:'C:/repo',remote:''},
+      spaces:[{id:'proj::C:/repo',path:'C:/repo',name:'main',main:true,state:'active',updated:10,branch:'main',terminals:0,bot:'',parent:'',
+        agents:[{id:'a-live',parent:'',workspace:sid,name:'主会话',provider:'codex',session:'sess-live',updated:10,state:'live',job:''}]}],
+      people:new Map(),runs:new Map([['r1','run']]),
+      tasks:reverse?[newLive,oldRun]:[oldRun,newLive],
+      assignments:reverse?[dLive,dOld]:[dOld,dLive],
+      items:[],gates:[]
+    }
+  }
+  for(const rev of [false,true]){
+    const bl=linkBoard(makeLiveEdge(rev))
+    const a=bl.agents[0]
+    assert.equal(a.primaryTaskId,'t-live')
+    assert.equal(a.model,'gpt-5-codex')
+    assert.equal(a.liveness,undefined,'does not inherit exited from old dispatch')
+    assert.equal(a.livenessObservedAt,undefined,'does not inherit 1000ms from old dispatch')
+    assert.equal(a.livenessSource,undefined,'does not inherit resource_release from old dispatch')
+  }
 
   // Two tasks linked to same agent: old completed + new active. Swapping input order MUST yield identical winning tuple!
   const makeInput=(reverse:boolean):Inputs=>{
@@ -327,7 +415,7 @@ test('v0.3 B7 collect 独立槽位与完成顺序无关，且 history 单工作�
       const cmd=args.slice(0,2).join(' ')
       if(cmd==='worktree ps') return {worktrees:[{worktreeId:'p::C:/r',repoId:'p',displayName:'main',path:'C:/r',isMainWorktree:true,status:'active',agents:[]}]}
       if(cmd==='agent list') return {agents:[]}
-      if(cmd==='bot list') return {bots:[]}
+      if(cmd==='bot list') return {bots:[{id:'b-unk',name:'MysteryBot',agent:'codex'}]}
       if(cmd==='orchestration worker-list'){
         await new Promise(r=>setTimeout(r,workerDelay))
         return {workers:[{dispatchId:'d1',taskId:'t1',runId:'r1',workerState:'succeeded',projection:{workspace:{id:'p::C:/r'},provider:{id:'codex',model:'m1'},outcome:'succeeded'}}]}
@@ -344,6 +432,8 @@ test('v0.3 B7 collect 独立槽位与完成顺序无关，且 history 单工作�
   }
   const fastWorker=await runCollect(5,25)
   const fastRunFail=await runCollect(25,5)
+  // Polish 3: bot missing state & paused must NOT synthesize 'active'
+  assert.equal(fastWorker.bots[0].state,'unknown')
   assert.equal(fastWorker.modules.orchestration?.ok,false)
   assert.equal(fastWorker.modules.orchestration?.partial,true)
   assert.ok(fastWorker.modules.orchestration?.updatedAt)
@@ -351,7 +441,7 @@ test('v0.3 B7 collect 独立槽位与完成顺序无关，且 history 单工作�
   assert.equal(fastRunFail.modules.orchestration?.partial,true)
   assert.ok(fastRunFail.modules.orchestration?.updatedAt)
 
-  // Single worktree listSessions failure preserves other worktrees
+  // Single worktree listSessions failure preserves other worktrees AND does NOT misreport 100-session truncation!
   const fakeOrca={
     host:{
       has:()=>true,
@@ -366,6 +456,7 @@ test('v0.3 B7 collect 独立槽位与完成顺序无关，且 history 单工作�
   const h=await history(fakeOrca,b)
   assert.equal(h.usage[0].tokens,200,'healthy worktree tokens survived sibling failure')
   assert.equal(h.usage[1].tokens,null)
+  assert.equal(h.truncated,false,'Polish 2: single-tree failure does NOT falsely claim 100-session truncation')
   assert.equal(b.modules.history.ok,false)
   assert.equal(b.modules.history.partial,true)
   assert.ok(b.modules.history.updatedAt)

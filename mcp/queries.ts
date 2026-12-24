@@ -30,15 +30,15 @@ type PresentExtra={sharingCorrupt?:boolean;layoutUpdatedAt?:number|null;now?:num
 // Orca workspace keys can contain an absolute path. Give clients stable, project-local references.
 const ref=(value:string)=>createHash('sha256').update(value).digest('hex').slice(0,24)
 
-// Redact filesystem paths (drive, backslash/forward-slash UNC, file://, ~/ , traversal, OS/workspace/data roots
-// even after CJK punctuation like "定位：/home/..." or "见：../secret") while keeping API routes like "/api/v1/users".
-const BOUNDARY=`(?:^|[\\s"'(=:：，,;；(（\\[【])`
+// Redact filesystem paths (drive including after underscore like log_C:/..., backslash/forward-slash UNC,
+// file://, ~/, traversal, OS/workspace/data roots even directly adjacent to CJK or curly quotes)
+// while keeping API routes like "/api/v1/users" and http(s):// URLs intact.
 const OS_ROOTS='Users|home|etc|var|tmp|opt|root|proc|sys|mnt|srv|usr|bin|sbin|dev|lib|boot|run|media|Library|Volumes|Applications|System|private|workspace|workspaces|data|repos|projects'
-const OS_PATH_RE=new RegExp(`${BOUNDARY}\\/(?:${OS_ROOTS})(?:\\/|$)`)
-const TRAVERSAL_RE=new RegExp(`(?:^|[\\s"'(=/\\\\:：，,;；(（\\[【])\\.\\.(?:[\\\\/]|$)`)
-const HOME_REL_RE=new RegExp(`${BOUNDARY}~[\\\\/]`)
+const OS_PATH_RE=new RegExp(`(?:^|[^A-Za-z0-9_.\\-/])\\/(?:${OS_ROOTS})(?:\\/|$)`)
+const TRAVERSAL_RE=/(?:^|[^A-Za-z0-9_.])\.\.(?:[\\/]|$)/
+const HOME_REL_RE=/(?:^|[^A-Za-z0-9_.\-/])~[\\/]/
 const UNC_SLASH_RE=/(?<!:)\/\/[^\s/]+\/[^\s/]+/
-const DRIVE_OR_FILE_RE=/(?:(?:^|[^A-Za-z0-9_])[A-Za-z]:[\\/]|\\\\[^\s\\]+|file:\/\/)/i
+const DRIVE_OR_FILE_RE=/(?:(?:^|[^A-Za-z])[A-Za-z]:[\\/]|\\\\[^\s\\]+|file:\/\/)/i
 
 export const label=(s:string)=>
   DRIVE_OR_FILE_RE.test(s)||UNC_SLASH_RE.test(s)||HOME_REL_RE.test(s)||TRAVERSAL_RE.test(s)||OS_PATH_RE.test(s)
@@ -199,13 +199,14 @@ export function present(
         const winner=selectWinningTask(jobs)
         const att=winner?.attempt
         const hasAttLiveness=Boolean(att&&(att.liveness!==undefined||att.livenessObservedAt!==undefined||att.livenessSource!==undefined))
-        const model=(att&&att.model)||a.model
-        const liveness=hasAttLiveness?att!.liveness:a.liveness
-        const livenessObservedAt=hasAttLiveness?att!.livenessObservedAt:a.livenessObservedAt
-        const livenessSource=hasAttLiveness?att!.livenessSource:a.livenessSource
-        const stage=(att&&att.stage)||a.stage
-        const attention=(att&&att.attention)||a.attention
-        const nextAction=(att&&att.nextAction)||a.nextAction
+        const canFallbackToAgent=!att||(!a.primaryTaskId||winner?.task.id===a.primaryTaskId)
+        const model=(att&&att.model)||(canFallbackToAgent?a.model:undefined)
+        const liveness=hasAttLiveness?att!.liveness:(canFallbackToAgent?a.liveness:undefined)
+        const livenessObservedAt=hasAttLiveness?att!.livenessObservedAt:(canFallbackToAgent?a.livenessObservedAt:undefined)
+        const livenessSource=hasAttLiveness?att!.livenessSource:(canFallbackToAgent?a.livenessSource:undefined)
+        const stage=(att&&att.stage)||(canFallbackToAgent?a.stage:undefined)
+        const attention=(att&&att.attention)||(canFallbackToAgent?a.attention:undefined)
+        const nextAction=(att&&att.nextAction)||(canFallbackToAgent?a.nextAction:undefined)
         const needsAttention=Boolean(attention?.requiresAction||a.interrupted||isAttentionStatus(a.state))
         const categories=[...new Set((attention?.categories||[]).map(c=>sanitizeAlertKind(c,'attention')))]
         const externalParent=Boolean(a.parent&&knownParentIds.has(a.parent))

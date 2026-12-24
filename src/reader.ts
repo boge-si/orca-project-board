@@ -121,16 +121,18 @@ export async function paginate<T>(
     if(pages>=maxPages){incomplete=true;break}
     pages++
     let data:Row
+    let extracted:T[]
     try{
       data=await fetchPage(cursor)
+      extracted=extract(data)
     }catch(error){
-      // Keep already-fetched pages if a later cursor page fails; only throw if page 1 itself failed.
+      // Keep already-fetched pages if a later cursor page fails or is malformed; only throw if page 1 itself failed.
       if(pages===1) throw error
       incomplete=true
       partialError=true
       break
     }
-    out.push(...extract(data))
+    out.push(...extracted)
     const next=text(data.nextCursor)||text(data.page?.nextCursor)
     if(data.truncated===true) incomplete=true
     if(data.page?.hasMore===true&&!next) incomplete=true
@@ -221,10 +223,17 @@ function parseAttention(raw:Row|undefined):AgentAttention|undefined{
   return {requiresAction,categories,...(reason?{reason}:{})}
 }
 
-const SAFE_STAGE_TOKEN=/^[a-z][a-z0-9_-]{0,39}$/i
+const KNOWN_STAGE_VALUES=new Set([
+  'working','ready','dispatched','completed','failed','settled','input_accepted',
+  'waiting','blocked','idle','running','starting','stopping','released','cancelled',
+  'canceled','done','succeeded','in_progress','pending','paused','active','inactive'
+])
 
 export function parseStage(raw:Row|undefined):string{
-  if(!raw||typeof raw!=='object') return SAFE_STAGE_TOKEN.test(text(raw))?text(raw):''
+  if(!raw||typeof raw!=='object'){
+    const v=text(raw).toLowerCase()
+    return KNOWN_STAGE_VALUES.has(v)?v:''
+  }
   const candidates=[
     text(raw.activity)&&text(raw.activity)!=='unknown'?text(raw.activity):'',
     text(raw.worker),
@@ -232,7 +241,8 @@ export function parseStage(raw:Row|undefined):string{
     text(raw.detail)
   ]
   for(const c of candidates){
-    if(c&&SAFE_STAGE_TOKEN.test(c)) return c
+    const v=c.toLowerCase()
+    if(v&&KNOWN_STAGE_VALUES.has(v)) return v
   }
   return ''
 }
@@ -295,13 +305,14 @@ async function botItems(bot:string,cliFn:(...args:string[])=>Promise<Row>=cli){
 
 function parseBots(data:Row):BotInfo[]{
   return rows(data.bots).map(b=>{
-    const paused=Boolean(b.paused)
+    const paused=b.paused===true
+    const state=text(b.state)||(paused?'paused':'unknown')
     return {
       id:text(b.id)||text(b.name),
       name:text(b.name),
       agent:text(b.agent),
       kind:text(b.kind)||text(b.agent)||'bot',
-      state:text(b.state)||(paused?'paused':'active'),
+      state,
       paused,
       specialty:text(b.specialty)
     }

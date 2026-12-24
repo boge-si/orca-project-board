@@ -61,14 +61,23 @@ const api = (method,payload={}) => window.orca.plugin.request(method,payload,{ti
 const prefsKey = 'activeProject'
 const MAX_GRAPH_AGENTS = 48
 
-// Redact local filesystem paths in Relationship Graph labels, tooltips, and reasons (keeping /api-like routes intact).
-const GRAPH_PATH_BOUNDARY='(?:^|[\\s"\'(=:：，,;；(（\\[【])'
+// Redact local filesystem paths in Relationship Graph labels, tooltips, states, sources, and reasons
+// (including log_C:/..., 日志在/home/..., “/home/...”, 请看../secret, //server/share/...) while keeping /api/v1/users & https:// intact.
 const GRAPH_OS_ROOTS='Users|home|etc|var|tmp|opt|root|proc|sys|mnt|srv|usr|bin|sbin|dev|lib|boot|run|media|Library|Volumes|Applications|System|private|workspace|workspaces|data|repos|projects'
-const GRAPH_OS_PATH_RE=new RegExp(GRAPH_PATH_BOUNDARY+'\\/(?:'+GRAPH_OS_ROOTS+')(?:\\/|$)')
-const GRAPH_TRAVERSAL_RE=new RegExp('(?:^|[\\s"\'(=/\\\\:：，,;；(（\\[【])\\.\\.(?:[\\\\/]|$)')
-const GRAPH_HOME_REL_RE=new RegExp(GRAPH_PATH_BOUNDARY+'~[\\\\/]')
+const GRAPH_OS_PATH_RE=new RegExp('(?:^|[^A-Za-z0-9_.\\-/])\\/(?:'+GRAPH_OS_ROOTS+')(?:\\/|$)')
+const GRAPH_TRAVERSAL_RE=/(?:^|[^A-Za-z0-9_.])\.\.(?:[\\/]|$)/
+const GRAPH_HOME_REL_RE=/(?:^|[^A-Za-z0-9_.\-/])~[\\/]/
 const GRAPH_UNC_SLASH_RE=/(?<!:)\/\/[^\s/]+\/[^\s/]+/
-const GRAPH_DRIVE_OR_FILE_RE=/(?:(?:^|[^A-Za-z0-9_])[A-Za-z]:[\\/]|\\\\[^\s\\]+|file:\/\/)/i
+const GRAPH_DRIVE_OR_FILE_RE=/(?:(?:^|[^A-Za-z])[A-Za-z]:[\\/]|\\\\[^\s\\]+|file:\/\/)/i
+const GRAPH_SAFE_STAGES=new Set([
+  'working','ready','dispatched','completed','failed','settled','input_accepted',
+  'waiting','blocked','idle','running','starting','stopping','released','cancelled',
+  'canceled','done','succeeded','in_progress','pending','paused','active','inactive'
+])
+function safeGraphStage(raw){
+  const v=String(raw||'').trim().toLowerCase()
+  return GRAPH_SAFE_STAGES.has(v)?v:''
+}
 function redactGraphText(s){
   const str=String(s??'')
   if(!str) return ''
@@ -76,6 +85,7 @@ function redactGraphText(s){
     ? '[路径已省略]'
     : str
 }
+const safeGraphStateText = s => isKnownState(s)?labels[s]:(s?'未知('+redactGraphText(s)+')':'未知')
 
 // Deterministic opaque key for graph DOM attributes (never leaks raw orcaSessionId/paneKey/paths into SVG attributes).
 function opaqueGraphKey(logicalKey){
@@ -103,12 +113,13 @@ function truncateText(str,max){
   const s=String(str||'')
   return s.length>max?s.slice(0,max-1)+'…':s
 }
-// CJK-aware visual width truncation (wide CJK glyphs count as 2 units, ASCII as 1) so SVG labels stay inside box width.
+// CJK + wide-Latin aware visual width truncation so SVG labels never overflow 192px/154px node boxes.
 function truncateVisual(str,maxUnits){
   const s=String(str||'')
   let used=0, out=''
   for(const ch of s){
-    const w=ch.codePointAt(0)>0x2e7f?2:1
+    const cp=ch.codePointAt(0)
+    const w=cp>0x2e7f?2.0:/[MWQG@%&]/.test(ch)?1.65:/[A-Z]/.test(ch)?1.25:/[il1.,:;!|'` ]/.test(ch)?0.65:1.0
     if(used+w>maxUnits) return out+'…'
     out+=ch
     used+=w
@@ -181,16 +192,20 @@ function cohesiveTelemetry(a){
   const win=winningJobFor(a)
   const att=win?.attempt
   const hasAttLiveness=Boolean(att&&(att.liveness!==undefined||att.livenessObservedAt!==undefined||att.livenessSource!==undefined))
+  // Never borrow telemetry from a different dispatch; only fall back to agent-level fields when no winning dispatch exists
+  // or when the winning task matches linkBoard's primaryTaskId (or legacy fixture without primaryTaskId).
+  const canFallback=!att||!a.primaryTaskId||win.task.id===a.primaryTaskId
+  const stageRaw=(att&&att.stage)||(canFallback?a.stage:'')
   return {
     job:win?.task||null,
     attempt:att||null,
-    model:(att&&att.model)||a.model||'',
-    liveness:hasAttLiveness?att.liveness:a.liveness,
-    livenessObservedAt:hasAttLiveness?att.livenessObservedAt:a.livenessObservedAt,
-    livenessSource:hasAttLiveness?att.livenessSource:a.livenessSource,
-    stage:(att&&att.stage)||a.stage||'',
-    attention:(att&&att.attention)||a.attention,
-    nextAction:(att&&att.nextAction)||a.nextAction||''
+    model:(att&&att.model)||(canFallback?a.model:'')||'',
+    liveness:hasAttLiveness?att.liveness:(canFallback?a.liveness:undefined),
+    livenessObservedAt:hasAttLiveness?att.livenessObservedAt:(canFallback?a.livenessObservedAt:undefined),
+    livenessSource:hasAttLiveness?att.livenessSource:(canFallback?a.livenessSource:undefined),
+    stage:safeGraphStage(stageRaw),
+    attention:(att&&att.attention)||(canFallback?a.attention:undefined),
+    nextAction:(att&&att.nextAction)||(canFallback?a.nextAction:'')||''
   }
 }
 const agentModel=a=>cohesiveTelemetry(a).model
@@ -369,7 +384,8 @@ function usageSummary(){
   const records=data.usage.filter(s=>s.tokens!=null)
   const tokens=records.length?records.reduce((n,s)=>n+s.tokens,0):null
   const all=data.usage.reduce((n,s)=>n+s.count,0)
-  const truncNote=data.historyTruncated?' 已触发 100 条/工作区上限，统计可能不完整。':''
+  const histPartialFail=data.modules?.history&&!data.modules.history.ok&&data.modules.history.partial
+  const truncNote=data.historyTruncated?' 已触发 100 条/工作区上限，统计可能不完整。':(histPartialFail?' 部分工作区历史不可读，仅统计可用工作区。':'')
   const uniqueAgents=[...dedupedAgents().values()]
   return '<div class="stats">'+
     '<div><strong>'+uniqueAgents.filter(a=>a.parent).length+'</strong><small>子会话</small></div>'+
@@ -652,15 +668,18 @@ function buildRelationshipGraph(res){
     const safeTool=redactGraphText(a.toolName)
     const safeTree=redactGraphText(tree?.name)
     const safeModel=redactGraphText(tel.model)
+    const safeLiveText=redactGraphText(liveInfo.text)
+    const safeLiveDetail=liveInfo.detail?redactGraphText(liveInfo.detail):''
+    const safeStage=safeGraphStage(tel.stage)
     const tipParts=[
       safeName,
       isAux?'非命中上下文祖先':'',
-      '工作状态: '+stateText(a.state),
-      '连接: '+liveInfo.text+(liveInfo.detail?' ('+liveInfo.detail+')':''),
+      '工作状态: '+safeGraphStateText(a.state),
+      '连接: '+safeLiveText+(safeLiveDetail?' ('+safeLiveDetail+')':''),
       a.provider?'提供方: '+redactGraphText(a.provider):'',
       safeModel?'模型: '+safeModel:'',
       safeTree?'工作区: '+safeTree:'',
-      safeTool?'工具: '+safeTool:tel.stage?'阶段: '+(labels[tel.stage]||redactGraphText(tel.stage)):'',
+      safeTool?'工具: '+safeTool:safeStage?'阶段: '+(labels[safeStage]||safeStage):'',
       dur?'停留: '+dur:'',
       safeReason?'关注: '+safeReason:'',
       missingParent?'父节点缺失':standaloneOrphan?'独立孤立会话':''
@@ -668,7 +687,7 @@ function buildRelationshipGraph(res){
     addNode({
       opaqueKey:agentOKey,logicalKey,op:'agent',id:a.id,col,orphan:isOrphan,missingParent,auxiliary:isAux,
       title:safeName,
-      sub:word([redactGraphText(a.provider),safeTool?'工具:'+safeTool:liveInfo.text,dur]),
+      sub:word([redactGraphText(a.provider),safeTool?'工具:'+safeTool:safeLiveText,dur]),
       state:a.state,
       tone:agentTone(a),
       tip:tipParts.join(' · ')
@@ -729,7 +748,7 @@ function buildRelationshipGraph(res){
           sub:word([safeMs||'未归组',safeSpace,j.agentLinkInferred?'推断':'']),
           state:j.status,
           tone:color(j.status),
-          tip:[safeTaskName,'状态: '+stateText(j.status),safeMs?'里程碑: '+safeMs:'未归组',safeSpace?'工作区: '+safeSpace:'',j.agentLinkInferred?'按标题推断关联':'ID 精确关联'].filter(Boolean).join(' · ')
+          tip:[safeTaskName,'状态: '+safeGraphStateText(j.status),safeMs?'里程碑: '+safeMs:'未归组',safeSpace?'工作区: '+safeSpace:'',j.agentLinkInferred?'按标题推断关联':'ID 精确关联'].filter(Boolean).join(' · ')
         })
         addEdge(agentOKey,tOKey,j.agentLinkInferred?'inferred':'exec')
       }
@@ -840,14 +859,14 @@ function renderRelationshipGraph(res){
     return '<path class="'+cls+'" data-from="'+esc(e.from)+'" data-to="'+esc(e.to)+'"'+(e.kind==='cycle'?' data-cycle="true"':'')+(e.kind==='inferred'?' data-inferred="true"':'')+(isBypass?' data-bypass="true"':'')+' d="'+d+'" marker-end="'+marker+'"/>'
   }).join('')
 
-  const maxTitleUnits=graphCompact?18:24
-  const maxSubUnits=graphCompact?22:28
+  const maxTitleUnits=graphCompact?16:21
+  const maxSubUnits=graphCompact?20:25
   const nodeSvg=g.nodes.map(n=>{
     const isSel=activeKey===n.opaqueKey
     const isConn=activeKey&&connectedNodes.has(n.opaqueKey)
     const isDim=activeKey&&!isConn
     const cls=['g-node','tone-'+n.tone,n.auxiliary?'auxiliary':'',isSel?'selected':'',isConn?'connected':'',isDim?'dimmed':''].filter(Boolean).join(' ')
-    const stateStr=stateCue(n.state)+' '+stateText(n.state)+(n.auxiliary&&n.op==='agent'?' · 上下文':n.missingParent?' · 父缺失':n.orphan?' · 独立':'')
+    const stateStr=stateCue(n.state)+' '+safeGraphStateText(n.state)+(n.auxiliary&&n.op==='agent'?' · 上下文':n.missingParent?' · 父缺失':n.orphan?' · 独立':'')
     const matchAttr=n.op==='agent'?(n.auxiliary?' data-auxiliary="true"':' data-matched="true"'):''
     // Opaque key only — zero raw orcaSessionId/paneKey/paths in SVG DOM attributes!
     return '<g class="'+cls+'" tabindex="0" role="button" data-graph-node="'+esc(n.opaqueKey)+'" data-node-kind="'+esc(n.op)+'"'+matchAttr+' data-tip="'+esc(n.tip)+'" aria-label="'+esc(n.tip)+'" transform="translate('+n.x+','+n.y+')">'+
@@ -914,7 +933,7 @@ function agents(){
     '<div id="agentBody">'+renderAgentViewContent(res)+'</div>'+
     '<section>'+title('工作区用量')+data.usage.map(u=>btn('tree',u.id,'<span class="fill">'+esc(treeById(u.id)?.name)+
       '<small>'+u.count+' 个历史会话 · '+num(u.messages)+' 条消息</small></span><b>'+num(u.tokens)+' Token</b>','row')).join('')+
-    hint('每个工作区最多读取最近 100 个历史会话。没有记录时显示 —，不估算费用。'+(data.historyTruncated?' 当前已触发 100 条截断上限。':''))+'</section>'
+    hint('每个工作区最多读取最近 100 个历史会话。没有记录时显示 —，不估算费用。'+(data.historyTruncated?' 当前已触发 100 条截断上限。':(data.modules?.history&&!data.modules.history.ok&&data.modules.history.partial?' 部分工作区历史暂不可读。':'')))+'</section>'
 }
 
 function updateAgentBody(){
