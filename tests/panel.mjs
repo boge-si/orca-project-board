@@ -3,40 +3,64 @@ import assert from 'node:assert/strict'
 import { JSDOM } from 'jsdom'
 import { makeStages, readLayout } from '../src/core.ts'
 import { alerts } from '../src/alerts.ts'
+import { makeCyclicAgentsFixture, makeDegradedSnapshot, makeLargeGraphAgents } from './fixtures/degraded-states.mjs'
 
 const html=readFileSync(new URL('../panel.html',import.meta.url),'utf8')
 const js=readFileSync(new URL('../panel.js',import.meta.url),'utf8')
+const css=readFileSync(new URL('../board.css',import.meta.url),'utf8')
 const dom=new JSDOM(html,{runScripts:'outside-only',pretendToBeVisual:true})
 const {window}=dom
 const doc=window.document
 const select=s=>doc.querySelector(s)
-const click=s=>{const b=select(s);assert.ok(b,s);b.click()}
+const selectAll=s=>Array.from(doc.querySelectorAll(s))
+const click=s=>{const b=typeof s==='string'?select(s):s;assert.ok(b,String(s));b.click()}
 const op=(action,id)=>'[data-op="'+action+'"]'+(id?'[data-id="'+id+'"]':'')
 const settle=()=>new Promise(resolve=>setImmediate(resolve))
-const project={id:'a',name:'项目甲',kind:'git'}, second={id:'b',name:'项目乙',kind:'folder'}
+const project={id:'a',name:'项目甲',kind:'git'}, second={id:'b',name:'项目乙',kind:'folder'}, third={id:'deg',name:'降级测试项目',kind:'git'}
 const tasks=[{id:'t',name:'任务 <img src=x>',space:'w',spaceName:'主分支',status:'dispatched',attempts:[{id:'d',space:'w',state:'in_progress',model:'示例模型'}],current:'d',ownerIds:['i'],deps:[],agentId:'agent1'}]
 const items=[{id:'i',title:'自动分组',owner:'协调者',number:1,state:'in_progress',tasks:['t']}]
-const empty={items:[],tasks:[],trees:[],agents:[],parents:[],warnings:[],dispatchCount:0,usage:[],gates:[]}
-const active={...empty,tasks,items,dispatchCount:1,agents:[{id:'agent1',name:'子会话',workspace:'w',parent:'p',state:'working'}],
+const empty={items:[],tasks:[],trees:[],agents:[],parents:[],bots:[],warnings:[],modules:{},degraded:false,partial:false,dispatchCount:0,usage:[],gates:[]}
+const active={...empty,tasks,items,dispatchCount:1,agents:[{id:'agent1',name:'子会话',workspace:'w',parent:'p',state:'working',provider:'codex'}],
   parents:[{id:'p',name:'协调会话'}],trees:[{id:'w',name:'主分支',branch:'main',main:true,path:'C:/repo',state:'working',
   git:{changes:1,dirtyFiles:['README.md']}}],gates:[{task:'t',state:'open',title:'待答复'}]}
-const settings=new Map(),layouts=new Map()
-let failing=false,projects=[project,second]
+const settings=new Map(),layouts=new Map(),revisions=new Map()
+let failing=false,projects=[project,second],boardOverride=null,delayBoardResolve=null,forceConflict=false,boardCalls=0
 window.HTMLDialogElement.prototype.showModal=function(){this.open=true}
 window.HTMLDialogElement.prototype.close=function(){this.open=false}
+let confirmReturn=false,confirmCount=0
+window.confirm=()=>{confirmCount++;return confirmReturn}
+
 window.orca={
   storage:{async get(key){return settings.get(key)},async set(key,value){settings.set(key,value)}},
   plugin:{async request(method,body){
     if(method==='projects')return {projects,focused:'a'}
     const {id}=body
     if(method==='share'){settings.set('share-'+id,body.enabled);return {shared:body.enabled}}
-    if(method==='organize'){layouts.set(id,readLayout(body.layout));return {saved:true}}
+    if(method==='organize'){
+      const curRev=revisions.get(id)||0
+      if(forceConflict||(body.expectedRevision!==undefined&&body.expectedRevision!==curRev)){
+        const err=new Error('本地分组已在其他窗口更新，原数据未覆盖')
+        err.code='conflict'
+        throw err
+      }
+      const next=readLayout(body.layout)
+      const nextRev=curRev+1
+      revisions.set(id,nextRev)
+      layouts.set(id,{...next,schemaVersion:1,revision:nextRev})
+      return {saved:true,revision:nextRev}
+    }
     assert.equal(method,'board')
+    boardCalls++
+    if(delayBoardResolve){
+      const p=new Promise(resolve=>{delayBoardResolve=resolve})
+      return p
+    }
     if(failing)throw Error('offline')
+    if(boardOverride&&boardOverride.project.id===id) return boardOverride
     const snap=id==='a'?active:empty
-    const layout=layouts.get(id)||{groups:[],order:[]}
+    const layout=layouts.get(id)||{schemaVersion:1,revision:revisions.get(id)||0,groups:[],order:[]}
     const stages=makeStages(snap.items,snap.tasks,layout)
-    return {...snap,project:id==='a'?project:second,updated:Date.now(),layout,stages,shared:settings.get('share-'+id),alerts:alerts(snap,stages)}
+    return {...snap,project:id==='a'?project:second,updated:Date.now(),updatedAt:new Date().toISOString(),layout,stages,shared:settings.get('share-'+id),alerts:alerts(snap,stages)}
   }}
 }
 function switchTo(id){
@@ -113,11 +137,13 @@ try{
   switchTo('b')
   await settle()
   assert.ok(!select('#view').textContent.includes('任务 <img'))
+  assert.ok(select('#view .error-state'),'first failure renders distinct error-state')
   assert.ok(select('#notice').textContent.includes('无法读取'))
   failing=false
   click(op('retry'))
   await settle()
   assert.ok(select('#view').textContent.includes('暂无任务'))
+  assert.equal(select('#view .error-state'),null)
   assert.equal(select('#project').value,'b')
   switchTo('a')
   await settle()
@@ -126,6 +152,7 @@ try{
   click('#refresh')
   await settle()
   assert.ok(select('#notice').textContent.includes('上次结果'))
+  assert.ok(select('#notice').textContent.includes('上次成功'))
   assert.ok(select('#view').textContent.includes('自动分组'))
   failing=false
   projects=[]
@@ -134,6 +161,303 @@ try{
   assert.ok(select('#view').textContent.includes('打开一个本机项目'))
   assert.equal(select('#project').disabled,true)
   console.log('通过 · 跨项目切换、失败重试、同项目缓存、空项目和无项目状态')
+
+  // === v0.3 Tests: Refresh Trust, Unsaved Edit Warning, Revision Conflict, Degraded State ===
+  const degSnap=makeDegradedSnapshot()
+  degSnap.stages=makeStages(degSnap.items,degSnap.tasks,degSnap.layout)
+  degSnap.alerts=alerts(degSnap,degSnap.stages)
+  degSnap.project=third
+  projects=[project,second,third]
+  boardOverride=degSnap
+  click('#refresh')
+  await settle()
+  switchTo('deg')
+  await settle()
+
+  // 1) Per-module degraded strip + dirtyFiles >12 folding + missing token unknown + history truncation
+  assert.ok(select('#notice .module-strip'),'degraded modules strip rendered')
+  assert.ok(select('#notice').textContent.includes('机器人：不可用'))
+  assert.ok(select('#notice').textContent.includes('从未成功'))
+  assert.ok(select('#view').textContent.includes('100 条/工作区上限'))
+  click(op('goto','tree'))
+  click(op('tree',degSnap.trees[0].id))
+  assert.ok(select('#sheet').textContent.includes('其余 4 项已折叠'))
+  click(op('close'))
+  click(op('tree',degSnap.trees[1].id))
+  assert.ok(select('#sheet').textContent.includes('不可用（已保留改动列表）'))
+  assert.ok(select('#sheet').textContent.includes('未记录（—）'))
+  click(op('close'))
+
+  // 2) Preserve search filter + focus across same-project refresh
+  click(op('goto','task'))
+  select('#query').value='/api/v1/users'
+  select('#query').dispatchEvent(new window.Event('input',{bubbles:true}))
+  select('#query').focus()
+  assert.equal(select('#amount').textContent,'1 条')
+  click('#refresh')
+  await settle()
+  assert.equal(select('#query').value,'/api/v1/users')
+  assert.equal(doc.activeElement,select('#query'))
+
+  // 3) Unsaved edit warning before switching project + queued refresh after editing + revision conflict + form input preservation
+  click(op('goto','stage'))
+  click(op('new'))
+  select('#name').value='未保存分组'
+  select('#name').dispatchEvent(new window.Event('input',{bubbles:true}))
+  select('#due').value='2026-12-31'
+  select('#due').dispatchEvent(new window.Event('input',{bubbles:true}))
+  click('#accepted')
+  // Trigger a refresh while modal is open -> should queue, NOT wipe modal
+  click('#refresh')
+  await settle()
+  assert.equal(select('#sheet').open,true)
+  assert.ok(select('#stamp').textContent.includes('待更新'))
+
+  // Attempt project switch while dirty -> confirm returns false -> stays on 'deg'
+  confirmReturn=false
+  confirmCount=0
+  switchTo('a')
+  assert.equal(confirmCount,1)
+  assert.equal(select('#project').value,'deg')
+  assert.equal(select('#sheet').open,true)
+
+  // Save with revision conflict -> displays conflict warning AND keeps user form inputs intact!
+  forceConflict=true
+  click(op('save'))
+  await settle()
+  assert.ok(select('#saveError').textContent.includes('其他窗口更新'))
+  assert.equal(select('#name').value,'未保存分组','form name preserved after revision conflict')
+  assert.equal(select('#due').value,'2026-12-31','form due preserved after revision conflict')
+  assert.equal(select('#accepted').checked,true,'form accepted preserved after revision conflict')
+  forceConflict=false
+
+  // Closing modal flushes queued refresh!
+  const callsBeforeClose=boardCalls
+  click(op('close'))
+  await settle()
+  assert.ok(boardCalls>callsBeforeClose,'queued refresh flushed after closing modal')
+  console.log('通过 · v0.3 模块降级、脏文件折叠、搜索焦点保留、排队刷新、未保存警告与修订号冲突保留表单')
+
+  // Monotonic seq drops late out-of-order responses
+  let resolveSlow=null
+  const origReq=window.orca.plugin.request
+  window.orca.plugin.request=async(method,body)=>{
+    if(method==='board'&&body.id==='a'&&resolveSlow===null){
+      return new Promise(r=>{resolveSlow=r})
+    }
+    return origReq(method,body)
+  }
+  switchTo('a')
+  await settle()
+  // While 'a' is still in flight, switch to 'b' (newer seq)
+  switchTo('b')
+  await settle()
+  assert.equal(select('#project').value,'b')
+  // Now resolve the stale 'a' response late -> must be dropped!
+  resolveSlow({...active,project,updated:Date.now(),layout:{groups:[],order:[]},stages:makeStages(active.items,active.tasks,{groups:[],order:[]}),shared:false,alerts:[]})
+  await settle()
+  assert.ok(!select('#view').textContent.includes('自动分组'),'late out-of-order response from project A was dropped')
+  window.orca.plugin.request=origReq
+
+  // Switch back to 'deg' for Agents & Graph tests
+  switchTo('deg')
+  await settle()
+
+  // === v0.3 Tests: Agents Telemetry, Unified Model, 3 Views, Honest Liveness, Filters, Pinning, Pure-SVG Graph ===
+  click(op('goto','agent'))
+  assert.ok(select('.agent-filter-bar'),'sticky agent filter bar rendered')
+  // Unified current-attempt model on row & modal (gpt-5-codex, NOT old-model)
+  const agentRowHtml=select('#agentBody').innerHTML
+  assert.ok(agentRowHtml.includes('gpt-5-codex'),'row uses current attempt model')
+  assert.ok(!agentRowHtml.includes('old-model'),'row does not use stale attempt[0] model')
+  assert.ok(agentRowHtml.includes('工具 Bash'),'telemetry toolName rendered')
+  assert.ok(agentRowHtml.includes('在线'),'telemetry liveness rendered')
+  assert.ok(agentRowHtml.includes('无心跳数据'),'honest missing-heartbeat label rendered')
+  assert.ok(!agentRowHtml.includes('离线'),'never hard-codes 离线 without signal')
+  assert.ok(agentRowHtml.includes('等待批准'),'telemetry attention rendered')
+  assert.ok(agentRowHtml.includes('已暂停'),'bot paused metadata rendered')
+  assert.ok(agentRowHtml.includes('未知(mysterious_future_state)'),'unknown state fallback rendered')
+  assert.ok(agentRowHtml.includes('按标题推断')||agentRowHtml.includes('（推断）'),'inferred task link marked')
+
+  // Strict idle vs unknown separation: unknown state NOT counted under idle, IS counted under unknown
+  click(op('agent-filter','idle'))
+  assert.ok(select('#agentCount').textContent.startsWith('1 /'),'only explicit done/idle agent matches idle')
+  assert.ok(!select('#agentBody').textContent.includes('孤立未知态会话'))
+  // Auxiliary ancestor (agent-main) shown for context in hierarchy, marked auxiliary, NOT counted in hit count
+  assert.ok(select('#agentBody [data-auxiliary="true"]'),'non-matching ancestor marked auxiliary in hierarchy')
+  const treeMatchedIds=selectAll('#agentBody [data-matched="true"]').map(n=>n.getAttribute('data-agent-id')).sort()
+
+  // Switch to Cards view and Graph view -> exact same matched ID set & hit count across all 3 views!
+  click(op('agent-view','cards'))
+  assert.equal(select('#agentCount').textContent,'1 / 3 个会话')
+  const cardMatchedIds=selectAll('#agentBody [data-matched="true"]').map(n=>n.getAttribute('data-agent-id')).sort()
+  assert.deepEqual(cardMatchedIds,treeMatchedIds,'cards view has identical matched ID set')
+  assert.equal(selectAll('#agentBody [data-auxiliary="true"]').length,0,'flat cards view has no auxiliary ancestors')
+
+  click(op('agent-view','graph'))
+  assert.equal(select('#agentCount').textContent,'1 / 3 个会话')
+  const graphMatchedIds=selectAll('#agentBody [data-matched="true"]').map(n=>n.getAttribute('data-agent-id')).sort()
+  assert.deepEqual(graphMatchedIds,treeMatchedIds,'graph view has identical matched ID set')
+  assert.ok(select('#agentBody .g-node[data-auxiliary="true"]'),'graph marks context ancestor auxiliary')
+  assert.ok(select('#agentBody').textContent.includes('方向：父 → 子'),'visible parent->child direction legend')
+
+  // Pinning never bypasses active filter! Pin agent-sub, then switch filter to 'failed' -> pinned agent-sub MUST disappear
+  click(op('agent-view','cards'))
+  click(op('agent-pin','agent-sub'))
+  click(op('agent-filter','failed'))
+  assert.equal(select('#agentCount').textContent,'1 / 3 个会话')
+  assert.ok(!select('#agentBody').textContent.includes('子任务助手'),'pinned agent does not bypass active state filter')
+
+  // Search AND state intersect + distinct no-match UI with clear-filters button
+  select('#agentQuery').value='不存在的关键字'
+  select('#agentQuery').dispatchEvent(new window.Event('input',{bubbles:true}))
+  assert.ok(select('[data-empty-kind="no-match"]'),'distinct no-match state shown')
+  assert.ok(select('[data-empty-kind="no-match"] '+op('agent-clear-filters')),'no-match offers clear-filters action')
+  click('[data-empty-kind="no-match"] '+op('agent-clear-filters'))
+  assert.equal(select('#agentCount').textContent,'3 / 3 个会话','clear-filters restores all agents')
+
+  // Unknown filter matches only unknown-state agent
+  click(op('agent-filter','unknown'))
+  assert.equal(select('#agentCount').textContent,'1 / 3 个会话')
+  click(op('agent-clear-filters'))
+
+  // Provider filter
+  select('#agentProvider').value='claude'
+  select('#agentProvider').dispatchEvent(new window.Event('change',{bubbles:true}))
+  assert.ok(select('#agentCount').textContent.startsWith('1 /'))
+  select('#agentProvider').value=''
+  select('#agentProvider').dispatchEvent(new window.Event('change',{bubbles:true}))
+
+  // Selected agent ID preserved across view switches AND refreshes
+  click(op('agent-view','cards'))
+  click('.agent-card[data-agent-id="agent-main"] .agent-card-main')
+  click(op('close'))
+  click(op('agent-view','tree'))
+  assert.ok(select('.row.is-selected[data-agent-id="agent-main"]'),'selected agent preserved in tree view')
+  click(op('agent-view','graph'))
+  assert.ok(select('.g-node.selected[data-graph-node="agent:agent-main"]'),'selected agent preserved in graph view')
+  click('#refresh')
+  await settle()
+  assert.ok(select('.g-node.selected[data-graph-node="agent:agent-main"]'),'selected agent preserved across refresh')
+
+  // Switch to Pure-SVG Relationship Graph checks
+  const svg=select('.rel-graph')
+  assert.ok(svg,'pure inline SVG relationship graph rendered')
+  const graphNodes=selectAll('.g-node[data-graph-node]')
+  assert.ok(graphNodes.length>=5,'coordinator + main + sub + orphan + tasks rendered')
+  assert.ok(selectAll('.g-edge[data-inferred="true"]').length>=1,'inferred task edge marked dashed')
+
+  // Privacy sentinel check on graph DOM (no private paths, session IDs, or task results)
+  const graphText=select('#agentBody').innerHTML
+  for(const sentinel of ['PRIVATE_SESSION','SENSITIVE_RESULT_BODY','C:/private']){
+    assert.ok(!graphText.includes(sentinel),'graph leaked sentinel: '+sentinel)
+  }
+
+  // Click node highlights connected edges and opens detail sheet; Esc closes & restores focus
+  const mainNode=select('.g-node[data-graph-node="agent:agent-main"]')
+  assert.ok(mainNode)
+  assert.equal(mainNode.getAttribute('tabindex'),'0')
+  mainNode.focus()
+  mainNode.dispatchEvent(new window.KeyboardEvent('keydown',{key:'Enter',bubbles:true}))
+  assert.equal(select('#sheet').open,true)
+  assert.equal(select('#heading').textContent,'主执行会话')
+  assert.ok(select('#sheet').textContent.includes('gpt-5-codex'))
+  assert.ok(selectAll('.g-edge.active').length>=2,'connected edges highlighted')
+  select('#sheet').dispatchEvent(new window.Event('cancel',{cancelable:true}))
+  assert.equal(select('#sheet').open,false)
+  assert.equal(doc.activeElement,mainNode,'Esc restored focus to triggering graph node')
+
+  // Space opens coordinator node detail sheet
+  const coordNode=select('.g-node[data-graph-node="coord:coord-1"]')
+  assert.ok(coordNode)
+  coordNode.dispatchEvent(new window.KeyboardEvent('keydown',{key:' ',bubbles:true}))
+  assert.equal(select('#sheet').open,true)
+  assert.equal(select('#heading').textContent,'ChatGpt')
+  assert.ok(select('#sheet').textContent.includes('通用工作助手'))
+  click(op('close'))
+
+  // Compact scaling toggle
+  click(op('graph-compact'))
+  assert.ok(select(op('graph-compact')).textContent.includes('标准'))
+  click(op('graph-compact'))
+
+  // Cycle safety (self-loop, 2-node cycle, 3-node deep cycle, duplicate parent pointers, same-name different-ID) + geometric non-overlap check
+  const cyclicAgents=makeCyclicAgentsFixture()
+  // Inject duplicate ID (must dedup) AND two agents with SAME name but DIFFERENT IDs (must NOT merge!)
+  cyclicAgents.push({...cyclicAgents[0]})
+  cyclicAgents.push({id:'same-name-1',parent:'',name:'同名会话',provider:'codex',state:'idle',session:'s-sn1',workspace:'w1',updated:Date.now()-9000,job:''})
+  cyclicAgents.push({id:'same-name-2',parent:'',name:'同名会话',provider:'codex',state:'idle',session:'s-sn2',workspace:'w1',updated:Date.now()-9500,job:''})
+  const cycSnap=makeDegradedSnapshot({
+    project:third,
+    agents:cyclicAgents,
+    parents:[],
+    tasks:[],
+    items:[],
+    trees:[{id:'w1',name:'main',branch:'main',main:true,path:'C:/r',state:'active',updated:Date.now(),terminals:0,git:null}]
+  })
+  cycSnap.stages=[]
+  cycSnap.alerts=[]
+  boardOverride=cycSnap
+  const t0=Date.now()
+  click('#refresh')
+  await settle()
+  assert.ok(Date.now()-t0<2000,'cyclic graph rendered within bounded time')
+  const cycNodes=selectAll('.g-node[data-graph-node]')
+  const cycKeys=cycNodes.map(n=>n.getAttribute('data-graph-node'))
+  assert.equal(new Set(cycKeys).size,cycKeys.length,'zero duplicate graph nodes')
+  assert.equal(cycNodes.length,10,'all 10 unique agents present (including 2 same-name/different-ID nodes)')
+  assert.ok(cycKeys.includes('agent:same-name-1')&&cycKeys.includes('agent:same-name-2'),'same-name different-ID never merged')
+  assert.ok(selectAll('.g-edge[data-cycle="true"]').length>=3,'self-loop, 2-cycle, deep-cycle broken as dashed cycle edges')
+  assert.ok(select('#agentBody').textContent.includes('父节点缺失'),'missing-parent warning badge shown')
+
+  // Verify zero bounding-box overlap between every pair of graph nodes
+  const rects=cycNodes.map(n=>{
+    const m=n.getAttribute('transform').match(/translate\(([\d.]+),([\d.]+)\)/)
+    const box=n.querySelector('.g-node-box')
+    return {key:n.getAttribute('data-graph-node'),x:Number(m[1]),y:Number(m[2]),w:Number(box.getAttribute('width')),h:Number(box.getAttribute('height'))}
+  })
+  for(let i=0;i<rects.length;i++){
+    for(let j=i+1;j<rects.length;j++){
+      const a=rects[i], b=rects[j]
+      const overlap=a.x<b.x+b.w && a.x+a.w>b.x && a.y<b.y+b.h && a.y+a.h>b.y
+      assert.equal(overlap,false,`nodes overlap: ${a.key} and ${b.key}`)
+    }
+  }
+
+  // Also test tree view with cycles (must not stack overflow, truncates back-edges, badges missing parent!)
+  click(op('agent-view','tree'))
+  assert.ok(select('#agentBody').textContent.includes('自环会话'))
+  assert.ok(select('#agentBody').textContent.includes('双环甲'))
+  assert.ok(select('#agentBody').textContent.includes('孤立会话'))
+  assert.ok(select('#agentBody [data-cycle-truncated="true"]'),'hierarchy view truncates cycle back-edges')
+  assert.ok(select('#agentBody').textContent.includes('父节点缺失'),'hierarchy view badges missing parent')
+
+  // Large-graph safety (75 agents -> capped at 48 with expand button)
+  const largeSnap=makeDegradedSnapshot({
+    project:third,
+    agents:makeLargeGraphAgents(75),
+    parents:[{id:'ext-coord',name:'大项目协调者'}],
+    tasks:[],items:[],
+    trees:[{id:'w1',name:'main',branch:'main',main:true,path:'C:/r',state:'active',updated:Date.now(),terminals:0,git:null}]
+  })
+  largeSnap.stages=[]
+  largeSnap.alerts=[]
+  boardOverride=largeSnap
+  click('#refresh')
+  await settle()
+  click(op('agent-view','graph'))
+  assert.ok(select('.graph-cap'),'large graph cap banner shown')
+  assert.equal(selectAll('.g-node[data-op="agent"]').length,48,'capped to 48 agents')
+  click(op('graph-expand'))
+  assert.equal(selectAll('.g-node[data-op="agent"]').length,75,'expand all shows all 75 agents')
+
+  // Responsive & accessibility CSS contract checks (320 / 390 / 768 / 1440px, page wrapper no-overflow, focus-visible, .graph-scroll, .sub cap)
+  assert.ok(css.includes('overflow-x:hidden')&&css.includes('overflow-x:clip')&&css.includes('max-width:min(1140px,100%)'),'320px page wrapper no horizontal overflow')
+  assert.ok(css.includes('.graph-scroll')&&css.includes('overflow-x:auto'),'graph horizontal scroll container')
+  assert.ok(css.includes('.g-node:focus-visible'),'visible keyboard focus ring on graph nodes')
+  assert.ok(css.includes('.sub.capped')&&css.includes('@media (max-width:500px)'),'narrow viewport indent cap')
+  assert.ok(css.includes('@media (max-width:350px)')&&css.includes('@media (min-width:680px)'),'responsive breakpoints cover 320-1440px')
+  console.log('通过 · v0.3 智能体三视图一致性、诚实连接观测、置顶/清除筛选、纯 SVG 关系图（环/同名称不同ID/孤儿/大图/键盘焦点恢复/无重叠/320px）')
 }finally{
   window.close()
 }

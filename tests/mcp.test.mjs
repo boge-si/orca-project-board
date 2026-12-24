@@ -1,44 +1,76 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import {mkdtempSync,readdirSync,rmSync} from 'node:fs'
+import {mkdtempSync,readdirSync,readFileSync,rmSync,writeFileSync,mkdirSync} from 'node:fs'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
-import {publishLayout,sharedLayout} from '../src/sharing.ts'
-import {present,tools} from '../mcp/queries.ts'
+import {createHash} from 'node:crypto'
+import {publishLayout,readSharedLayout,sharedLayout} from '../src/sharing.ts'
+import {cachedCollect,clearQueryCache,label,present,tools} from '../mcp/queries.ts'
 
 const p={id:'p',name:'demo',path:'C:/private',kind:'git',remote:'private'}
 const board={
   items:[{id:'i',owner:'bot',number:5,title:'Auto',state:'in_progress',detail:'private',tasks:['t']}],
-  tasks:[{id:'t',status:'blocked',name:'Task C:/private',deps:[],ownerIds:['i'],agentId:'child',attempts:[],space:'p::C:/private',result:'private'}],
+  tasks:[{
+    id:'t',status:'blocked',name:'Task C:/private',deps:[],ownerIds:['i'],agentId:'child',
+    agentLinkInferred:true,
+    attempts:[
+      {id:'old',space:'p::C:/private',agent:'codex',model:'old-model',state:'failed'},
+      {id:'cur',space:'p::C:/private',agent:'codex',model:'gpt-5-codex',state:'in_progress'}
+    ],
+    current:'cur',space:'p::C:/private',result:'private'
+  }],
   trees:[{id:'p::C:/private',name:'main',branch:'topic/bug',main:true,state:'active',path:'C:/private',
     git:{changes:1,base:'main',localAhead:null,dirtyFiles:['private']}}],
-  agents:[{id:'child',parent:'external',provider:'codex',name:'private',state:'working',workspace:'p::C:/private',session:'private'}],
-  parents:[{id:'external',name:'private'}],gates:[{task:'t',state:'open',title:'private'}],warnings:['private'],updated:15,dispatchCount:1
+  agents:[{
+    id:'child',parent:'external',provider:'codex',name:'private',state:'working',workspace:'p::C:/private',
+    session:'private',updated:1700000000000,stateStartedAt:1699999900000,liveness:'live',
+    livenessObservedAt:1699999950000,livenessSource:'execution_host',stage:'working',
+    toolName:'Bash',interrupted:false,mainOutcome:'success',
+    attention:{requiresAction:true,categories:['approval_needed'],reason:'private'},nextAction:'approve'
+  }],
+  parents:[{id:'external',name:'private'}],gates:[{task:'t',state:'open',title:'private'}],
+  warnings:['private'],modules:{worktrees:{ok:true,updatedAt:15},bots:{ok:false,updatedAt:null,error:'private'}},
+  degraded:true,partial:true,updated:15,dispatchCount:1
 }
 const layout={groups:[{id:'local-1',name:'Local',accepted:false,due:'2020-01-01',tasks:['t']}],order:['local-1']}
+
 test('read models retain links, omit raw objects and mark partial reads',()=>{
   for(const name of Object.keys(tools).slice(1)){
     const view=present(name,{},p,board,null)
     assert.equal(view.partial,true)
+    assert.equal(view.degraded,true)
     assert.equal(view.milestoneSource,'automatic')
-    assert.ok(!JSON.stringify(view).includes('private'))
+    assert.ok(!JSON.stringify(view).includes('private'),'sentinel leaked in '+name)
   }
   const tasks=present('list_tasks',{},p,board,null)
   const agents=present('list_agents',{},p,board,null)
   assert.equal(agents.items[0].id,tasks.items[0].agentId)
   assert.equal(agents.items[0].externalParent,true)
+  assert.equal(agents.items[0].model,'gpt-5-codex')
+  assert.equal(agents.items[0].liveness,'live')
+  assert.equal(agents.items[0].livenessObservedAt,new Date(1699999950000).toISOString())
+  assert.equal(agents.items[0].livenessSource,'execution_host')
+  assert.equal(agents.items[0].stage,'working')
+  assert.equal(agents.items[0].toolName,'Bash')
+  assert.equal(agents.items[0].needsAttention,true)
+  assert.deepEqual(agents.items[0].attentionCategories,['approval_needed'])
+  assert.equal(agents.items[0].nextAction,'approve')
+  assert.equal(agents.items[0].updatedAt,new Date(1700000000000).toISOString())
   assert.equal(agents.items[0].worktreeId,present('list_worktrees',{},p,board,null).items[0].id)
   assert.equal(tasks.items[0].milestoneId,present('list_milestones',{},p,board,null).items[0].id)
+  assert.equal(tasks.items[0].agentLinkInferred,true)
   assert.equal(present('get_project_overview',{},p,{...board,tasks:[]},null).percent,null)
 })
+
 test('opt-in layout changes membership, overdue alerts and pagination',()=>{
   const page=present('list_milestones',{limit:1},p,board,layout)
   assert.equal(page.items[0].name,'Local')
   assert.equal(page.nextOffset,1)
   assert.equal(present('list_milestones',{offset:1},p,board,layout).items[0].tasks,0)
   assert.equal(present('list_tasks',{},p,board,layout).items[0].milestoneId,page.items[0].id)
-  assert.deepEqual(present('get_project_alerts',{},p,board,layout).items.map(x=>x.kind),['overdue','decision','blocked','dirty'])
+  assert.deepEqual(present('get_project_alerts',{},p,board,layout).items.map(x=>x.kind),['overdue','decision','approval_needed','blocked','dirty'])
 })
+
 test('no files by default, sharing is per project, disabling drops the file',async()=>{
   const dir=mkdtempSync(join(tmpdir(),'board-share-'))
   const key=process.platform==='win32'?'USERPROFILE':'HOME'
@@ -49,6 +81,10 @@ test('no files by default, sharing is per project, disabling drops the file',asy
     assert.deepEqual(readdirSync(dir),[])
     await publishLayout('p',layout)
     assert.deepEqual(await sharedLayout('p'),layout)
+    // Shared file stores only layout + optional version fields
+    const hash=createHash('sha256').update('p').digest('hex')+'.json'
+    const raw=JSON.parse(readFileSync(join(dir,'.orca-project-board','shared',hash),'utf8'))
+    assert.deepEqual(Object.keys(raw).sort(),['groups','order'])
     assert.equal(await sharedLayout('other'),null)
     await publishLayout('p',{groups:[],order:[]})
     assert.deepEqual((await sharedLayout('p')).groups,[])
@@ -60,4 +96,137 @@ test('no files by default, sharing is per project, disabling drops the file',asy
     else process.env[key]=previous
     rmSync(dir,{recursive:true,force:true})
   }
+})
+
+test('v0.3 label() preserves /api-like titles and redacts ../ traversal and filesystem paths',()=>{
+  assert.equal(label('Fix /api/v1/users timeout'),'Fix /api/v1/users timeout')
+  assert.equal(label('/api/health'),'/api/health')
+  assert.equal(label('GET /v2/orders/:id'),'GET /v2/orders/:id')
+  assert.equal(label('topic/bug'),'topic/bug')
+  assert.equal(label('v0.3..v0.4 release'),'v0.3..v0.4 release')
+
+  for(const bad of [
+    '../secret',
+    'foo/../../etc/passwd',
+    '..\\windows\\system32',
+    '..',
+    'Read ../config.json',
+    'Task C:/private/repo',
+    'C:\\Users\\admin\\code',
+    '\\\\server\\share\\file',
+    'file:///etc/hosts',
+    '/Users/alice/project',
+    '/etc/passwd',
+    '/home/dev/app',
+    '/var/log/syslog',
+    '~/secrets/token'
+  ]){
+    assert.equal(label(bad),'[path omitted]','expected redaction for: '+bad)
+  }
+})
+
+test('v0.3 corrupt shared JSON degrades cleanly without overwrite and recovers on re-save',async()=>{
+  const dir=mkdtempSync(join(tmpdir(),'board-corrupt-'))
+  const key=process.platform==='win32'?'USERPROFILE':'HOME'
+  const previous=process.env[key]
+  process.env[key]=dir
+  try{
+    const sharedDir=join(dir,'.orca-project-board','shared')
+    mkdirSync(sharedDir,{recursive:true})
+    const hash=createHash('sha256').update('p').digest('hex')+'.json'
+    const target=join(sharedDir,hash)
+    writeFileSync(target,'{corrupt json!!!')
+
+    const readRes=await readSharedLayout('p')
+    assert.equal(readRes.layout,null)
+    assert.equal(readRes.corrupt,true)
+    assert.ok(readRes.warning)
+    // Original corrupt file is NOT overwritten on read
+    assert.equal(readFileSync(target,'utf8'),'{corrupt json!!!')
+
+    // MCP presents degraded metadata instead of crashing
+    const view=present('list_milestones',{},p,{...board,warnings:[],modules:{worktrees:{ok:true,updatedAt:15}},degraded:false,partial:false},readRes.layout,{sharingCorrupt:readRes.corrupt})
+    assert.equal(view.milestoneSource,'automatic')
+    assert.equal(view.degraded,true)
+    assert.ok(view.degradedModules.includes('sharing'))
+
+    // Re-save recovers cleanly with schemaVersion + revision
+    const v03Layout={schemaVersion:1,revision:2,...layout}
+    await publishLayout('p',v03Layout)
+    const recovered=await readSharedLayout('p')
+    assert.equal(recovered.corrupt,false)
+    assert.deepEqual(recovered.layout,v03Layout)
+  }finally{
+    if(previous==null)delete process.env[key]
+    else process.env[key]=previous
+    rmSync(dir,{recursive:true,force:true})
+  }
+})
+
+test('v0.3 atomic rename retries on transient EPERM and preserves original file with zero .tmp on failure',async()=>{
+  const dir=mkdtempSync(join(tmpdir(),'board-atomic-'))
+  const key=process.platform==='win32'?'USERPROFILE':'HOME'
+  const previous=process.env[key]
+  process.env[key]=dir
+  try{
+    const sharedDir=join(dir,'.orca-project-board','shared')
+    await publishLayout('p',layout)
+
+    // 1) Transient EPERM twice then succeeds
+    let tries=0
+    const {rename}=await import('node:fs/promises')
+    const updated={...layout,schemaVersion:1,revision:3}
+    await publishLayout('p',updated,{
+      retryDelayMs:1,
+      renameFn:async(from,to)=>{
+        tries++
+        if(tries<3) throw Object.assign(new Error('busy'),{code:'EPERM'})
+        return rename(from,to)
+      }
+    })
+    assert.equal(tries,3)
+    assert.deepEqual(await sharedLayout('p'),updated)
+    assert.equal(readdirSync(sharedDir).filter(f=>f.endsWith('.tmp')).length,0)
+
+    // 2) Persistent EPERM failure preserves original file and leaves zero .tmp files
+    await assert.rejects(()=>publishLayout('p',{groups:[],order:[]},{
+      retryDelayMs:1,
+      maxRetries:2,
+      renameFn:async()=>{throw Object.assign(new Error('locked'),{code:'EPERM'})}
+    }),/locked/)
+    assert.deepEqual(await sharedLayout('p'),updated)
+    assert.equal(readdirSync(sharedDir).filter(f=>f.endsWith('.tmp')).length,0)
+  }finally{
+    if(previous==null)delete process.env[key]
+    else process.env[key]=previous
+    rmSync(dir,{recursive:true,force:true})
+  }
+})
+
+test('v0.3 single-flight short-TTL snapshot cache deduplicates concurrent MCP bursts',async()=>{
+  clearQueryCache()
+  let calls=0
+  let clock=1000
+  const fetcher=async()=>{
+    calls++
+    await new Promise(r=>setTimeout(r,20))
+    return board
+  }
+  const results=await Promise.all([
+    cachedCollect(p,fetcher,()=>clock),
+    cachedCollect(p,fetcher,()=>clock),
+    cachedCollect(p,fetcher,()=>clock),
+    cachedCollect(p,fetcher,()=>clock)
+  ])
+  assert.equal(calls,1)
+  assert.equal(results.length,4)
+  // Within 5s TTL hits cache
+  clock=4000
+  await cachedCollect(p,fetcher,()=>clock)
+  assert.equal(calls,1)
+  // After TTL expires, refreshes
+  clock=7000
+  await cachedCollect(p,fetcher,()=>clock)
+  assert.equal(calls,2)
+  clearQueryCache()
 })

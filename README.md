@@ -9,7 +9,7 @@
 1. 在 Orca 打开「设置 → 插件 → 添加插件 → 从 Git URL 安装」，粘贴下方地址。也可以在社区目录中搜索 `boge-si.project-board`。
 
    ```text
-   https://github.com/boge-si/orca-project-board#v0.2.0
+   https://github.com/boge-si/orca-project-board#v0.3.0
    ```
 
 2. 核对发布者 `boge-si` 和仓库地址，阅读权限再决定是否安装。插件会以当前用户权限运行本机代码，读取工作区、智能体状态和历史会话统计，保存本地设置。详见下文「权限和实现」。
@@ -18,7 +18,7 @@
 也可以从终端安装。首次执行会列出权限和带本次审批指纹的命令，核对无误后按 Orca 的提示完成安装。
 
 ```powershell
-orca plugin install boge-si/orca-project-board@v0.2.0 --json
+orca plugin install boge-si/orca-project-board@v0.3.0 --json
 ```
 
 ## 本机只读 MCP 服务
@@ -26,7 +26,7 @@ orca plugin install boge-si/orca-project-board@v0.2.0 --json
 英文客户端配置见 [MCP setup and privacy](MCP.md)。服务名为 `io.github.boge-si/orca-project-board`，通过标准输入输出通信，不监听网络端口。先启动 Orca 并打开项目，再选一种接入方式。
 
 - **Orca** 在「设置 → MCP 服务器 → 来自插件」中找到 `orca-project-board`，为需要的智能体启用。首次运行需要 npx 下载固定版本的发行包。
-- **支持 MCPB 的客户端** 从 [v0.2.0 发布页](https://github.com/boge-si/orca-project-board/releases/tag/v0.2.0) 下载并安装 `.mcpb`。
+- **支持 MCPB 的客户端** 从 [v0.3.0 发布页](https://github.com/boge-si/orca-project-board/releases/tag/v0.3.0) 下载并安装 `.mcpb`。
 - **其他 MCP 客户端** 在配置中加入下列条目。客户端若不能直接启动 Windows 上的 npx，可用 [本地 Node 启动方式](MCP.md)。
 
 ```json
@@ -34,7 +34,7 @@ orca plugin install boge-si/orca-project-board@v0.2.0 --json
   "mcpServers": {
     "orca-project-board": {
       "command": "npx",
-      "args": ["--yes", "https://github.com/boge-si/orca-project-board/releases/download/v0.2.0/orca-project-board-mcp-0.2.0.tgz"]
+      "args": ["--yes", "https://github.com/boge-si/orca-project-board/releases/download/v0.3.0/orca-project-board-mcp-0.3.0.tgz"]
     }
   }
 }
@@ -44,7 +44,7 @@ orca plugin install boge-si/orca-project-board@v0.2.0 --json
 
 **共享范围** 启用 MCP 后，客户端可以查询 Orca 中可见的所有本机项目，读取项目名称、任务和自动里程碑标题、分支、状态和协作关系。服务不返回聊天正文、任务结果、工作区路径或文件清单。标题本身也可能包含敏感信息。MCP 客户端可能将结果发送给其模型提供方，请只为可信客户端启用。
 
-**手动分组** 每个项目默认关闭共享。在看板「里程碑」底部点击「开启共享」，看板会把本项目的分组、任务关联、排序、截止日期和验收状态写入用户主目录 `.orca-project-board/shared/`，更改分组时更新。选择「关闭共享」删除该项目的共享副本，原分组保留。请在卸载插件前关闭共享，卸载不会清理主目录中的副本。MCP 只读取这份副本，不访问插件的私有存储。
+**手动分组** 每个项目默认关闭共享。在看板「里程碑」底部点击「开启共享」，看板会把本项目的分组、任务关联、排序、截止日期、验收状态以及 `schemaVersion`/`revision` 写入用户主目录 `.orca-project-board/shared/`（使用随机临时文件与重试原子重命名，写入失败保留原文件；损坏 JSON 自动降级回退为自动里程碑且不崩溃）。选择「关闭共享」删除该项目的共享副本，原分组保留。请在卸载插件前关闭共享，卸载不会清理主目录中的副本。MCP 只读取这份副本，不访问插件的私有存储。注意：代码中的 POSIX 权限位 `0o700` / `0o600` 仅在 Unix/macOS 生效，Windows NTFS 会忽略它们（访问控制由当前用户的 Windows 目录 ACL 保障）。
 
 ## 使用
 
@@ -65,7 +65,7 @@ orca plugin open boge-si.project-board --panel project-board --json
 | 总览 | 看已完成任务占比、当前里程碑、近期任务和提醒。点击数字可进入对应视图。 |
 | 里程碑 | 展开关联任务，使用箭头调整顺序。选择「新建」可填写名称和截止日期，勾选任务，记录是否已验收。 |
 | 任务 | 按状态或未归组筛选，用名称、编号、里程碑或工作区搜索。点击任务查看依赖、执行会话、派发记录和结果摘要。 |
-| 智能体 | 从协调会话查看子会话，点进会话查看任务、工作区、模型和状态。用量按工作区汇总。 |
+| 智能体 | 支持「层级视图」与纯内联 SVG「关系图」（协调方 → 主会话 → 子会话 → 关联任务），展示停留时长、活跃工具/阶段、活跃度、中断/关注原因与关联任务/里程碑；支持按状态、提供方、工作区与关键词筛选。用量按工作区汇总。 |
 | 工作树 | 查看分支、终端、活跃情况、未提交路径和提交差异。普通文件夹只展示工作区信息。 |
 | 待办 | 依次查看待决策、阻塞、过期以及工作树提醒。点开条目可以追溯到对应任务、会话或工作树。 |
 
@@ -83,7 +83,7 @@ orca plugin open boge-si.project-board --panel project-board --json
 - 父子关系使用 Orca 提供的会话关联。外部协调会话单列，不计入项目内会话数。任务与执行会话按同工作区内唯一匹配的任务标题关联。缺少模型或会话记录时保留未知。
 - 历史用量每个现存工作区最多读取最近 100 个历史会话。按智能体和会话 ID 去重，只汇总有记录的 Token。此处的统计不能用来推算费用，也不代表完整的子智能体用量。
 - 工作树以 Orca 列表为准。未提交数量按 Git 状态条目计，未跟踪目录可合并为一项，详情展示前 12 项。合并判断按提交图对比主工作树当前本地分支，压缩合并可能仍显示独有提交。上游差异只使用本机跟踪记录，不拉取远端。非主工作树状态为闲置且超过 24 小时无活动时显示提醒，不自动清理。
-- 有数据源读取失败时会显示提示，部分统计可能不完整。同一项目刷新失败会注明上次成功时间。切换项目时清空上一项目的画面。
+- 有数据源读取失败时会显示提示与各模块健康状态（含上次成功时间），部分统计可能不完整。同一项目刷新失败会保留上次成功快照并注明上次成功时间；首次加载失败显示不可用态以区分空项目。切换项目时立即清空上一项目的画面，未保存的里程碑编辑会弹出确认；编辑或搜索期间的后台刷新会排队延后应用。多窗口并发保存通过修订号冲突检测防止静默覆盖。
 
 ## 权限和实现
 

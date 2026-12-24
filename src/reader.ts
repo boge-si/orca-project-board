@@ -2,30 +2,101 @@ import {execFile} from 'node:child_process'
 import {promisify} from 'node:util'
 import {existsSync} from 'node:fs'
 import {join} from 'node:path'
-import {belongsTo, linkBoard, shortPath, type Space, type Agent, type Task, type Project,
-  type GitInfo, type Item, type Assignment, type Gate} from './core.ts'
+import {belongsTo, linkBoard, shortPath, type Space, type Agent, type AgentAttention, type BotInfo,
+  type ParentInfo, type Task, type Project, type GitInfo, type Item, type Assignment, type Gate,
+  type ModuleMap} from './core.ts'
 
 const runFile=promisify(execFile)
-const installed=join(process.env.LOCALAPPDATA||'', 'Programs','orca','resources','bin','orca.exe')
-const executable=process.env.ORCA_CLI_COMMAND || (existsSync(installed)?installed:'orca')
 const options={windowsHide:true,encoding:'utf8' as const,timeout:18000,maxBuffer:32*1024*1024}
-type Row=Record<string,any>
+const MAX_PAGES=50
+export type Row=Record<string,any>
 const text=(s:unknown)=>typeof s==='string'?s.trim():''
 const list=(a:unknown):Row[]=>Array.isArray(a)?a.filter(i=>i&&typeof i==='object'):[]
+const listStrings=(a:unknown):string[]=>Array.isArray(a)?a.map(text).filter(Boolean):[]
 const rows=(a:unknown):Row[]=>{if(!Array.isArray(a))throw Error('数据格式变化');return list(a)}
 function parsed(s:unknown){
   if(typeof s!=='string') return s
   try{return JSON.parse(s)} catch{return s}
 }
 
-async function cli(...args:string[]):Promise<Row>{
-  const {stdout}=await runFile(executable,[...args,'--environment','local','--json'],options)
-  const value=JSON.parse(stdout)
-  if(!value.ok||!value.result) throw Error('Orca 数据读取失败')
-  return value.result
+export function resolveOrcaCli(
+  env:NodeJS.ProcessEnv=process.env,
+  platform:NodeJS.Platform=process.platform,
+  exists:(path:string)=>boolean=existsSync
+){
+  const explicit=text(env.ORCA_CLI_COMMAND)
+  if(explicit) return [explicit]
+  if(platform==='win32'){
+    const binDir=join(env.LOCALAPPDATA||'','Programs','orca','resources','bin')
+    const exe=join(binDir,'orca.exe')
+    if(exists(exe)) return [exe]
+    const cmd=join(binDir,'orca.cmd')
+    if(exists(cmd)) return [cmd]
+    return ['orca','orca.cmd']
+  }
+  return ['orca']
 }
 
-async function parallel<T,R>(items:T[],fn:(item:T)=>Promise<R>,width=3){
+const isCmdShim=(command:string,platform:NodeJS.Platform=process.platform)=>
+  platform==='win32' && /\.(cmd|bat)$/i.test(command)
+
+function quoteCmdArg(arg:string){
+  if(/[\r\n&|<>^%!]/.test(arg)) throw Error('CLI 参数包含不安全字符')
+  return /[\s"]/ .test(arg) ? '"'+arg.replaceAll('"','""')+'"' : arg
+}
+
+export function classifyCliError(error:unknown){
+  const err=error as NodeJS.ErrnoException & {killed?:boolean;signal?:string;stderr?:string}
+  const code=err?.code||''
+  const msg=String(err?.message||'')+' '+String(err?.stderr||'')
+  if(code==='ENOENT') return '未找到 Orca CLI，请确认已安装 Orca 或配置 ORCA_CLI_COMMAND'
+  if(code==='ETIMEDOUT'||err?.killed||err?.signal==='SIGTERM') return 'Orca CLI 读取超时，请稍后重试'
+  if(/unknown command|unrecognized|unknown option|数据格式变化/i.test(msg))
+    return 'Orca CLI 版本或输出格式不兼容，请确认 Orca 版本 >= 1.4.318'
+  return 'Orca 数据读取失败'
+}
+
+export type ExecRunner=(file:string,args:string[],opts:typeof options)=>Promise<{stdout:string}>
+
+export async function execOrcaCli(
+  args:string[],
+  deps:{
+    candidates?:string[]
+    platform?:NodeJS.Platform
+    env?:NodeJS.ProcessEnv
+    runner?:ExecRunner
+  }={}
+):Promise<Row>{
+  const env=deps.env??process.env
+  const platform=deps.platform??process.platform
+  const candidates=deps.candidates??resolveOrcaCli(env,platform)
+  const runner=deps.runner??((file,argv,opts)=>runFile(file,argv,opts))
+  const fullArgs=[...args,'--environment','local','--json']
+  let lastError:unknown
+  for(let i=0;i<candidates.length;i++){
+    const cmd=candidates[i]
+    try{
+      const {stdout}=isCmdShim(cmd,platform)
+        ? await runner(env.ComSpec||'cmd.exe',['/d','/s','/c',[quoteCmdArg(cmd),...fullArgs.map(quoteCmdArg)].join(' ')],options)
+        : await runner(cmd,fullArgs,options)
+      const value=JSON.parse(stdout)
+      if(!value.ok||!value.result) throw Error('Orca 数据读取失败')
+      return value.result
+    }catch(error){
+      lastError=error
+      const code=(error as NodeJS.ErrnoException)?.code
+      if((code==='ENOENT'||code==='EINVAL') && i<candidates.length-1) continue
+      throw Object.assign(new Error(classifyCliError(error)),{cause:error,code})
+    }
+  }
+  throw Object.assign(new Error(classifyCliError(lastError)),{cause:lastError})
+}
+
+async function cli(...args:string[]):Promise<Row>{
+  return execOrcaCli(args)
+}
+
+export async function parallel<T,R>(items:T[],fn:(item:T)=>Promise<R>,width=3){
   const result:R[]=[]
   let next=0
   await Promise.all(Array.from({length:Math.min(width,items.length)},async()=>{
@@ -34,13 +105,62 @@ async function parallel<T,R>(items:T[],fn:(item:T)=>Promise<R>,width=3){
   return result
 }
 
-function normalizeAgents(data:unknown,workspace:string,parent=''):Agent[]{
+export async function paginate<T>(
+  fetchPage:(cursor:string)=>Promise<Row>,
+  extract:(data:Row)=>T[],
+  maxPages=MAX_PAGES
+):Promise<{items:T[];incomplete:boolean}>{
+  const out:T[]=[]
+  const seen=new Set<string>()
+  let cursor=''
+  let pages=0
+  let incomplete=false
+  do{
+    if(pages>=maxPages){incomplete=true;break}
+    pages++
+    const data=await fetchPage(cursor)
+    out.push(...extract(data))
+    const next=text(data.nextCursor)||text(data.page?.nextCursor)
+    if(data.truncated===true) incomplete=true
+    if(data.page?.hasMore===true&&!next) incomplete=true
+    if(next){
+      if(seen.has(next)){incomplete=true;break}
+      seen.add(next)
+    }
+    cursor=next
+  }while(cursor)
+  return {items:out,incomplete}
+}
+
+export function normalizeAgents(data:unknown,workspace:string,parent=''):Agent[]{
   return list(data).flatMap(a=>{
     const id=text(a.paneKey)||text(a.orcaSessionId)
     if(!id) return []
-    return [{id,workspace,parent:text(a.parentPaneKey)||parent,name:text(a.displayName)||text(a.taskTitle)||text(a.conversationName)||text(a.agentType)||'未命名会话',
-      provider:text(a.agentType),job:text(a.taskTitle),state:text(a.state)||'unknown',session:text(a.orcaSessionId),updated:Number(a.updatedAt)||0},
-      ...normalizeAgents(a.children,workspace,id)]
+    const entry:Agent={
+      id,
+      workspace,
+      parent:text(a.parentPaneKey)||parent,
+      name:text(a.displayName)||text(a.taskTitle)||text(a.conversationName)||text(a.agentType)||'未命名会话',
+      provider:text(a.agentType),
+      job:text(a.taskTitle),
+      state:text(a.state)||'unknown',
+      session:text(a.orcaSessionId),
+      updated:Number(a.updatedAt)||0
+    }
+    const address=text(a.address)
+    if(address) entry.address=address
+    const dispatchId=text(a.dispatchId)
+    if(dispatchId) entry.dispatchId=dispatchId
+    const taskId=text(a.taskId)
+    if(taskId) entry.taskId=taskId
+    const stateStartedAt=Number(a.stateStartedAt)||Number(a.mainAgent?.stateStartedAt)||0
+    if(stateStartedAt>0) entry.stateStartedAt=stateStartedAt
+    const toolName=text(a.toolName)
+    if(toolName) entry.toolName=toolName
+    if(a.interrupted===true) entry.interrupted=true
+    const mainOutcome=text(a.mainAgent?.outcome)
+    if(mainOutcome) entry.mainOutcome=mainOutcome
+    return [entry,...normalizeAgents(a.children,workspace,id)]
   })
 }
 
@@ -81,40 +201,105 @@ function item(i:Row,owner:string):Item{
     detail:(text(i.question?.text)||text(i.wait?.note)||text(i.doneMeans)||text(i.description)).slice(0,380)}
 }
 
-async function assignments():Promise<Assignment[]>{
-  const out:Assignment[]=[]
-  let cursor=''
-  do{
-    const data=await cli('orchestration','worker-list','--full','--limit','100',...(cursor?['--cursor',cursor]:[]))
-    for(const row of rows(data.workers)){
-      const p=row.projection, id=text(p?.workspace?.id)||text(row.resource?.worktreeId)
-      if(!row.runId||!row.taskId||!id||p?.host?.kind&&p.host.kind!=='local') continue
-      out.push({id:row.dispatchId,task:row.taskId,space:id,run:row.runId,agent:text(p?.provider?.id),
-        model:text(p?.provider?.model),state:text(p?.outcome)||text(row.workerState)||'unknown'})
-    }
-    cursor=text(data.nextCursor)
-  }while(cursor)
-  return out
+function parseAttention(raw:Row|undefined):AgentAttention|undefined{
+  if(!raw||typeof raw!=='object') return undefined
+  const categories=listStrings(raw.categories)
+  const requiresAction=Boolean(raw.requiresAction)
+  const reason=text(raw.reason)
+  if(!requiresAction&&!categories.length&&!reason) return undefined
+  return {requiresAction,categories,...(reason?{reason}:{})}
+}
+
+function parseStage(raw:Row|undefined):string{
+  if(!raw||typeof raw!=='object') return text(raw)
+  return text(raw.activity)&&raw.activity!=='unknown'
+    ? text(raw.activity)
+    : text(raw.detail)||text(raw.worker)||text(raw.dispatch)
+}
+
+export async function fetchAssignments(cliFn:(...args:string[])=>Promise<Row>=cli,maxPages=MAX_PAGES){
+  return paginate<Assignment>(
+    cursor=>cliFn('orchestration','worker-list','--full','--limit','100',...(cursor?['--cursor',cursor]:[])),
+    data=>{
+      const out:Assignment[]=[]
+      for(const row of rows(data.workers)){
+        const p=row.projection, id=text(p?.workspace?.id)||text(row.resource?.worktreeId)
+        if(!row.runId||!row.taskId||!id||(p?.host?.kind&&p.host.kind!=='local')) continue
+        const entry:Assignment={
+          id:row.dispatchId,task:row.taskId,space:id,run:row.runId,
+          agent:text(p?.provider?.id),model:text(p?.provider?.model),
+          state:text(p?.outcome)||text(row.workerState)||'unknown'
+        }
+        const terminalHandle=text(row.agentTerminalHandle)||text(row.resource?.terminalHandle)
+        if(terminalHandle) entry.terminalHandle=terminalHandle
+        const sessionId=text(row.orcaSessionId)||text(p?.sessionId)
+        if(sessionId) entry.sessionId=sessionId
+        const agentId=text(row.paneKey)||text(p?.paneKey)
+        if(agentId) entry.agentId=agentId
+        const role=text(p?.role)
+        if(role) entry.role=role
+        const liveness=text(p?.liveness?.verdict)
+        if(liveness) entry.liveness=liveness
+        const livenessObservedAt=Number(p?.liveness?.observedAt)||0
+        if(livenessObservedAt>0) entry.livenessObservedAt=livenessObservedAt
+        const livenessSource=text(p?.liveness?.source)
+        if(livenessSource) entry.livenessSource=livenessSource
+        const stage=parseStage(p?.stage)
+        if(stage) entry.stage=stage
+        const attention=parseAttention(p?.attention)
+        if(attention) entry.attention=attention
+        const nextAction=text(p?.nextAction?.kind)
+        if(nextAction&&nextAction!=='none') entry.nextAction=nextAction
+        out.push(entry)
+      }
+      return out
+    },
+    maxPages
+  )
+}
+
+export async function fetchRunList(cliFn:(...args:string[])=>Promise<Row>=cli,maxPages=MAX_PAGES){
+  return paginate<{id:string;objective:string}>(
+    cursor=>cliFn('orchestration','run-list','--limit','100',...(cursor?['--cursor',cursor]:[])),
+    data=>rows(data.runs).map(r=>({id:text(r.id),objective:text(r.objective)})).filter(r=>r.id),
+    maxPages
+  )
 }
 
 async function botItems(bot:string){
-  let cursor=''
-  const out:Item[]=[]
-  do{
-    const data=await cli('bot','item','list','--all','--bot',bot,'--limit','100',...(cursor?['--cursor',cursor]:[]))
-    out.push(...rows(data.items).map(i=>item(i,bot)))
-    cursor=text(data.nextCursor)
-  }while(cursor)
-  return out
+  return paginate<Item>(
+    cursor=>cli('bot','item','list','--all','--bot',bot,'--limit','100',...(cursor?['--cursor',cursor]:[])),
+    data=>rows(data.items).map(i=>item(i,bot))
+  )
 }
 
-export async function readGit(w:Space,base:string):Promise<GitInfo>{
-  const git=async(...args:string[])=>(await runFile('git',['--no-optional-locks','-C',w.path,...args],
-    {...options,env:{...process.env,GIT_TERMINAL_PROMPT:'0',GIT_OPTIONAL_LOCKS:'0',GIT_NO_LAZY_FETCH:'1'}})).stdout
+function parseBots(data:Row):BotInfo[]{
+  return rows(data.bots).map(b=>{
+    const paused=Boolean(b.paused)
+    return {
+      id:text(b.id)||text(b.name),
+      name:text(b.name),
+      agent:text(b.agent),
+      kind:text(b.kind)||text(b.agent)||'bot',
+      state:text(b.state)||(paused?'paused':'active'),
+      paused,
+      specialty:text(b.specialty)
+    }
+  }).filter(b=>b.name)
+}
+
+export async function readGit(
+  w:Pick<Space,'path'|'main'>,
+  base:string,
+  gitRunner?:(...args:string[])=>Promise<string>
+):Promise<GitInfo>{
+  const git=gitRunner??(async(...args:string[])=>(await runFile('git',['--no-optional-locks','-C',w.path,...args],
+    {...options,env:{...process.env,GIT_TERMINAL_PROMPT:'0',GIT_OPTIONAL_LOCKS:'0',GIT_NO_LAZY_FETCH:'1'}})).stdout)
   const status=await git('status','--porcelain=v2','--branch','-z','--untracked-files=normal')
   const records=status.split('\0')
   const dirtyFiles:string[]=[]
-  let upstream='',ahead=null,behind=null,localAhead=null,localBehind=null
+  let upstream='',ahead=null,behind=null,localAhead:number|null=null,localBehind:number|null=null
+  let divergenceUnavailable=false
   for(let i=0;i<records.length;i++){
     const s=records[i]
     if(s.startsWith('# branch.upstream ')) upstream=s.slice(18)
@@ -126,47 +311,128 @@ export async function readGit(w:Space,base:string):Promise<GitInfo>{
     if(s[0]==='2')i++
   }
   if(base&&!w.main){
-    const counts=await git('rev-list','--left-right','--count','refs/heads/'+base+'...HEAD','--')
-    ;[localBehind,localAhead]=counts.trim().split(/\s+/).map(Number)
+    try{
+      const counts=await git('rev-list','--left-right','--count','refs/heads/'+base+'...HEAD','--')
+      const [behindNum,aheadNum]=counts.trim().split(/\s+/).map(Number)
+      if(Number.isFinite(behindNum)&&Number.isFinite(aheadNum)){
+        localBehind=behindNum
+        localAhead=aheadNum
+      }else{
+        divergenceUnavailable=true
+      }
+    }catch{
+      localBehind=null
+      localAhead=null
+      divergenceUnavailable=true
+    }
   }
-  return {base,ahead,behind,upstream,localAhead,localBehind,changes:dirtyFiles.length,dirtyFiles:dirtyFiles.slice(0,12)}
+  return {
+    base,ahead,behind,upstream,localAhead,localBehind,changes:dirtyFiles.length,
+    dirtyFiles:dirtyFiles.slice(0,12),
+    ...(divergenceUnavailable?{divergenceUnavailable:true}:{})
+  }
 }
 
 export async function collect(project:Project){
   const warnings:string[]=[]
-  async function optional<T>(label:string,fn:()=>Promise<T>,fallback:T):Promise<T>{
-    try{return await fn()}catch{warnings.push(label+'读取失败');return fallback}
+  const now=()=>Date.now()
+  const modules:ModuleMap={}
+  async function optional<T>(label:string,mod:keyof ModuleMap|null,fn:()=>Promise<T>,fallback:T):Promise<T>{
+    try{
+      const res=await fn()
+      if(mod && !modules[mod]) modules[mod]={ok:true,updatedAt:now()}
+      return res
+    }catch(error){
+      warnings.push(label+'读取失败')
+      if(mod){
+        const prev=modules[mod]
+        modules[mod]={ok:false,partial:prev?.ok||prev?.partial,updatedAt:prev?.updatedAt??null,error:label+'读取失败'}
+      }
+      return fallback
+    }
   }
-  const [state,agents,workers,botNames,runList]=await Promise.all([
+  const [state,agentsRaw,workersRes,botsInfo,runsRes]=await Promise.all([
     cli('worktree','ps','--limit','10000'),
-    optional('父会话',async()=>rows((await cli('agent','list')).agents),[]),
-    assignments(),optional('机器人',async()=>rows((await cli('bot','list')).bots).map(b=>text(b.name)).filter(Boolean),[]),
-    optional('运行名称',async()=>rows((await cli('orchestration','run-list','--limit','100')).runs),[])])
+    optional('父会话','agents',async()=>rows((await cli('agent','list')).agents),[]),
+    optional('派发','orchestration',()=>fetchAssignments(),{items:[],incomplete:false}),
+    optional('机器人','bots',async()=>parseBots(await cli('bot','list')),[]),
+    optional('运行名称','orchestration',()=>fetchRunList(),{items:[],incomplete:false})
+  ])
+  modules.worktrees={ok:true,partial:Boolean(state.truncated),updatedAt:now()}
   if(state.truncated)warnings.push('工作区列表不完整')
+  if(workersRes.incomplete){
+    warnings.push('派发列表不完整')
+    modules.orchestration={...(modules.orchestration||{ok:true,updatedAt:now()}),partial:true}
+  }
+  if(runsRes.incomplete){
+    warnings.push('运行列表不完整')
+    modules.orchestration={...(modules.orchestration||{ok:true,updatedAt:now()}),partial:true}
+  }
   const spaces=rows(state.worktrees).filter(w=>w.repoId===project.id&&(!w.hostId||w.hostId==='local')).map(space)
     .sort((a,b)=>Number(b.main)-Number(a.main)||a.name.localeCompare(b.name))
-  const dispatch=workers.filter(d=>belongsTo(d.space,project,spaces))
+  const dispatch=workersRes.items.filter(d=>belongsTo(d.space,project,spaces))
   const runIds=[...new Set(dispatch.map(d=>d.run))]
-  const runs=new Map<string,string>(runList.map(r=>[r.id,text(r.objective)]))
-  const people=new Map<string,string>(agents.filter(a=>a.paneKey&&a.title).map(a=>[a.paneKey,a.title]))
+  const runs=new Map<string,string>(runsRes.items.map(r=>[r.id,r.objective]))
+  const people=new Map<string,string>(agentsRaw.filter(a=>a.paneKey&&a.title).map(a=>[a.paneKey,a.title]))
+  const peopleMeta=new Map<string,Partial<ParentInfo>>(agentsRaw.filter(a=>a.paneKey).map(a=>[a.paneKey,{
+    kind:text(a.kind)||undefined,
+    state:text(a.state)||undefined,
+    updated:Number(a.updatedAt)||undefined
+  }]))
   const base=spaces.find(w=>w.main)?.branch||''
-  const [trees,items,batches]=await Promise.all([
+  let gitOk=0, gitFailed=0, gitPartial=false
+  let botItemsIncomplete=false
+  const [trees,itemBatches,batches]=await Promise.all([
     parallel(spaces,async w=>{
-      const git=project.kind==='git'?await optional(w.name+' Git ',()=>readGit(w,base),null):null
+      let git:GitInfo|null=null
+      if(project.kind==='git'){
+        git=await optional(w.name+' Git ',null,()=>readGit(w,base),null)
+        if(git){
+          gitOk++
+          if(git.divergenceUnavailable) gitPartial=true
+        }else{
+          gitFailed++
+        }
+      }
       const {agents,...rest}=w
       return {...rest,git}
     }),
-    parallel(botNames,bot=>optional(bot+' 事项',()=>botItems(bot),[]),2),
+    parallel(botsInfo,bot=>optional(bot.name+' 事项','bots',async()=>{
+      const res=await botItems(bot.name)
+      if(res.incomplete) botItemsIncomplete=true
+      return res.items
+    },[]),2),
     parallel(runIds,async id=>{
       const [tasks,gates]=await Promise.all([
-        optional('编排任务',async()=>rows((await cli('orchestration','task-list','--run',id,'--full')).tasks).map(task),[]),
-        optional('决策',async()=>rows((await cli('orchestration','gate-list','--run',id,'--full')).gates).map((g):Gate=>({
+        optional('编排任务','orchestration',async()=>rows((await cli('orchestration','task-list','--run',id,'--full')).tasks).map(task),[]),
+        optional('决策','orchestration',async()=>rows((await cli('orchestration','gate-list','--run',id,'--full')).gates).map((g):Gate=>({
           task:text(g.task_id||g.taskId),state:text(g.status||g.state),title:text(g.question||g.title||g.prompt)||'待处理决策'
         })),[])])
       return {tasks,gates}
     },2)
   ])
-  const linked=linkBoard({project,spaces,people,assignments:dispatch,runs,items:items.flat(),
+  if(project.kind==='git'){
+    modules.git=gitFailed>0
+      ? {ok:gitOk>0,partial:gitOk>0||gitPartial,updatedAt:gitOk>0?now():null,error:'部分工作树 Git 状态不可读'}
+      : {ok:true,partial:gitPartial,updatedAt:now()}
+  }
+  if(botItemsIncomplete){
+    warnings.push('机器人事项列表不完整')
+    modules.bots={...(modules.bots||{ok:true,updatedAt:now()}),partial:true}
+  }
+  const linked=linkBoard({project,spaces,people,peopleMeta,bots:botsInfo,assignments:dispatch,runs,items:itemBatches.flat(),
     tasks:batches.flatMap(b=>b.tasks),gates:batches.flatMap(b=>b.gates)})
-  return {...linked,trees,warnings:[...new Set(warnings)],updated:Date.now()}
+  const uniqueWarnings=[...new Set(warnings)]
+  const updated=Date.now()
+  const degraded=uniqueWarnings.length>0||Object.values(modules).some(m=>m&&(!m.ok||m.partial))
+  return {
+    ...linked,
+    trees,
+    warnings:uniqueWarnings,
+    modules,
+    degraded,
+    partial:degraded,
+    updated,
+    updatedAt:new Date(updated).toISOString()
+  }
 }

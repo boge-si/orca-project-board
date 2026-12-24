@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+      - name: Type check
+        run: npm run check
+      - name: Core unit tests
+        run: npm test
+      - name: Panel interaction tests
+        run: npm run test:panel
+      - name: MCP & storage tests
+        run: npm run test:mcp
+      - name: Build Orca plugin bundle
+        run: npm run build
+      - name: Build MCP release artifacts
+        run: npm run build:mcp

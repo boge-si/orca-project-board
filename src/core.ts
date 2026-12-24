@@ -1,7 +1,34 @@
+export const LAYOUT_SCHEMA_VERSION = 1
+
 export type Project = { id:string; name:string; path:string; kind:string; remote:string }
+export type AgentAttention = {
+  requiresAction:boolean
+  categories:string[]
+  reason?:string
+}
 export type Agent = {
   id:string; parent:string; name:string; provider:string; state:string
   session:string; workspace:string; updated:number; job:string
+  address?:string
+  dispatchId?:string
+  taskId?:string
+  stateStartedAt?:number
+  toolName?:string
+  interrupted?:boolean
+  mainOutcome?:string
+  role?:string
+  liveness?:string
+  livenessObservedAt?:number
+  livenessSource?:string
+  stage?:string
+  attention?:AgentAttention
+  nextAction?:string
+}
+export type BotInfo = {
+  id:string; name:string; agent:string; kind:string; state:string; paused:boolean; specialty:string
+}
+export type ParentInfo = {
+  id:string; name:string; kind?:string; state?:string; paused?:boolean; specialty?:string; updated?:number
 }
 export type Space = {
   id:string; name:string; branch:string; path:string; main:boolean; state:string
@@ -10,9 +37,20 @@ export type Space = {
 export type GitInfo = {
   changes:number; ahead:number|null; behind:number|null; upstream:string; base:string
   localAhead:number|null; localBehind:number|null; dirtyFiles:string[]
+  divergenceUnavailable?:boolean
 }
 export type Assignment = {
   id:string; run:string; task:string; space:string; agent:string; model:string; state:string
+  agentId?:string
+  sessionId?:string
+  terminalHandle?:string
+  role?:string
+  liveness?:string
+  livenessObservedAt?:number
+  livenessSource?:string
+  stage?:string
+  attention?:AgentAttention
+  nextAction?:string
 }
 export type Task = {
   id:string; run:string; name:string; status:string; deps:string[]; result:string
@@ -24,11 +62,16 @@ export type Item = {
 }
 export type Gate = { task:string; title:string; state:string }
 export type Group = { id:string; name:string; due:string; accepted:boolean; tasks:string[] }
-export type Layout = { groups:Group[]; order:string[] }
+export type Layout = { schemaVersion?:number; revision?:number; groups:Group[]; order:string[] }
 export type Session = { sessionId:string; agent:string; workspaceId:string|null; totalTokens:number; messageCount:number }
+export type ModuleName = 'worktrees'|'agents'|'orchestration'|'bots'|'git'|'history'|'sharing'
+export type ModuleStatus = { ok:boolean; partial?:boolean; updatedAt:number|null; error?:string }
+export type ModuleMap = Partial<Record<ModuleName, ModuleStatus>>
 export type Inputs = {
   project:Project; spaces:Space[]; people:Map<string,string>; assignments:Assignment[]
   tasks:Task[]; items:Item[]; gates:Gate[]; runs:Map<string,string>
+  peopleMeta?:Map<string,Partial<ParentInfo>>
+  bots?:BotInfo[]
 }
 export const shortPath = (id:string) => id.replaceAll('\\','/').split('/').pop() || '未知工作区'
 export const keyPath = (id:string) => id.replaceAll('\\','/').toLowerCase()
@@ -49,7 +92,7 @@ function sameRemote(url:string, project:Project) {
 }
 
 export function linkBoard(input:Inputs) {
-  const {project,spaces,people,runs}=input
+  const {project,spaces,people,runs,peopleMeta,bots=[]}=input
   const assignments=input.assignments.filter(d=>belongsTo(d.space,project,spaces))
   const byTask=new Map<string,Assignment[]>()
   const dispatches=new Map<string,Assignment>()
@@ -63,25 +106,71 @@ export function linkBoard(input:Inputs) {
     .map(({dispatches:ids,urls,...item})=>({
       ...item, tasks:[...new Set(ids.map(id=>dispatches.get(id)?.task).filter((v):v is string=>!!v))]
     }))
-  const agents=spaces.flatMap(w=>w.agents)
+  const agents=spaces.flatMap(w=>w.agents.map(a=>({...a})))
+  const agentById=new Map(agents.map(a=>[a.id,a]))
   const tasks=input.tasks.filter(t=>byTask.has(t.id)).map(t=>{
     const attempts=byTask.get(t.id)!
     const latest=attempts.find(a=>a.id===t.current) || attempts[0]
     const space=spaces.find(w=>keyPath(w.id)===keyPath(latest.space))
-    const matches=space?.agents.filter(a=>a.job===t.name)
-    const agent=matches?.length===1?matches[0]:undefined
+    const pool=space?space.agents.map(a=>agentById.get(a.id)!).filter(Boolean):agents
+    const idMatches=pool.filter(a=>
+      (latest.agentId && a.id===latest.agentId) ||
+      (latest.sessionId && (a.session===latest.sessionId || a.address===latest.sessionId || a.address==='orca_session_id:'+latest.sessionId)) ||
+      (latest.terminalHandle && a.id===latest.terminalHandle) ||
+      (a.dispatchId && a.dispatchId===latest.id) ||
+      (a.taskId && a.taskId===t.id)
+    )
+    let agent:Agent|undefined
+    let agentLinkSource:'id'|'title_inferred'|'none'='none'
+    if(idMatches.length===1){
+      agent=idMatches[0]
+      agentLinkSource='id'
+    }else if(space){
+      const titleMatches=space.agents.filter(a=>a.job&&a.job===t.name)
+      if(titleMatches.length===1){
+        agent=agentById.get(titleMatches[0].id)
+        agentLinkSource='title_inferred'
+      }
+    }
+    if(agent&&latest){
+      if(latest.role) agent.role=latest.role
+      if(latest.liveness) agent.liveness=latest.liveness
+      if(latest.livenessObservedAt) agent.livenessObservedAt=latest.livenessObservedAt
+      if(latest.livenessSource) agent.livenessSource=latest.livenessSource
+      if(latest.stage) agent.stage=latest.stage
+      if(latest.attention) agent.attention=latest.attention
+      if(latest.nextAction) agent.nextAction=latest.nextAction
+    }
     const owners=items.filter(i=>i.tasks.includes(t.id))
     return {...t,current:latest.id,runName:runs.get(t.run)||'编排运行',space:space?.id||latest.space,
       spaceName:space?.name||shortPath(latest.space), historical:!space, attempts,
-      agentId:agent?.id||'', coordinator:people.get(agent?.parent||'')||space?.bot||owners[0]?.owner||'',
+      agentId:agent?.id||'', agentLinkSource, agentLinkInferred:agentLinkSource==='title_inferred',
+      coordinator:people.get(agent?.parent||'')||space?.bot||owners[0]?.owner||'',
       ownerIds:owners.map(i=>i.id), deps:t.deps.filter(id=>byTask.has(id))}
   }).sort((a,b)=>a.created.localeCompare(b.created))
   const taskIds=new Set(tasks.map(t=>t.id))
   const known=new Set(agents.map(a=>a.id))
-  const parents=[...new Set(agents.map(a=>a.parent).filter(p=>p&&!known.has(p)))]
-    .map(id=>({id,name:people.get(id)||'外部协调会话'}))
+  const botByName=new Map(bots.map(b=>[b.name.toLowerCase(),b]))
+  const parents:ParentInfo[]=[...new Set(agents.map(a=>a.parent).filter(p=>p&&!known.has(p)))]
+    .map(id=>{
+      const name=people.get(id)||'外部协调会话'
+      const meta=peopleMeta?.get(id)
+      const matchedBot=botByName.get(name.toLowerCase())
+      const entry:ParentInfo={id,name}
+      const kind=meta?.kind||matchedBot?.kind
+      const state=meta?.state||matchedBot?.state
+      const paused=meta?.paused ?? matchedBot?.paused
+      const specialty=meta?.specialty||matchedBot?.specialty
+      const updated=meta?.updated
+      if(kind) entry.kind=kind
+      if(state) entry.state=state
+      if(typeof paused==='boolean') entry.paused=paused
+      if(specialty) entry.specialty=specialty
+      if(typeof updated==='number'&&updated>0) entry.updated=updated
+      return entry
+    })
   const gates=input.gates.filter(g=>taskIds.has(g.task))
-  return {tasks,items,parents,gates,agents,dispatchCount:assignments.length}
+  return {tasks,items,parents,gates,agents,bots,dispatchCount:assignments.length}
 }
 
 export function usageFor(spaces:Pick<Space,'id'>[], rows:Session[]) {
@@ -101,10 +190,20 @@ export function usageFor(spaces:Pick<Space,'id'>[], rows:Session[]) {
 }
 
 export function readLayout(input:unknown):Layout {
-  const {groups,order}=(input||{}) as Layout
+  if(!input||typeof input!=='object'||Array.isArray(input)) throw Error('分组格式错误')
+  const raw=input as Record<string,unknown>
+  const {groups,order,schemaVersion,revision}=raw
+  if(schemaVersion!==undefined){
+    if(typeof schemaVersion!=='number'||!Number.isInteger(schemaVersion)||schemaVersion<1||schemaVersion>LAYOUT_SCHEMA_VERSION)
+      throw Error('不支持的里程碑存储版本')
+  }
+  if(revision!==undefined){
+    if(typeof revision!=='number'||!Number.isInteger(revision)||revision<0)
+      throw Error('里程碑版本修订号格式错误')
+  }
   if(!Array.isArray(groups)||!Array.isArray(order)||order.some(id=>typeof id!=='string')) throw Error('分组格式错误')
   const ids=new Set<string>(), assigned=new Set<string>()
-  for(const g of groups){
+  for(const g of groups as Group[]){
     if(!g||typeof g.id!=='string'||!g.id.startsWith('local-')||ids.has(g.id)||
       typeof g.name!=='string'||!g.name.trim()||g.name.length>70||typeof g.accepted!=='boolean'||
       typeof g.due!=='string'||(g.due&&!/^\d{4}-\d{2}-\d{2}$/.test(g.due))||!Array.isArray(g.tasks)) throw Error('里程碑格式错误')
@@ -114,7 +213,13 @@ export function readLayout(input:unknown):Layout {
       assigned.add(id)
     }
   }
-  return {groups:groups.map(g=>({id:g.id,name:g.name.trim(),accepted:g.accepted,due:g.due,tasks:g.tasks})), order:[...new Set(order)]}
+  const out:Layout={
+    groups:(groups as Group[]).map(g=>({id:g.id,name:g.name.trim(),accepted:g.accepted,due:g.due,tasks:[...g.tasks]})),
+    order:[...new Set(order as string[])]
+  }
+  if(schemaVersion!==undefined) out.schemaVersion=schemaVersion as number
+  if(revision!==undefined) out.revision=revision as number
+  return out
 }
 
 export function makeStages(items:ReturnType<typeof linkBoard>['items'],tasks:ReturnType<typeof linkBoard>['tasks'],layout:Layout) {

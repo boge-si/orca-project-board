@@ -21,7 +21,7 @@ async function read(name,input={}){
   const forbidden=['path','dirtyFiles','result','detail','session','prompt','remote','runName','summary','question']
   JSON.stringify(value,(key,val)=>{
     assert.ok(!forbidden.includes(key),'unexpected key: '+key)
-    if(typeof val==='string')assert.ok(!/[a-z]:[\\/]|\\\\|^\/|file:\/\//i.test(val),'path in '+key)
+    if(typeof val==='string')assert.ok(!/[a-z]:[\\/]|\\\\|file:\/\/|(?:^|[\s"'(=/\\])\.\.(?:[\\/]|$)|^\/(?:Users|home|etc|var|tmp|opt|root|proc|sys|mnt|srv|usr|bin|sbin|dev|lib|boot|run|media|Library|Volumes|Applications|System|private)(?:\/|$)/i.test(val),'path in '+key)
     return val
   })
   return value

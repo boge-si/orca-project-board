@@ -2,7 +2,7 @@ import type {collect} from './reader.ts'
 import type {makeStages} from './core.ts'
 
 type Snapshot=Pick<Awaited<ReturnType<typeof collect>>,'gates'|'agents'|'tasks'|'trees'>
-interface Alert {
+export interface Alert {
   op:'stage'|'agent'|'task'|'tree'
   id:string
   kind:string
@@ -20,7 +20,11 @@ export function alerts(data:Snapshot,stages:ReturnType<typeof makeStages>){
     if(!s.accepted&&s.due&&Date.parse(s.due+'T23:59:59')<Date.now())add('stage',s.id,'overdue',s.name)
   }
   for(const g of data.gates) if(!['resolved','closed','approved','rejected','canceled','cancelled'].includes(g.state))add('task',g.task,'decision',g.title)
-  for(const a of data.agents) if(need(a.state))add('agent',a.id,a.state,a.name)
+  for(const a of data.agents){
+    if(need(a.state))add('agent',a.id,a.state,a.name)
+    else if(a.interrupted)add('agent',a.id,'interrupted',a.name)
+    else if(a.attention?.requiresAction)add('agent',a.id,a.attention.categories[0]||'attention',a.name)
+  }
   for(const t of data.tasks) if(need(t.status))add('task',t.id,t.status,t.name)
   for(const w of data.trees){
     if(w.git?.changes)add('tree',w.id,'dirty',w.name+' · '+w.git.changes+' 项改动','neutral')
