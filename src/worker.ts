@@ -359,8 +359,8 @@ export default function activate(orca:OrcaWorkerApi){
   orca.panels.handle('findLinks',async raw=>{
     const req=(raw||{}) as LinkEdit
     const p=await known(req.id)
-    const {choices,warnings}=await collect(p,{links:{keys:[],lookup:lookupKey(req.lookup)}})
-    return {choices,partial:warnings.length>0}
+    const {choices,choicesPartial}=await collect(p,{links:{keys:[],lookup:lookupKey(req.lookup)}})
+    return {choices,partial:choicesPartial}
   })
   orca.panels.handle('link',async raw=>{
     const req=(raw||{}) as LinkEdit

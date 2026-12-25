@@ -95,13 +95,17 @@ function dueLabel(day,now=new Date()){
   const diff=day-localDay(now)
   return diff<0?'已逾期':diff===0?'今天截止':diff===86400000?'明天截止':'距截止 '+(diff/86400000)+' 天'
 }
+function dueTone(day,now=new Date()){
+  const diff=day-localDay(now)
+  return diff<0?'late':diff<=86400000?'soon':'later'
+}
 function deadline(row,detail=false,showCue=true){
   const due=calendarDay(row.due)
   if(!due)return ''
   const active=showCue&&!stageDone(row)&&!['accepted','canceled','cancelled'].includes(row.state)
   // Use the calendar components directly for local-day comparisons, not an instant in the user's zone.
   const day=Date.parse(due+'T00:00:00Z')
-  const cue=active?'<span class="due-badge" data-due="'+day+'">'+dueLabel(day)+'</span>':''
+  const cue=active?'<span class="due-badge" data-tone="'+dueTone(day)+'" data-due="'+day+'">'+dueLabel(day)+'</span>':''
   const original=calendarDay(row.originalDue)
   const prior=original&&original<due?'已延期 · 原定 '+original+' → ':''
   if(detail)return (prior?field('原计划',original):'')+line(prior?'已延期至':'计划截止','<time>'+due+'</time>'+cue)
@@ -152,6 +156,7 @@ function refreshCalendar(){
   }
   for(const span of document.querySelectorAll('[data-due]')){
     const label=dueLabel(+span.dataset.due,now)
+    span.dataset.tone=dueTone(+span.dataset.due,now)
     if(label!==span.textContent)span.textContent=label
   }
 }
@@ -1561,14 +1566,14 @@ function editor(id){
   const group=data.layout.groups.find(s=>s.id===id)
   const taskList=data.tasks.map(t=>'<label class="pick"><input name="task" type="checkbox" value="'+esc(t.id)+'" '+
     (group?.tasks.includes(t.id)?'checked':'')+'><span>'+esc(t.name)+'<small>'+esc(stageFor(t.id)?.name||'未归组')+'</small></span></label>').join('')
-  return '<label class="form">名称<input id="name" maxlength="70" required placeholder="例如 联调验收" value="'+esc(group?.name)+'"></label>'+
+  return '<div class="editor-fields"><label class="form">名称<input id="name" maxlength="70" required placeholder="例如 联调验收" value="'+esc(group?.name)+'"></label>'+
     '<label class="form">原计划截止日（可选）<input id="due" type="date" value="'+esc(group?.originalDue||group?.due)+'"></label>'+
     '<label class="form">已确认延期至（可选）<input id="extension" type="date" value="'+esc(group?.originalDue?group.due:'')+'"></label>'+
     hint('仅填写已确认的新截止日。保存后按新日期提醒，清空延期则恢复原计划。')+
     '<label class="pick"><input id="completed" type="checkbox" '+(group?.completed?'checked':'')+'>已完成（首次勾选保存时记时）</label>'+
     '<label class="pick"><input id="accepted" type="checkbox" '+(group?.accepted?'checked':'')+'>已验收</label>'+
     title('选择任务')+hint('选中的任务会移入本组。取消勾选后恢复自动归属。')+
-    '<div class="choices">'+(taskList||empty('可以先创建空里程碑','stage'))+'</div>'+
+    '<div class="choices">'+(taskList||empty('可以先创建空里程碑','stage'))+'</div></div>'+
     '<div class="actions">'+(group?btn('delete',id,'删除分组','danger'):'')+btn('back','','取消','secondary')+btn('save',id,'保存','primary')+'</div>'
 }
 
@@ -1613,6 +1618,7 @@ function openDetail(op,id,back=false,triggerEl=null,presetFocusSelector=null){
     if(op==='coordinator') avatar=avatarStamp(botById(obj.botId||obj.id))
     body=display(obj)
   }
+  sheet.classList.toggle('milestone-editor',op==='edit'||op==='new')
   sheet.innerHTML='<div class="dialog-top">'+(modalTrail.length>1?btn('back','','返回'):'')+avatar+'<h2 id="heading">'+esc(heading)+
     '</h2>'+small('close','','close','关闭')+'</div><div class="body">'+body+'<div id="saveError" role="alert"></div></div>'
   loadAvatars(sheet)

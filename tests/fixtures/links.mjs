@@ -10,8 +10,8 @@ export function demoSources(sample){
     result:'巡检记录（HEAD 34acf92）发现旧版存在待复核问题。\n**原始文本** <em>示例内容</em>，当前版本未验证。'})
   sample.tasks.find(t=>t.id==='previous').name='年度归档与跨年日期检查 · 超长标题示例用于验证窄屏下的换行与省略以及状态和时间是否完整'
   const item={key:'item-'+'1'.repeat(24),label:'示例统筹 · 事项 #207',updated:+at,count:1}
-  const member={key:'member-'+'2'.repeat(24),label:'示例统筹 · 成员 a2d4401e',updated:+at,count:1}
-  const another={key:'member-'+'3'.repeat(24),label:'示例校对 · 成员 392aedf1',updated:+day(-1),count:0}
+  const member={key:'member-'+'2'.repeat(24),label:'示例统筹 · 成员 d4401e',updated:+at,count:1}
+  const another={key:'member-'+'3'.repeat(24),label:'示例校对 · 成员 2aedf1',updated:+day(-1),count:0}
   const options=lookup=>lookup==='207'?[item,member]:lookup==='members'?[member,another]:[]
   const links=new Map()
   let revision=0
@@ -23,7 +23,7 @@ export function demoSources(sample){
     for(const m of [member,another]){
       if(!links.has(m.key))continue
       bots.push({id:m.key,name:m.label.split(' · ')[0]})
-      agents.push({...sample.agents[0],id:'demo-'+m.key,name:'主会话 '+m.label.slice(-8),updated:m.updated,
+      agents.push({...sample.agents[0],id:'demo-'+m.key,name:'主会话 '+m.label.slice(-6),updated:m.updated,
         botId:m.key,state:m===another?'unknown':'working',historyOnly:m===another})
     }
     return {...sample,bots,items,agents,links:[...links.values()],linkRevision:revision,shareFile:'unknown'}

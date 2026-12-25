@@ -832,7 +832,7 @@ function sourceFixture(){
     if(sub==='list')return cmd==='bot'?{bots}:{agents:[]}
     if(sub==='chats')return {chats:[{id:selector===bots[0].id?root.orcaSessionId:other,title:'private',
       lastActivityAt:300,lastAsked:'private',lastSaid:'private'}]}
-    if(sub==='item')return {items:selector===bots[0].name?[row,row,
+    if(sub==='item')return {items:selector===bots[0].id?[row,row,
       {...row,uid:'',number:205,title:'无标识'},
       {...row,uid:'other-repo',number:206,title:'外部项目',links:[{kind:'dispatch',ref:'foreign'}]},
       {...row,uid:'other-url',number:208,title:'外部链接',links:[{kind:'url',ref:'https://example.invalid/o/r'}]}]:

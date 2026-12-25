@@ -734,6 +734,10 @@ try{
   assert.equal(when('stage','local-due'),'2025/12/18 09:15 创建')
   assert.equal(inView('stage','local-due').querySelector('.due-line').textContent,'截止 2026-03-09')
   const dueCue=id=>inView('stage',id).querySelector('.due-badge')?.textContent
+  const cueTone=id=>inView('stage',id).querySelector('.due-badge')?.dataset.tone
+  assert.equal(cueTone('local-due'),'soon')
+  assert.equal(cueTone('local-today'),'soon')
+  assert.equal(cueTone('local-late'),'late')
   assert.equal(dueCue('local-due'),'明天截止')
   assert.equal(dueCue('local-today'),'今天截止')
   assert.equal(dueCue('local-late'),'已逾期')
@@ -749,6 +753,7 @@ try{
   doc.dispatchEvent(new window.Event('visibilitychange'))
   assert.equal(select('#sheet .due-badge').textContent,'今天截止')
   assert.equal(dueCue('local-today'),'已逾期')
+  assert.equal(cueTone('local-today'),'late')
   instant=original
   click('#sheet '+op('close'))
   click(inView('stage','closed'))
@@ -861,6 +866,13 @@ try{
   assert.match(select('.version-notes').textContent,/领先上游 3/)
   assert.doesNotMatch(select('.focus-box').textContent,/领先上游/)
   assert.match(inView('stage','local-shifted').textContent,/已延期.*距截止 2 天/)
+  assert.equal(cueTone('local-shifted'),'later')
+  instant=+new NativeDate(2026,2,9,0,0,1)
+  doc.dispatchEvent(new window.Event('visibilitychange'))
+  assert.equal(cueTone('local-shifted'),'soon')
+  assert.equal(dueCue('local-shifted'),'明天截止')
+  instant=original
+  doc.dispatchEvent(new window.Event('visibilitychange'))
   click('.quick-grid '+op('overview','delivered'))
   assert.match(select('#sheet').textContent,/智能体协作视图/)
   click('#sheet '+op('close'))

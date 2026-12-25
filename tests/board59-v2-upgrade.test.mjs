@@ -1,7 +1,6 @@
-// Standalone independent upgrade regression suite for item 59 / candidate 2328d21 (board-59-qa).
-// NOTE: Verifies the 2328d21 upgrade contract (changeLink, storedLinks, manual link isolation,
-// originalDue/completed/finished semantics). Expected to run against an isolated export of 2328d21;
-// will fail on baseline 66fbae8 which predates these APIs. Uses temp/in-memory data only.
+// Independent upgrade suite from 4d77204 for the 2328d21 contract, plus integration checks.
+// The original fixture selected items by name. The verified CLI now uses a bot ID for both calls.
+// Baseline 66fbae8 does not have manual links. Its separate regression file covers shared behavior.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { mkdtempSync, rmSync } from 'node:fs'
@@ -90,9 +89,10 @@ function makeRichSourceFixture() {
       return { chats: [] }
     }
     if (sub === 'item') {
-      if (selector === '同名Bot') return { items: [itemA1, itemA2, itemForeignLink, itemDispatchLink, itemPrLink] }
-      if (selector === '成员乙') return { items: [itemMixed, itemClosed] }
-      return { items: [] }
+      if (selector === 'bot-a1') return { items: [itemA1, itemForeignLink, itemDispatchLink, itemPrLink] }
+      if (selector === 'bot-a2') return { items: [itemA2] }
+      if (selector === 'bot-b1') return { items: [itemMixed, itemClosed] }
+      assert.fail('Item lookup must use the exact bot ID')
     }
     return { workers: [], runs: [] }
   }
@@ -120,10 +120,11 @@ test('v2: 同群不同成员、同名不同 Bot ID 独立区分，零标题猜�
   }
 
   // Zero chat/item body or full session-secret leakage & zero dispatch denominator impact
-  // (links[].label intentionally shows the first 8 chars of the member UUID to distinguish same-name bots locally, never in MCP)
+  assert.equal(new Set(found301.choices.map(c => c.label)).size, 4)
+  assert.doesNotMatch(JSON.stringify(members.choices), /1111aaaa|2222bbbb|3333cccc|4444dddd/)
   const linked = await read(found301.choices.map(c => c.key))
   const json = JSON.stringify(linked)
-  assert.doesNotMatch(json, /CHAT_TITLE_LEAK|ITEM_DESC_LEAK|ASK_LEAK|SAID_LEAK|secret/)
+  assert.doesNotMatch(json, /CHAT_TITLE_LEAK|ITEM_DESC_LEAK|ASK_LEAK|SAID_LEAK|secret|1111aaaa|2222bbbb|3333cccc|4444dddd/)
   assert.equal(new Set(linked.links.filter(l => l.key.startsWith('member-')).map(l => l.label)).size, 2)
   assert.equal(linked.tasks.length, 0)
   assert.equal(linked.items.length, 2)
@@ -263,4 +264,47 @@ test('v2: 共享文件剥离 link-* 排序引用，本地里程碑改期/清空/
     if (oldUserProfile === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = oldUserProfile
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('集成：Git 读取失败不污染来源完整性，成员清单失败、身份冲突及工作区截断仍提示', async () => {
+  const { cliFn, project, worktrees, sessionA1 } = makeRichSourceFixture()
+  worktrees.push({ repoId: project.id, worktreeId: 'proj::main', isMainWorktree: true, agents: [] })
+  const read = fn => collect(project, {
+    cliFn: fn,
+    gitFn: async () => { throw Error('fixture git status failed') },
+    links: { keys: [], lookup: '301' }
+  })
+  const clean = await read(cliFn)
+  assert.equal(clean.modules.git.ok, false)
+  assert.equal(clean.partial, true)
+  assert.equal(clean.choices.length, 4)
+  assert.equal(clean.choicesPartial, false)
+  const truncated = await read((...args) => args[0] === 'worktree' ? { worktrees, truncated: true } : cliFn(...args))
+  assert.equal(truncated.choicesPartial, true)
+  assert.equal(truncated.choices.length, 0)
+  const broken = await read(async (...args) => {
+    if (args[1] === 'chats') throw Error('fixture unavailable')
+    return cliFn(...args)
+  })
+  assert.equal(broken.choicesPartial, true)
+  assert.ok(broken.choices.every(c => c.key.startsWith('item-')))
+  const mismatch = await read(async (...args) => {
+    const rows = await cliFn(...args)
+    if (args[1] === 'item') return { items: rows.items.map(item => ({ ...item, owner: { botId: 'unrelated' } })) }
+    return rows
+  })
+  assert.equal(mismatch.choicesPartial, true)
+  assert.deepEqual(mismatch.choices, [])
+  const ambiguous = async (...args) => {
+    if (args[1] === 'chats' && args.includes('bot-a2')) return { chats: [{ id: sessionA1 }] }
+    return cliFn(...args)
+  }
+  const conflicting = await read(ambiguous)
+  const savedItem = clean.choices.find(c => c.key.startsWith('item-') && c.updated === 1000)
+  const reloaded = await collect(project, { cliFn: ambiguous, gitFn: async () => '', links: { keys: [savedItem.key] } })
+  assert.equal(reloaded.items.some(i => i.title === '单事项核对'), false)
+  assert.match(reloaded.links[0].label, /待核实/)
+  assert.equal(conflicting.choicesPartial, true)
+  assert.ok(conflicting.choices.every(c => c.updated !== 1000))
+  assert.equal(conflicting.choices.filter(c => c.key.startsWith('member-')).length, 0)
 })

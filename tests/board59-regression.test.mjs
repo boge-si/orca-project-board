@@ -137,7 +137,7 @@ test('board59: 自动事项完成不自动等同已验收，也不继承子任�
 })
 
 // 4. Todos vs ordinary branch hints (baseline reproduction on 66fbae8)
-test('board59: 基线复现——alerts() 仍同时产出待办 warn 与普通分支 neutral 提示（待 board-59 分离计数）', () => {
+test('board59: 基线兼容——alerts() 保留 warn 和 neutral 技术项，面板单独验证待办排除 neutral', () => {
   const tree = { id: 'p::/repo', name: 'main', branch: 'main', main: true, state: 'active', updated: 1000, terminals: 0, agents: [], bot: '', parent: '',
     git: { changes: 2, ahead: 8, behind: 0, upstream: 'origin/main', base: 'main', localAhead: null, localBehind: null, dirtyFiles: ['a.ts', 'b.ts'] } }
   const rows = alerts({ gates: [{ task: 't1', title: '拍板项', state: 'open' }], agents: [], tasks: [], trees: [tree] }, [])

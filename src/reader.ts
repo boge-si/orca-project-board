@@ -455,7 +455,7 @@ function resolveLinks(project:Project,request:LinkRequest,sources:ItemSource[],m
     if(!bot)continue
     const key=observedId(project.id,bot.id,session).replace('observed-','member-')
     memberKeys.set(session,key)
-    options.set(key,{key,label:bot.name+' · 成员 '+session.slice('bot-group-member-'.length).slice(0,8),
+    options.set(key,{key,label:bot.name+' · 成员 '+observedId(session).slice(-6),
       updated:member.updated,count:0})
     if(selected.has(key))selectedMembers.set(session,member)
     if(lookup==='members')matches.add(key)
@@ -468,7 +468,8 @@ function resolveLinks(project:Project,request:LinkRequest,sources:ItemSource[],m
     if(seen.has(key))continue
     seen.add(key)
     const byNumber=String(entry.number)===lookup
-    const member=members.get(session)?.botId===bot?memberKeys.get(session):null
+    if(members.has(session)&&members.get(session)?.botId!==bot)continue
+    const member=memberKeys.get(session)
     if(auto.has(entry.id)){
       if(selected.has(key))options.set(key,{key,label:entry.owner+' · 事项 #'+entry.number+'（已自动关联）',updated:entry.updated||entry.created,count:1})
       if(byNumber&&member)matches.add(member)
@@ -497,12 +498,19 @@ function resolveLinks(project:Project,request:LinkRequest,sources:ItemSource[],m
   return {items,selectedMembers,links,choices,work,missing:[...selected].some(k=>!options.has(k))}
 }
 
-async function botItems(bot:BotInfo,cliFn:(...args:string[])=>Promise<Row>=cli){
-  return paginate<ItemSource>(
-    cursor=>cliFn('bot','item','list','--all','--bot',bot.name,'--limit','100',...(cursor?['--cursor',cursor]:[])),
-    data=>rows(data.items).map(i=>({entry:item(i,bot.name),bot:bot.id,session:text(i.chat?.id),
-      uid:bot.id&&i.owner?.botId===bot.id?text(i.uid):'',unscoped:i.links==null||(Array.isArray(i.links)&&i.links.every((l:Row)=>l?.kind==='file'))}))
+async function botItems(bot:BotInfo,label:string,cliFn:typeof cli){
+  if(!bot.id)throw Error('缺少机器人标识')
+  let unmatched=false
+  const batch=await paginate<ItemSource>(
+    cursor=>cliFn('bot','item','list','--all','--bot',bot.id,'--limit','100',...(cursor?['--cursor',cursor]:[])),
+    data=>rows(data.items).flatMap(i=>{
+      // An ambiguous response must not enter either automatic or manual project matching.
+      if(i.owner?.botId!==bot.id){unmatched=true;return []}
+      return [{entry:item(i,label),bot:bot.id,session:text(i.chat?.id),uid:text(i.uid),
+        unscoped:i.links==null||(Array.isArray(i.links)&&i.links.every((l:Row)=>l?.kind==='file'))}]
+    })
   )
+  return {...batch,incomplete:batch.incomplete||unmatched}
 }
 
 function parseBots(data:Row):BotInfo[]{
@@ -620,8 +628,12 @@ export async function collect(
 
   const local=worktrees.filter(w=>!w.hostId||w.hostId==='local')
   const request=deps.links??{keys:[]}
-  const members=request.lookup||request.keys.some(k=>k.startsWith('member-'))
-    ?await memberIndex(botsSlot.value,cliFn,warnings):new Map<string,Member|null>()
+  const memberWarnings:string[]=[]
+  // Recheck previously linked single items against the same ownership conflicts as lookup.
+  const members=request.lookup||request.keys.length
+    ?await memberIndex(botsSlot.value,cliFn,memberWarnings):new Map<string,Member|null>()
+  if([...members.values()].includes(null))memberWarnings.push('部分成员归属冲突，已隐藏')
+  warnings.push(...memberWarnings)
   const spaces=local.filter(w=>w.repoId===project.id).map(space)
     .sort((a,b)=>Number(b.main)-Number(a.main)||a.name.localeCompare(b.name))
   const dispatch=workersSlot.value.items.filter(d=>belongsTo(d.space,project,spaces))
@@ -659,7 +671,9 @@ export async function collect(
       return {...rest,git}
     }),
     parallel(botsSlot.value,async bot=>{
-      const slot=await captureSlot(bot.name+' 事项',()=>botItems(bot,cliFn),{items:[] as ItemSource[],incomplete:false})
+      const sameName=botsSlot.value.some(b=>b.id!==bot.id&&b.name===bot.name)
+      const label=sameName?bot.name+' · '+observedId(bot.id).slice(-6):bot.name
+      const slot=await captureSlot(label+' 事项',()=>botItems(bot,label,cliFn),{items:[] as ItemSource[],incomplete:false})
       if(slot.ok){
         botItemOk++
         if(slot.value.incomplete) botItemsIncomplete=true
@@ -734,6 +748,7 @@ export async function collect(
   return {
     ...linked,
     links:resolved.links,choices:resolved.choices,
+    choicesPartial:incomplete||botsAnyFail||botItemsIncomplete||memberWarnings.length>0,
     trees,
     warnings:uniqueWarnings,
     modules,
