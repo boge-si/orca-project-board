@@ -622,12 +622,21 @@ function agentRow(a,opts={}){
   const pinBtn='<button class="pin-btn'+(pinned?' pinned':'')+'"'+attr('agent-pin',a.id)+' aria-pressed="'+(pinned?'true':'false')+'" aria-label="'+(pinned?'取消置顶':'置顶会话')+'" title="'+(pinned?'取消置顶':'置顶会话')+'">'+(pinned?'★':'☆')+'</button>'
   return '<div class="agent-item-wrap">'+rowBtn+pinBtn+'</div>'
 }
+function treeStatus(w){
+  if(data.project.kind==='folder')return stateText(w.state)
+  if(w.main)return '主工作树'
+  const g=w.git
+  if(g?.localAhead==null||g.localBehind==null)return g?.divergenceUnavailable?'差异不可用':stateText(w.state)
+  if(g.localAhead)return '未合并'
+  if(g.changes)return '未提交'
+  return g.localBehind?'落后主干':'与主干一致'
+}
 function treeRow(w){
   const g=w.git
-  const last=data.project.kind==='folder'?stateText(w.state):w.main?'主工作树':g?.localAhead!=null?(g.localAhead?'未合并':'已合并'):g?.divergenceUnavailable?'差异不可用':stateText(w.state)
+  const last=treeStatus(w)
   return btn('tree',w.id,icon('tree')+'<span class="fill"><b>'+esc(w.name)+'</b><small>'+
     word([w.branch,g?g.changes?g.changes+' 项改动':'干净':'',g?.ahead?'↑ '+g.ahead:'',g?.behind?'↓ '+g.behind:'',w.terminals?w.terminals+' 个终端':''])+
-    '</small></span><span class="badge '+(g?.localAhead?'neutral':g&&!w.main&&!g.divergenceUnavailable?'ok':'neutral')+'">'+esc(last||'未知')+'</span>'+icon('right'),'row')
+    '</small></span><span class="badge '+(last==='与主干一致'?'ok':'neutral')+'">'+esc(last||'未知')+'</span>'+icon('right'),'row')
 }
 function todoRow(a){
   const record=a.op==='stage'?stageById(a.id):a.op==='task'&&a.kind!=='decision'?taskById(a.id):null
@@ -1370,7 +1379,7 @@ function searchPage(){
     '<div class="chips">'+Object.entries(choices).filter(([k])=>tasks||data.project.kind==='git'||['all','idle'].includes(k))
       .map(([k,v])=>btn('filter',k,v,k===filter?'chip chosen':'chip')).join('')+'</div>'+
     (tasks?dateControls():'')+'<div id="rows"></div></section>'+hint(tasks?'仅统计派发到本项目的编排任务。多次派发的任务只计一次。':
-      '合并状态按当前主工作树的本地分支判断。点开工作树可查看改动和会话。')
+      data.project.kind==='git'?'「有改动」指尚未提交的文件。「未合并」指分支有本地主干未包含的提交。两种情况可以同时存在。':'点开工作区可查看会话。')
 }
 function updateRows(){
   const matches=values=>values.join(' ').toLowerCase().includes(query.toLowerCase().trim())

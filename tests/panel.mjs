@@ -168,6 +168,12 @@ try{
 
   // === v0.3 Tests: Refresh Trust, Unsaved Edit Warning, Revision Conflict, Degraded State ===
   const degSnap=makeDegradedSnapshot()
+  for(const [id,changes,localAhead,localBehind] of [
+    ['same',0,0,0],['dirty',1,0,0],['review',0,1,0],['older',0,0,1],['both',1,1,0]
+  ]){
+    degSnap.trees.push({id,name:id,branch:id,state:'active',main:false,
+      git:{base:'main',changes,localAhead,localBehind,dirtyFiles:changes?['note.md']:[]}})
+  }
   degSnap.stages=makeStages(degSnap.items,degSnap.tasks,degSnap.layout)
   degSnap.alerts=alerts(degSnap,degSnap.stages)
   degSnap.project=third
@@ -184,6 +190,20 @@ try{
   assert.ok(select('#notice').textContent.includes('从未成功'))
   assert.ok(select('#view').textContent.includes('100 条/工作区上限'))
   click(op('goto','tree'))
+  const treeBadge=id=>select(op('tree',id)+' .badge').textContent
+  assert.equal(treeBadge('same'),'与主干一致')
+  assert.equal(treeBadge('dirty'),'未提交')
+  assert.equal(treeBadge('review'),'未合并')
+  assert.equal(treeBadge('older'),'落后主干')
+  assert.equal(treeBadge('both'),'未合并')
+  assert.ok(select(op('tree','both')).textContent.includes('1 项改动'))
+  click(op('filter','dirty'))
+  assert.ok(select(op('tree','dirty')) && select(op('tree','both')))
+  assert.equal(select(op('tree','review')),null)
+  click(op('filter','ahead'))
+  assert.ok(select(op('tree','review')) && select(op('tree','both')))
+  assert.equal(select(op('tree','dirty')),null)
+  click(op('filter','all'))
   click(op('tree',degSnap.trees[0].id))
   assert.ok(select('#sheet').textContent.includes('其余 4 项已折叠'))
   click(op('close'))
