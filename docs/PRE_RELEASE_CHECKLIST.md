@@ -24,11 +24,11 @@
 - [ ] Windows NTFS note verified in README/MCP docs: POSIX permission bits `0o700`/`0o600` apply on Unix/macOS and are ignored on Windows NTFS (where Windows user-profile ACLs govern access).
 
 ## 4. Schema Compatibility & Release Upload Gate
-- [ ] `orca-plugin.json` version, MCP tarball URL, and `mcp/server.ts` server version are identical (`0.3.2`).
+- [ ] `orca-plugin.json` version, MCP tarball URL, and `mcp/server.ts` server version are identical (`0.3.3`).
 - [ ] v0.2 layout JSON (no `schemaVersion`/`revision`) upgrades seamlessly in v0.3.
 - [ ] v0.3 layout JSON (`schemaVersion: 1`, `revision`) remains readable if rolled back to v0.2 `readLayout`.
 - [ ] `.orca/`, `node_modules/`, and `dist/` remain untracked and unmodified in git.
 - [ ] **GitHub Release Upload Gate (MUST pass BEFORE triggering `.github/workflows/publish-mcp.yml`)**:
-  1. Create annotated tag `v0.3.2` and GitHub Release `v0.3.2` with all three built artifacts from `dist/release/`: `orca-project-board-mcp-0.3.2.tgz`, `orca-project-board-mcp-0.3.2.mcpb`, and `server.json`.
+  1. Create annotated tag `v0.3.3` and GitHub Release `v0.3.3` with all three built artifacts from `dist/release/`: `orca-project-board-mcp-0.3.3.tgz`, `orca-project-board-mcp-0.3.3.mcpb`, and `server.json`.
   2. Verify all three release download URLs return final **HTTP 200** following redirects (`curl -fsIL`), verify `.mcpb` SHA-256 matches `server.json`, and smoke-test `npx --yes <tgz-url>` startup + all 7 tools.
-  3. Only after HTTP 200 & SHA-256 verification pass, manually dispatch `.github/workflows/publish-mcp.yml` for tag `v0.3.2`.
+  3. Only after HTTP 200 & SHA-256 verification pass, manually dispatch `.github/workflows/publish-mcp.yml` for tag `v0.3.3`.

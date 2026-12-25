@@ -2,21 +2,17 @@
 
 把多个本机项目的里程碑、编排任务、智能体与子会话、工作树和待办集中在一个 Orca 侧栏里。项目数据只读，分组留在本机。
 
-## v0.3.3 本机测试
+## v0.3.3 · 子智能体头像
 
 在「智能体 → 层级」的主会话下方，可查看 Orca 正在上报的子智能体。群聊的原生子智能体需要主会话仍在运行或等待处理，且 Orca 提供实时子会话记录。已结束的原生子智能体不保留在实时列表中，普通命令也不计入。
 
 项目子会话有自己的 Bot ID 时显示该 Bot 的头像。没有独立身份时，看板在当前项目内按父子关系查找负责人，并标注「来自主会话」「来自父会话」「协调方」或「工作区负责人」。同名、同模型不作为判断依据。未能确认归属时保留通用图标。
 
-本次测试尚未公开发布。以下下载和安装说明仍指向已发布的 v0.3.2。
-
-## v0.3.2
-
 看板会从 Orca 登记的本机 Bot 目录读取上传头像，兼容带附加信息和较大的 PNG。点开会话详情可查看头像未加载的原因。
 
 从总览查看待办与风险、今日成果、运行中的会话和待验收事项。在任务页按创建日或完成日筛选。群内的工作可按事项或成员会话关联，手动关联只在本机看板生效。详见[使用说明与验收清单](docs/board-59-guide.md)。
 
-插件源码和可选的只读 MCP 包见 [v0.3.2 发布页](https://github.com/boge-si/orca-project-board/releases/tag/v0.3.2)。从同版本号的本地预览升级时，请核对安装来源和版本标签。
+插件源码和可选的只读 MCP 包见 [v0.3.3 发布页](https://github.com/boge-si/orca-project-board/releases/tag/v0.3.3)。从同版本号的本地预览升级时，请核对安装来源和版本标签。
 
 ## 安装
 
@@ -25,7 +21,7 @@
 1. 在 Orca 打开「设置 → 插件 → 添加插件 → 从 Git URL 安装」，粘贴下方地址。也可以在社区目录中搜索 `boge-si.project-board`。
 
    ```text
-   https://github.com/boge-si/orca-project-board#v0.3.2
+   https://github.com/boge-si/orca-project-board#v0.3.3
    ```
 
 2. 核对发布者 `boge-si` 和仓库地址，阅读权限再决定是否安装。插件会以当前用户权限运行本机代码，读取工作区、智能体状态和历史会话统计，保存本地设置。详见下文「权限和实现」。
@@ -34,7 +30,7 @@
 也可以从终端安装。首次执行会列出权限和带本次审批指纹的命令，核对无误后按 Orca 的提示完成安装。
 
 ```powershell
-orca plugin install boge-si/orca-project-board@v0.3.2 --json
+orca plugin install boge-si/orca-project-board@v0.3.3 --json
 ```
 
 ## 本机只读 MCP 服务
@@ -42,7 +38,7 @@ orca plugin install boge-si/orca-project-board@v0.3.2 --json
 英文客户端配置见 [MCP setup and privacy](MCP.md)。服务名为 `io.github.boge-si/orca-project-board`，通过标准输入输出通信，不监听网络端口。先启动 Orca 并打开项目，再选一种接入方式。
 
 - **Orca** 在「设置 → MCP 服务器 → 来自插件」中找到 `orca-project-board`，为需要的智能体启用。首次运行需要 npx 下载固定版本的发行包。
-- **支持 MCPB 的客户端** 从 [v0.3.2 发布页](https://github.com/boge-si/orca-project-board/releases/tag/v0.3.2) 下载并安装 `.mcpb`。
+- **支持 MCPB 的客户端** 从 [v0.3.3 发布页](https://github.com/boge-si/orca-project-board/releases/tag/v0.3.3) 下载并安装 `.mcpb`。
 - **其他 MCP 客户端** 在配置中加入下列条目。客户端若不能直接启动 Windows 上的 npx，可用 [本地 Node 启动方式](MCP.md)。
 
 ```json
@@ -50,7 +46,7 @@ orca plugin install boge-si/orca-project-board@v0.3.2 --json
   "mcpServers": {
     "orca-project-board": {
       "command": "npx",
-      "args": ["--yes", "https://github.com/boge-si/orca-project-board/releases/download/v0.3.2/orca-project-board-mcp-0.3.2.tgz"]
+      "args": ["--yes", "https://github.com/boge-si/orca-project-board/releases/download/v0.3.3/orca-project-board-mcp-0.3.3.tgz"]
     }
   }
 }
