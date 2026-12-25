@@ -7,7 +7,7 @@ A local, read-only stdio server for Orca Desktop. It works without a board windo
 Use one of these options.
 
 - In Orca, enable **orca-project-board** under Settings → MCP servers → From plugins after installing the [board](README.md).
-- In an MCPB client, install [the v0.3.0 bundle](https://github.com/boge-si/orca-project-board/releases/download/v0.3.0/orca-project-board-mcp-0.3.0.mcpb) from GitHub Releases.
+- In an MCPB client, install [the v0.3.1 bundle](https://github.com/boge-si/orca-project-board/releases/download/v0.3.1/orca-project-board-mcp-0.3.1.mcpb) from GitHub Releases.
 - For a client that can launch npx, use the [JSON example in the README](README.md). Node.js 20+ is required. npx downloads the pinned tarball before launching the server.
 - For a local Node installation without npx, extract the MCPB ZIP archive into a dedicated folder. Use the absolute path to its `server.mjs` file as the only argument to Node. Example for Windows follows.
 

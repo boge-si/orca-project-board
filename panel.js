@@ -381,6 +381,7 @@ const isIdleAgent=a=>Boolean(explicitIdle(a.state)&&!isAttentionAgent(a)&&!isLiv
 const agentTone=a=>isAttentionAgent(a)?'warn':isLiveAgent(a)?'live':good(a.state)?'ok':'neutral'
 
 // Honest separation of Work State vs Connection/Liveness Observation (never fabricates heartbeat or substitutes refresh time).
+const hasAgentState=s=>Boolean(s&&s!=='unknown')
 function describeLiveness(a){
   const tel=cohesiveTelemetry(a)
   const obsAt=typeof tel.livenessObservedAt==='number'&&tel.livenessObservedAt>0?tel.livenessObservedAt:0
@@ -398,14 +399,14 @@ function describeLiveness(a){
   if(tel.liveness==='exited'){
     return {text:'已退出',tone:'neutral',detail:obsTime+src}
   }
-  if(tel.liveness){
+  if(tel.liveness&&tel.liveness!=='unknown'){
     return {text:labels[tel.liveness]||tel.liveness,tone:'neutral',detail:obsTime+src}
   }
   const lastActivity=a.updated||a.stateStartedAt||0
   if(busy(a.state)&&lastActivity&&Date.now()-lastActivity>STALE_ACTIVITY_MS){
-    return {text:'待确认（久未更新）',tone:'warn',detail:'无心跳数据'}
+    return {text:'待确认（久未更新）',tone:'warn',detail:''}
   }
-  return {text:'无心跳数据',tone:'neutral',detail:''}
+  return null
 }
 
 const attentionText=a=>{
@@ -589,7 +590,7 @@ function stageList(editing=false){
       '<summary>已完成及已关闭 · '+complete.length+'</summary>'+complete.map(s=>stageRow(s)).join('')+'</details>':'')
 }
 function memberPill(a,job){
-  if(a.historyOnly)return '<span class="pill">历史会话 · 当前状态未知</span>'
+  if(a.historyOnly)return '<span class="pill">历史会话</span>'
   return a.source==='group-chat'&&a.job&&!job?'<span class="pill">'+esc(truncateText(a.job,50))+'</span>':''
 }
 function agentRow(a,opts={}){
@@ -600,7 +601,7 @@ function agentRow(a,opts={}){
   if(opts.auxiliary) pills.push('<span class="pill">上下文（非命中）</span>')
   if(opts.missingParent) pills.push('<span class="pill warn">父节点缺失</span>')
   if(opts.cyclic) pills.push('<span class="pill warn">循环已截断</span>')
-  pills.push('<span class="pill '+liveInfo.tone+'">连接: '+esc(liveInfo.text)+(liveInfo.detail?' · '+esc(liveInfo.detail):'')+'</span>')
+  if(liveInfo) pills.push('<span class="pill '+liveInfo.tone+'">连接: '+esc(liveInfo.text)+(liveInfo.detail?' · '+esc(liveInfo.detail):'')+'</span>')
   if(a.toolName) pills.push('<span class="pill live">工具 '+esc(a.toolName)+'</span>')
   else if(tel.stage) pills.push('<span class="pill">阶段 '+esc(labels[tel.stage]||tel.stage)+'</span>')
   if(dur) pills.push('<span class="pill">停留 '+esc(dur)+'</span>')
@@ -617,7 +618,7 @@ function agentRow(a,opts={}){
   const dataMark=opts.auxiliary?' data-auxiliary="true"':' data-matched="true"'
   const focusKey='row-agent:'+a.id
   const rowBtn='<button class="'+cls+'"'+attr('agent',a.id)+dataMark+' data-agent-id="'+esc(a.id)+'" data-focus-key="'+esc(focusKey)+'">'+avatarStamp(owner.bot)+'<span class="fill"><b>'+esc(a.name)+'</b>'+ownerLabel(owner)+'<small>'+
-    subline+'</small>'+(pills.length?'<div class="meta-pills">'+pills.join('')+'</div>':'')+'</span>'+badge(a.state)+'</button>'
+    subline+'</small>'+(pills.length?'<div class="meta-pills">'+pills.join('')+'</div>':'')+'</span>'+(hasAgentState(a.state)?badge(a.state):'')+'</button>'
   if(opts.compact) return rowBtn
   const pinBtn='<button class="pin-btn'+(pinned?' pinned':'')+'"'+attr('agent-pin',a.id)+' aria-pressed="'+(pinned?'true':'false')+'" aria-label="'+(pinned?'取消置顶':'置顶会话')+'" title="'+(pinned?'取消置顶':'置顶会话')+'">'+(pinned?'★':'☆')+'</button>'
   return '<div class="agent-item-wrap">'+rowBtn+pinBtn+'</div>'
@@ -748,7 +749,7 @@ function filterAgentsResult(){
       const tel=cohesiveTelemetry(a)
       const liveInfo=describeLiveness(a)
       const group=a.source==='group-chat'?agentOwner(a):null
-      const hay=[a.name,a.id,a.provider,a.job,a.historyOnly?'历史会话':'',group?.role,group?.bot?.name,tel.model,a.toolName,tel.stage,tel.liveness,liveInfo.text,attentionText(a),
+      const hay=[a.name,a.id,a.provider,a.job,a.historyOnly?'历史会话':'',group?.role,group?.bot?.name,tel.model,a.toolName,tel.stage,tel.liveness,liveInfo?.text,attentionText(a),
         treeById(a.workspace)?.name,...jobs.map(j=>j.name),...jobs.map(j=>stageFor(j.id)?.name)].filter(Boolean).join(' ').toLowerCase()
       if(!hay.includes(q)) return false
     }
@@ -789,7 +790,7 @@ function renderCoordinatorBadge(p){
   const parts=[]
   if(p.kind) parts.push('<span class="pill">'+esc(p.kind)+'</span>')
   if(p.paused) parts.push('<span class="pill warn">已暂停</span>')
-  else if(p.state) parts.push('<span class="pill">'+esc(labels[p.state]||p.state)+'</span>')
+  else if(hasAgentState(p.state)) parts.push('<span class="pill">'+esc(labels[p.state]||p.state)+'</span>')
   if(p.updated) parts.push('<small>更新 '+updateTime(p.updated)+'</small>')
   if(p.specialty) parts.push('<span class="pill">'+esc(truncateText(p.specialty,40))+'</span>')
   return parts.length?'<div class="coord-meta">'+parts.join('')+'</div>':''
@@ -806,8 +807,9 @@ function renderAgentCards(res){
     const pinned=pinnedAgentIds.has(a.id), selected=selectedAgentId===a.id
     const focusKey='card-agent:'+a.id
     const pills=[
+      hasAgentState(a.state)?badge(a.state):'',
       memberPill(a,primaryJob),
-      '<span class="pill '+liveInfo.tone+'">连接: '+esc(liveInfo.text)+'</span>',
+      liveInfo?'<span class="pill '+liveInfo.tone+'">连接: '+esc(liveInfo.text)+'</span>':'',
       a.toolName?'<span class="pill live">工具 '+esc(a.toolName)+'</span>':(tel.stage?'<span class="pill">阶段 '+esc(labels[tel.stage]||tel.stage)+'</span>':''),
       dur?'<span class="pill">停留 '+esc(dur)+'</span>':'',
       missingParent?'<span class="pill warn">父节点缺失</span>':'',
@@ -819,8 +821,8 @@ function renderAgentCards(res){
         '<button class="agent-card-main"'+attr('agent',a.id)+' data-focus-key="'+esc(focusKey)+'">'+avatarStamp(owner.bot)+'<span class="fill"><b>'+esc(a.name)+'</b>'+ownerLabel(owner)+'<small>'+word([a.provider,tree?.name,model])+'</small></span></button>'+
         '<button class="pin-btn'+(pinned?' pinned':'')+'"'+attr('agent-pin',a.id)+' aria-pressed="'+(pinned?'true':'false')+'" aria-label="'+(pinned?'取消置顶':'置顶会话')+'">'+(pinned?'★':'☆')+'</button>'+
       '</div>'+
-      '<div class="meta-pills">'+badge(a.state)+pills+'</div>'+
-      '<small>更新 '+updateTime(a.updated)+(liveInfo.detail?' · '+esc(liveInfo.detail):'')+'</small>'+
+      (pills?'<div class="meta-pills">'+pills+'</div>':'')+
+      '<small>更新 '+updateTime(a.updated)+(liveInfo?.detail?' · '+esc(liveInfo.detail):'')+'</small>'+
     '</article>'
   }).join('')
   return '<section>'+title('平铺卡片视图','<small>'+res.matched.length+' 个命中会话</small>')+'<div class="agent-cards">'+cards+'</div></section>'
@@ -991,8 +993,8 @@ function buildRelationshipGraph(res){
     const safeTool=redactGraphText(a.toolName)
     const safeTree=redactGraphText(tree?.name)
     const safeModel=redactGraphText(tel.model)
-    const safeLiveText=redactGraphText(liveInfo.text)
-    const safeLiveDetail=liveInfo.detail?redactGraphText(liveInfo.detail):''
+    const safeLiveText=liveInfo?redactGraphText(liveInfo.text):''
+    const safeLiveDetail=liveInfo?.detail?redactGraphText(liveInfo.detail):''
     const safeStage=safeGraphStage(tel.stage)
     const sessionBot=botById(a.botId)
     const tipParts=[
@@ -1001,8 +1003,8 @@ function buildRelationshipGraph(res){
       a.historyOnly?'历史会话':groupChat&&a.job?redactGraphText(a.job):'',
       sessionBot?'所属机器人: '+redactGraphText(sessionBot.name):'',
       isAux?'非命中上下文祖先':'',
-      '工作状态: '+safeGraphStateText(a.state),
-      '连接: '+safeLiveText+(safeLiveDetail?' ('+safeLiveDetail+')':''),
+      hasAgentState(a.state)?'工作状态: '+safeGraphStateText(a.state):'',
+      safeLiveText?'连接: '+safeLiveText+(safeLiveDetail?' ('+safeLiveDetail+')':''):'',
       a.provider?'提供方: '+redactGraphText(a.provider):'',
       safeModel?'模型: '+safeModel:'',
       safeTree?'工作区: '+safeTree:'',
@@ -1037,7 +1039,7 @@ function buildRelationshipGraph(res){
         sub:a.parent?redactGraphText(p.kind)||'协调会话':'工作区负责人',
         state:cState,
         tone:p.paused===true?'warn':color(cState),
-        tip:[safeCoordName,bot?'协调方: '+redactGraphText(bot.name):'',p.kind?'类型: '+redactGraphText(p.kind):'',p.paused===true?'已暂停':'状态: '+safeCState,safeSpec].filter(Boolean).join(' · ')
+        tip:[safeCoordName,bot?'协调方: '+redactGraphText(bot.name):'',p.kind?'类型: '+redactGraphText(p.kind):'',p.paused===true?'已暂停':hasAgentState(cState)?'状态: '+safeCState:'',safeSpec].filter(Boolean).join(' · ')
       })
       addEdge(cOKey,agentOKey,'coord')
     }else if(a.parent&&agentMap.has(a.parent)&&a.parent!==a.id){
@@ -1179,7 +1181,8 @@ function renderRelationshipGraph(res){
     const isConn=activeKey&&connectedNodes.has(n.opaqueKey)
     const isDim=activeKey&&!isConn
     const cls=['g-node','tone-'+n.tone,n.auxiliary?'auxiliary':'',isSel?'selected':'',isConn?'connected':'',isDim?'dimmed':''].filter(Boolean).join(' ')
-    const stateStr=stateCue(n.state)+' '+safeGraphStateText(n.state)+(n.auxiliary&&n.op==='agent'?' · 上下文':n.missingParent?' · 父缺失':n.orphan?' · 独立':'')
+    const stateStr=[n.op==='task'||hasAgentState(n.state)?stateCue(n.state)+' '+safeGraphStateText(n.state):'',
+      n.auxiliary&&n.op==='agent'?'上下文':n.missingParent?'父缺失':n.orphan?'独立':''].filter(Boolean).join(' · ')
     const matchAttr=n.op==='agent'?(n.auxiliary?' data-auxiliary="true"':' data-matched="true"'):''
     const avatar=n.bot?'<g class="g-avatar" aria-hidden="true" transform="translate(12,6)"'+avatarAttr(n.bot)+'><path transform="scale(.75)" d="'+symbols.agent+'"/></g>':''
     const stamp=n.op==='task'?'':n.updated?
@@ -1191,7 +1194,7 @@ function renderRelationshipGraph(res){
       '<rect class="g-node-box" width="'+n.w+'" height="'+n.h+'" rx="9"/>'+
       '<rect class="g-node-bar" x="0" y="0" width="5" height="'+n.h+'" rx="2"/>'+
       avatar+'<text class="g-node-title" x="'+(avatar?36:13)+'" y="20">'+esc(truncateVisual(n.title,maxTitleUnits-(avatar?4:0)))+'</text>'+
-      '<text class="g-node-state" x="13" y="'+(bottom-22)+'">'+esc(truncateVisual(stateStr,maxSubUnits))+'</text>'+
+      (stateStr?'<text class="g-node-state" x="13" y="'+(bottom-22)+'">'+esc(truncateVisual(stateStr,maxSubUnits))+'</text>':'')+
       '<text class="g-node-sub" x="13" y="'+(bottom-8)+'">'+esc(truncateVisual(n.sub||'—',maxSubUnits))+'</text>'+
       (stamp?'<text class="g-node-sub g-update" x="13" y="'+(n.h-8)+'">'+stamp+'</text>':'')+
     '</g>'
@@ -1206,7 +1209,7 @@ function renderRelationshipGraph(res){
 
   return '<div class="graph-wrap">'+capBanner+warnBanners+
     '<div class="graph-bar"><div class="graph-legend">'+
-      '<span><strong>方向：父 → 子</strong></span><span class="warn">▲ 需关注</span><span class="live">● 运行中</span><span class="ok">✓ 已完成</span><span class="neutral">○ 空闲/? 未知</span><span>┄ 推断/循环边</span>'+
+      '<span><strong>方向：父 → 子</strong></span><span class="warn">▲ 需关注</span><span class="live">● 运行中</span><span class="ok">✓ 已完成</span><span class="neutral">○ 空闲</span><span>┄ 推断/循环边</span>'+
     '</div>'+btn('graph-compact','',graphCompact?'标准缩放':'紧凑缩放','secondary')+'</div>'+
     '<div class="graph-scroll" role="region" aria-label="智能体关系图"><svg class="rel-graph" width="'+g.width+'" height="'+g.height+'" viewBox="0 0 '+g.width+' '+g.height+'" role="img" aria-label="协调方、会话与任务分层有向关系图（箭头方向由父指向子）">'+
       '<defs>'+
@@ -1495,11 +1498,11 @@ function agentInfo(a){
   const parent=agentById(a.parent), external=(data.parents||[]).find(p=>p.id===a.parent), w=treeById(a.workspace)
   const children=data.agents.filter(other=>other.parent===a.id&&other.id!==a.id), jobs=jobsFor(a)
   const tel=cohesiveTelemetry(a), model=tel.model||'未记录', dur=elapsed(a.stateStartedAt), reason=attentionText(a), liveInfo=describeLiveness(a)
-  return '<dl>'+line('工作状态',badge(a.state))+
+  return '<dl>'+(hasAgentState(a.state)?line('工作状态',badge(a.state)):'')+
     (a.source==='group-chat'?line('来源',word(['群聊关联',owner.bot?.name])):owner.bot?field(owner.role,owner.bot.name):'')+
-    (a.historyOnly?field('记录类型','历史会话 · 当前状态未知'):'')+
+    (a.historyOnly?field('记录类型','历史会话'):'')+
     field('当前工作',tel.job?.name||a.job||'未记录')+
-    field('连接/活跃观测',liveInfo.text+(liveInfo.detail?'（'+liveInfo.detail+'）':''))+
+    (liveInfo?field('连接/活跃观测',liveInfo.text+(liveInfo.detail?'（'+liveInfo.detail+'）':'')):'')+
     field('智能体',a.provider)+
     field('模型',model)+
     (a.toolName?field('当前工具',a.toolName):'')+
@@ -1514,7 +1517,7 @@ function agentInfo(a){
 function coordinatorInfo(c){
   const kids=data.agents.filter(a=>a.parent===c.id||(!a.parent&&treeCoordinatorId(treeById(a.workspace))===c.id))
   const cState=c.paused?'paused':(c.state||'unknown')
-  return '<dl>'+line('状态',badge(cState))+
+  return '<dl>'+(hasAgentState(cState)?line('状态',badge(cState)):'')+
     field('类型',c.kind||c.agent||'协调会话')+
     field('暂停',c.paused===true?'是':c.paused===false?'否':'未知')+
     (c.specialty?field('专长',c.specialty):'')+

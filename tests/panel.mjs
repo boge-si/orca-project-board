@@ -312,7 +312,7 @@ try{
   assert.ok(!agentRowHtml.includes('old-model'),'row does not use stale attempt[0] model')
   assert.ok(agentRowHtml.includes('工具 Bash'),'telemetry toolName rendered')
   assert.ok(agentRowHtml.includes('在线'),'telemetry liveness rendered')
-  assert.ok(agentRowHtml.includes('无心跳数据'),'honest missing-heartbeat label rendered')
+  assert.ok(!agentRowHtml.includes('无心跳数据'),'no heartbeat placeholder')
   assert.ok(!agentRowHtml.includes('离线'),'never hard-codes 离线 without signal')
   assert.ok(agentRowHtml.includes('等待批准'),'telemetry attention rendered')
   assert.ok(agentRowHtml.includes('已暂停'),'bot paused metadata rendered')
@@ -577,6 +577,32 @@ try{
   assert.ok(css.includes('.sub.capped')&&css.includes('@media (max-width:500px)'),'narrow viewport indent cap')
   assert.ok(css.includes('@media (max-width:350px)')&&css.includes('@media (min-width:680px)'),'responsive breakpoints cover 320-1440px')
   console.log('通过 · v0.3 B4-B8 全部回归（防错位、图脱敏、诚实连接、三视图一致性、焦点恢复、无遮挡绕线、对比度与 320px）')
+
+  const sampleSession={source:'group-chat',provider:'codex',workspace:'',updated:Date.now(),state:'working'}
+  boardOverride={...empty,project:third,updated:Date.now(),stages:[],alerts:[],agents:[
+    {...sampleSession,id:'hist',name:'过去的会话',historyOnly:true,state:'unknown'},
+    {...sampleSession,id:'none',name:'没有观测',liveness:'unknown'},
+    {...sampleSession,id:'stale',name:'状态甲',liveness:'stale'},
+    {...sampleSession,id:'exit',name:'状态乙',state:'done',liveness:'exited'},
+    {...sampleSession,id:'old',name:'状态丙',updated:Date.now()-3600000}
+  ]}
+  click('#refresh')
+  await settle()
+  for(const mode of ['cards','graph','tree']){
+    click(op('agent-view',mode))
+    const body=select('#agentBody')
+    assert.match(body.textContent,/历史会话/)
+    assert.doesNotMatch(body.innerHTML,/当前状态未知|无心跳数据|连接: 未知|工作状态: 未知|[?？] 未知|连接: 在线/)
+    for(const signal of ['待确认（失联）','待确认（久未更新）','已退出'])assert.ok(body.innerHTML.includes(signal),mode+' retains '+signal)
+  }
+  click(op('agent','hist'))
+  assert.match(select('#sheet').textContent,/历史会话/)
+  assert.doesNotMatch(select('#sheet').textContent,/当前状态未知|无心跳数据|工作状态|连接\/活跃观测/)
+  click(op('close'))
+  click(op('agent','stale'))
+  assert.match(select('#sheet').textContent,/连接\/活跃观测待确认（失联）/)
+  click(op('close'))
+  console.log('通过 · 三视图和详情隐藏空状态，保留历史会话、失联、久未更新与退出提示')
 
   const png='data:image/png;base64,'
   const red=png+'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC'
