@@ -9,6 +9,7 @@ export type AgentAttention = {
 export type Agent = {
   id:string; parent:string; name:string; provider:string; state:string
   session:string; workspace:string; updated:number; job:string
+  source?:'group-chat'
   botId?:string
   address?:string
   dispatchId?:string

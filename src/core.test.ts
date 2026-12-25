@@ -29,6 +29,7 @@ import {
 } from './reader.ts'
 import {sanitizeAlertKind} from './alerts.ts'
 import {history, readStoredLayout, saveOrganizedLayout, setProjectSharing} from './worker.ts'
+import {groupFixture} from '../tests/fixtures/group-chat.ts'
 
 function fixture():Inputs {
   const sid='proj::C:/repo'
@@ -111,6 +112,94 @@ test('工作区 Bot 与执行会话按各自的明确 ID 关联，快照不携�
   assert.equal(board.bots[2].id,'')
   assert.doesNotMatch(JSON.stringify(board),/private|avatar|data:image/)
   assert.ok(z.json().safeParse(board).success)
+})
+
+test('六棵树同一来源只算一个群聊主会话，子项按实际关系去重，派发和工作区不增加',async()=>{
+  const {root,child,state,home,trees,read}=groupFixture()
+  state.worktrees.push({...home,worktreeId:'another-home',agents:[{...root,paneKey:'other-pane'}]})
+  root.children.push(child,{...child,id:'tool',kind:'tool'},{...child,id:'gone',membership:'left'},
+    {...child,id:'stopped',state:'done'},{...child,id:'waiting',state:'permission',model:'C:/private'})
+  trees[1].agents=[{paneKey:'shell',state:'working'}]
+  const board=await read()
+  assert.ok(z.json().safeParse(board).success)
+  assert.doesNotMatch(JSON.stringify(board),/private|bot-group-member/)
+  assert.equal(board.trees.length,6)
+  assert.equal(board.dispatchCount,1)
+  assert.equal(board.tasks.length,1)
+  assert.equal(board.tasks[0].agentId,'')
+  const [main,...children]=board.agents
+  assert.equal(main.parent,'')
+  assert.equal(children.length,3)
+  assert.equal(new Set(board.agents.map(a=>a.id)).size,4)
+  assert.ok(board.agents.every(a=>a.source==='group-chat'&&a.botId==='second-bot'&&!a.workspace&&!a.job))
+  assert.ok(children.every(a=>a.parent===main.id&&a.provider==='codex'))
+  assert.deepEqual(children.map(a=>a.state),['working','working','permission'])
+  assert.equal(children[0].model,'gpt-test')
+  assert.ok(!('model' in children[2]))
+  assert.equal((await read('other')).agents.length,0)
+  trees[1].agents=[{...root,children:[child]}]
+  const direct=await read()
+  assert.equal(direct.agents.length,2)
+  assert.ok(direct.agents.every(a=>a.workspace===trees[1].worktreeId))
+  assert.equal(direct.agents[0].id,main.id)
+  assert.doesNotMatch(JSON.stringify(direct),/private/)
+})
+
+test('关联证据缺失、跨项目、Bot 冲突或工作区裁剪时不扩展群聊',async()=>{
+  const changes:((f:ReturnType<typeof groupFixture>)=>void)[]=[
+    ({state})=>{state.truncated=true},
+    ({state})=>{state.totalCount=99},
+    ({state,root,home})=>{state.worktrees.push({...home,agents:[{...root,state:'done'}]})},
+    ({trees})=>{trees[1].repoId='elsewhere'},
+    ({trees})=>{trees[1].repoId=''},
+    ({trees})=>{trees[1].botOwner.botId='other'},
+    ({trees})=>{trees[1].botOwner.botId=''},
+    ({trees})=>{trees[1].botOwner.installationId='other'},
+    ({home})=>{home.hostId='remote'},
+    ({home})=>{home.botHome=false},
+    ({root})=>{root.orcaSessionId='bot-group-member-other'},
+    ({root})=>{root.botId='first-bot'},
+    ({root})=>{root.state='done'},
+    ({root})=>{root.state='unknown'},
+    ({root})=>{root.interrupted=true}
+  ]
+  for(const change of changes){
+    const f=groupFixture()
+    change(f)
+    assert.deepEqual((await f.read()).agents,[],String(change))
+  }
+})
+
+test('项目 B 直接登记的会话优先，项目 A 即使有唯一来源也不跨项目补显，结果与行顺序无关',async()=>{
+  const {root,state,read}=groupFixture()
+  root.children=root.children.slice(0,1)
+  state.worktrees.push({repoId:'B',worktreeId:'B::tree',workspaceKind:'git',agents:[{...root,paneKey:'direct'}]})
+  for(const reverse of [false,true]){
+    if(reverse) state.worktrees.reverse()
+    assert.deepEqual((await read()).agents,[])
+    const {agents}=await read('B')
+    assert.equal(agents.length,2)
+    assert.ok(agents.every(a=>a.workspace==='B::tree'))
+    assert.equal(agents[1].parent,agents[0].id)
+  }
+})
+
+test('子项结束或失去观测时及时移除，等待中的主会话保留，工作区原生子项与普通会话兼容',async()=>{
+  const {root,child,trees,read}=groupFixture()
+  root.state='waiting'
+  root.children=[child,{...child,state:'done',observedAt:120}]
+  assert.deepEqual((await read()).agents.map(a=>a.state),['waiting'])
+  root.children=[child]
+  root.subagentObservation='unverifiable'
+  assert.deepEqual((await read()).agents.map(a=>a.state),['waiting'])
+  root.state='done'
+  trees[0].agents=[{paneKey:'real',orcaSessionId:'direct',agentType:'codex',state:'working',subagentObservation:'live',
+    children:[child,{paneKey:'pane',state:'done',agentType:'codex'}]}]
+  const board=await read()
+  assert.equal(board.agents.length,3)
+  assert.ok(board.agents.slice(1).every(a=>a.parent==='real'&&!a.source&&a.workspace===trees[0].worktreeId))
+  assert.equal(board.agents[2].model,'gpt-test')
+  assert.doesNotMatch(JSON.stringify(board),/private/)
 })
 
 test('按项目范围隔离任务、派发、依赖和决策，保留已清理工作树',()=>{

@@ -38,6 +38,8 @@ Start with `list_projects`. Pass a returned `projectId` to the other tools. List
 | `list_worktrees` | Branches, terminal counts, changes and local Git divergence |
 | `get_project_alerts` | Decisions, blockers, overdue milestones and worktree reminders by target ID |
 
+`list_agents` marks active or waiting group chat sessions and their observed subagents with `source: "group-chat"`. Sessions linked through a unique project origin have `worktreeId: null`. Their `parentId` values use the same project-local references as other agents. These records do not increase task or dispatch counts.
+
 Example request for an assistant: “List my local projects, then show the blocked tasks and unmerged worktrees for the project I select.” Results are live snapshots. If `partial` is true, some data was unavailable. Do not treat missing results as a confirmed zero. A null Git summary may indicate a folder workspace or an unreadable checkout.
 
 ## Privacy and control

@@ -158,6 +158,7 @@ function parentById(id){
 
 // A workspace owner coordinates a root session. Its provider still identifies the executor.
 function agentOwner(a){
+  if(a.source==='group-chat') return {bot:botById(a.botId),role:'群聊关联'}
   if(a.botId) return {bot:botById(a.botId),role:'所属机器人'}
   if(a.parent){
     const parent=(data.parents||[]).find(p=>p.id===a.parent)
@@ -165,7 +166,7 @@ function agentOwner(a){
   }
   return {bot:botById(treeById(a.workspace)?.botId),role:'工作区负责人'}
 }
-const ownerLabel=o=>o.bot?'<small class="agent-owner">'+word([o.role,o.bot.name])+'</small>':''
+const ownerLabel=o=>o.bot||o.role==='群聊关联'?'<small class="agent-owner">'+word([o.role,o.bot?.name])+'</small>':''
 const avatarAttr=bot=>bot?' data-avatar="'+data.bots.indexOf(bot)+'"':''
 const avatarStamp=bot=>'<span class="stamp" aria-hidden="true"'+avatarAttr(bot)+'>'+icon('agent')+'</span>'
 const avatarRequests=new Map()
@@ -487,7 +488,8 @@ function filterAgentsResult(){
       const jobs=jobsFor(a)
       const tel=cohesiveTelemetry(a)
       const liveInfo=describeLiveness(a)
-      const hay=[a.name,a.id,a.provider,tel.model,a.toolName,tel.stage,tel.liveness,liveInfo.text,attentionText(a),
+      const group=a.source==='group-chat'?agentOwner(a):null
+      const hay=[a.name,a.id,a.provider,group?.role,group?.bot?.name,tel.model,a.toolName,tel.stage,tel.liveness,liveInfo.text,attentionText(a),
         treeById(a.workspace)?.name,...jobs.map(j=>j.name),...jobs.map(j=>stageFor(j.id)?.name)].filter(Boolean).join(' ').toLowerCase()
       if(!hay.includes(q)) return false
     }
@@ -714,7 +716,8 @@ function buildRelationshipGraph(res){
     const liveInfo=describeLiveness(a)
     const isAux=contextIds.has(a.id)
     const missingParent=missingParentSet.has(a.id)
-    const standaloneOrphan=!a.parent&&!treeCoordinatorId(tree)&&!hasChildSet.has(a.id)&&(!jobs.length||isAux)
+    const groupChat=a.source==='group-chat'
+    const standaloneOrphan=!groupChat&&!a.parent&&!treeCoordinatorId(tree)&&!hasChildSet.has(a.id)&&(!jobs.length||isAux)
     const isOrphan=missingParent||standaloneOrphan
     const col=layerOf.get(a.id)||1
     const logicalKey='agent:'+a.id
@@ -730,6 +733,7 @@ function buildRelationshipGraph(res){
     const sessionBot=botById(a.botId)
     const tipParts=[
       safeName,
+      groupChat?'群聊关联':'',
       sessionBot?'所属机器人: '+redactGraphText(sessionBot.name):'',
       isAux?'非命中上下文祖先':'',
       '工作状态: '+safeGraphStateText(a.state),
@@ -745,14 +749,15 @@ function buildRelationshipGraph(res){
     addNode({
       opaqueKey:agentOKey,logicalKey,op:'agent',id:a.id,col,orphan:isOrphan,missingParent,auxiliary:isAux,
       title:safeName,bot:sessionBot,
-      sub:word([redactGraphText(a.provider),safeTool?'工具:'+safeTool:safeLiveText,dur]),
+      sub:groupChat?word(['群聊关联',redactGraphText(sessionBot?.name),redactGraphText(a.provider)]):
+        word([redactGraphText(a.provider),safeTool?'工具:'+safeTool:safeLiveText,dur]),
       state:a.state,
       tone:agentTone(a),
       tip:tipParts.join(' · ')
     })
 
     // Coordinator / Bot parent (col 0) — never default missing state to 'active'; always sanitize state via safeGraphStateText
-    const p=a.parent?parentMetaMap.get(a.parent):parentById(treeCoordinatorId(tree))
+    const p=a.parent?parentMetaMap.get(a.parent):!groupChat&&parentById(treeCoordinatorId(tree))
     if(p){
       const bot=botById(p.botId||p.id)
       const cLogical='coord:'+p.id
@@ -1154,7 +1159,7 @@ function agentInfo(a){
   const children=data.agents.filter(other=>other.parent===a.id&&other.id!==a.id), jobs=jobsFor(a)
   const tel=cohesiveTelemetry(a), model=tel.model||'未记录', dur=elapsed(a.stateStartedAt), reason=attentionText(a), liveInfo=describeLiveness(a)
   return '<dl>'+line('工作状态',badge(a.state))+
-    (owner.bot?field(owner.role,owner.bot.name):'')+
+    (a.source==='group-chat'?line('来源',word(['群聊关联',owner.bot?.name])):owner.bot?field(owner.role,owner.bot.name):'')+
     field('连接/活跃观测',liveInfo.text+(liveInfo.detail?'（'+liveInfo.detail+'）':''))+
     field('智能体',a.provider)+
     field('模型',model)+
@@ -1164,7 +1169,7 @@ function agentInfo(a){
     (a.mainOutcome?field('主结果',labels[a.mainOutcome]||a.mainOutcome):'')+
     (reason?field('关注说明',reason):'')+
     line('父会话',parent?btn('agent',parent.id,esc(parent.name)):external?btn('coordinator',external.id,esc(external.name)):esc(a.parent?'缺失父节点（孤立）':'无'))+
-    (w?line('工作区',btn('tree',w.id,esc(w.name))):'')+field('更新时间',date(a.updated))+field('会话 ID',a.session)+'</dl>'+
+    (w?line('工作区',btn('tree',w.id,esc(w.name))):'')+field('更新时间',date(a.updated))+(a.session?field('会话 ID',a.session):'')+'</dl>'+
     (children.length?title('子会话')+children.map(c=>agentRow(c,{compact:true})).join(''):'')+title('关联任务')+related(jobs)
 }
 function coordinatorInfo(c){

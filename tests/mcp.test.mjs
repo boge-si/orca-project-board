@@ -7,6 +7,7 @@ import {createHash} from 'node:crypto'
 import {publishLayout,readSharedLayout,readSharedRaw,sharedLayout} from '../src/sharing.ts'
 import {inspectSharedHealth,setProjectSharing} from '../src/worker.ts'
 import {cachedCollect,clearQueryCache,label,present,tools} from '../mcp/queries.ts'
+import {groupFixture} from './fixtures/group-chat.ts'
 
 const p={id:'p',name:'demo',path:'C:/private',kind:'git',remote:'private'}
 const board={
@@ -63,6 +64,19 @@ test('read models retain links, omit raw objects and mark partial reads',()=>{
   assert.equal(tasks.items[0].milestoneId,present('list_milestones',{},p,board,null).items[0].id)
   assert.equal(tasks.items[0].agentLinkInferred,true)
   assert.equal(present('get_project_overview',{},p,{...board,tasks:[]},null).percent,null)
+})
+
+test('group conversations expose only project-local references, without invented worktrees or dispatches',async()=>{
+  const {read,project}=groupFixture()
+  const result=await read()
+  for(const tool of Object.keys(tools).slice(1)){
+    assert.doesNotMatch(JSON.stringify(present(tool,{},project,result,null)),/private|bot-group-member|observed-|botId|second-bot|description|prompt/)
+  }
+  const rows=present('list_agents',{},project,result,null).items
+  assert.equal(rows.length,3)
+  assert.ok(rows.every(a=>a.source==='group-chat'&&a.worktreeId===null&&!a.taskIds.length))
+  assert.ok(rows.slice(1).every(a=>a.parentId===rows[0].id&&!a.missingParent&&!a.externalParent&&a.model==='gpt-test'))
+  assert.equal(present('get_project_overview',{},project,result,null).subagents,2)
 })
 
 test('opt-in layout changes membership, overdue alerts and pagination',()=>{

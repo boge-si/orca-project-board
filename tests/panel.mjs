@@ -4,6 +4,7 @@ import { JSDOM } from 'jsdom'
 import { makeStages, readLayout } from '../src/core.ts'
 import { alerts } from '../src/alerts.ts'
 import { makeCyclicAgentsFixture, makeDegradedSnapshot, makeLargeGraphAgents } from './fixtures/degraded-states.mjs'
+import {groupFixture} from './fixtures/group-chat.ts'
 
 const html=readFileSync(new URL('../panel.html',import.meta.url),'utf8')
 const js=readFileSync(new URL('../panel.js',import.meta.url),'utf8')
@@ -632,6 +633,54 @@ try{
   await settle()
   assert.equal(select('img, image'),null)
   console.log('通过 · 按 Bot ID 加载头像，区分协调方与执行器，三视图、详情、缺图、换图及跨项目迟到响应')
+
+  const group=groupFixture()
+  avatars.set('second-bot',blue)
+  group.root.children.push({...group.child,id:'awaiting',state:'waiting'})
+  boardOverride={...empty,...await group.read(),project:third,stages:[],alerts:[]}
+  const [main,sub]=boardOverride.agents
+  switchTo(third.id)
+  await settle()
+  click(op('goto','agent'))
+  click(op('agent-filter','live'))
+  for(const mode of ['cards','tree','graph']){
+    click(op('agent-view',mode))
+    await settle()
+    const hits=selectAll('#agentBody [data-matched="true"]')
+    assert.equal(hits.length,3)
+    assert.equal(select('#agentCount').textContent,'3 / 4 个会话')
+    assert.ok(hits.every(row=>row.textContent.includes('群聊关联 · 乙')))
+    assert.doesNotMatch(select('#agentBody').innerHTML,/private|bot-group-member/)
+    if(mode==='graph'){
+      assert.ok(hits.every(row=>row.querySelector('image').getAttribute('href')===blue))
+      const gRoot=hits.find(row=>row.dataset.tip.includes(main.name))
+      assert.equal(selectAll('.g-edge[data-from="'+gRoot.dataset.graphNode+'"]').length,2)
+      assert.equal(select('.g-node[data-node-kind="coordinator"]'),null)
+    }else{
+      assert.ok(hits.every(row=>row.querySelector('img').src===blue))
+      if(mode==='tree') assert.ok(agentEl(sub.id).closest('.sub'))
+    }
+  }
+  click(op('agent-view','tree'))
+  click(agentEl(sub.id))
+  assert.match(select('#sheet').textContent,/群聊关联 · 乙/)
+  assert.ok(select('#sheet '+op('agent',main.id)))
+  assert.equal(select('#sheet [data-op="tree"]'),null)
+  click(op('close'))
+  click(op('agent-filter','attention'))
+  assert.equal(selectAll('#agentBody [data-matched="true"]').length,1)
+  assert.equal(selectAll('#agentBody [data-auxiliary="true"]').length,1)
+  click(op('agent-filter','live'))
+  group.root.children=[]
+  boardOverride={...boardOverride,...await group.read()}
+  click('#refresh')
+  await settle()
+  assert.equal(select('#agentCount').textContent,'1 / 1 个会话')
+  switchTo('a')
+  await settle()
+  click(op('goto','agent'))
+  assert.doesNotMatch(select('#agentBody').textContent,/群聊关联/)
+  console.log('通过 · 关联群聊的三视图、运行中/需关注筛选、父子链接、头像、结束刷新与切项目')
 }finally{
   window.close()
 }

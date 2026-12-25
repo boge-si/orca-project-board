@@ -1,8 +1,9 @@
 import {execFile} from 'node:child_process'
+import {createHash} from 'node:crypto'
 import {promisify} from 'node:util'
 import {existsSync} from 'node:fs'
 import {win32 as win32Path} from 'node:path'
-import {belongsTo, linkBoard, shortPath, type Space, type Agent, type AgentAttention, type BotInfo,
+import {belongsTo, isActiveStatus, linkBoard, shortPath, type Space, type Agent, type AgentAttention, type BotInfo,
   type ParentInfo, type Task, type Project, type GitInfo, type Item, type Assignment, type Gate,
   type ModuleMap} from './core.ts'
 
@@ -150,10 +151,93 @@ function botIdentity(row:Row){
   return botId?{botId}:{}
 }
 
+const groupSession=(id:string)=>/^bot-group-member-[\w-]+$/.test(id)
+const observedId=(...keys:string[])=>'observed-'+createHash('sha256').update(JSON.stringify(keys)).digest('hex').slice(0,24)
+const publicToken=(v:unknown)=>/^[\w.+-]{1,100}$/.test(text(v))?text(v):''
+const timestamp=(v:unknown)=>typeof v==='number'&&v>0&&v<=8.64e15?v:0
+const activeOrWaiting=(row:Row)=>!row.interrupted&&(isActiveStatus(row.state)||
+  ['needs_you','needs-you','permission','blocked','waiting'].includes(row.state))
+
+function newerObservation(row:Row,previous:Row,field:'updatedAt'|'observedAt'){
+  const delta=timestamp(row[field])-timestamp(previous[field])
+  // Prefer the end of an observation when two reports have the same timestamp.
+  return delta?delta>0:!activeOrWaiting(row)||(field==='observedAt'&&row.membership!=='live')
+}
+
+// Native child IDs are scoped to their parent. Only live observations describe current work.
+function observedChildren(row:Row,parent:Agent):Agent[]{
+  if(row.subagentObservation!=='live'||!activeOrWaiting(row)) return []
+  const children=new Map<string,Row>()
+  for(const child of list(row.children)){
+    const key=text(child.id)
+    if(!key||child.kind!=='agent'||(!parent.source&&(child.paneKey||child.orcaSessionId))) continue
+    const prior=children.get(key)
+    if(!prior||newerObservation(child,prior,'observedAt')) children.set(key,child)
+  }
+  return [...children].flatMap(([key,child]):Agent[]=>{
+    if(child.membership!=='live'||!activeOrWaiting(child)) return []
+    const id=observedId(parent.id,key)
+    const model=publicToken(child.model)
+    const botId=botIdentity(child).botId||parent.botId
+    return [{id,parent:parent.id,name:'子智能体 '+id.slice(-6),provider:parent.provider,
+      session:'',job:'',workspace:parent.workspace,state:child.state,updated:timestamp(child.observedAt),
+      ...(parent.source?{source:parent.source}:{}),...(botId?{botId}:{}),...(model?{model}:{})}]
+  })
+}
+
+// Resolve the whole local snapshot before narrowing to one repository. An empty owner
+// marks a conflicting or incomplete association, even if more matching trees follow.
+function groupChats(worktrees:Row[],projectId:string,complete:boolean,installationId:string){
+  const owners=new Map<string,string>()
+  const sources=new Map<string,{row:Row;workspace:string}>()
+  const aliases=new Map<string,string>()
+  for(const w of worktrees){
+    const owner=w.botOwner, origin=text(owner?.originChatSessionId)
+    if(groupSession(origin)){
+      const botId=text(owner.botId)
+      const valid=complete&&w.repoId===projectId&&text(w.worktreeId)&&
+        (!installationId||!owner.installationId||owner.installationId===installationId)&&
+        (!owners.has(origin)||owners.get(origin)===botId)
+      owners.set(origin,valid?botId:'')
+    }
+    const workspace=w.repoId===projectId?text(w.worktreeId):''
+    const home=w.workspaceKind==='folder-workspace'&&w.botHome===true&&text(w.worktreeId)
+    for(const row of list(w.agents)){
+      const session=text(row.orcaSessionId)
+      if(!groupSession(session)||row.kind==='terminal') continue
+      if(!workspace&&!home){
+        owners.set(session,'')
+        continue
+      }
+      const prev=sources.get(session)
+      if(!prev||(!prev.workspace&&workspace)||(!!prev.workspace===!!workspace&&newerObservation(row,prev.row,'updatedAt'))){
+        sources.set(session,{row,workspace})
+      }
+    }
+  }
+  const agents:Agent[]=[]
+  for(const [session,{row,workspace}] of sources){
+    const owner=owners.get(session), explicit=botIdentity(row).botId
+    if(!workspace&&(!owner||(explicit&&owner!==explicit))) continue
+    if(!activeOrWaiting(row)) continue
+    const id=observedId(session), botId=explicit||owner
+    aliases.set(session,id)
+    if(text(row.paneKey)) aliases.set(text(row.paneKey),id)
+    const started=timestamp(row.stateStartedAt)||timestamp(row.mainAgent?.stateStartedAt)
+    // Session titles, messages, tool input, child descriptions and folder paths stay out of the snapshot.
+    const root:Agent={id,source:'group-chat',parent:'',name:'主会话 '+id.slice(-6),
+      provider:publicToken(row.agentType),session:'',workspace,job:'',state:row.state,updated:timestamp(row.updatedAt),
+      ...(botId?{botId}:{}),...(started?{stateStartedAt:started}:{})}
+    agents.push(root,...observedChildren(row,root))
+  }
+  return {agents,aliases}
+}
+
 export function normalizeAgents(data:unknown,workspace:string,parent=''):Agent[]{
   return list(data).flatMap(a=>{
     const id=text(a.paneKey)||text(a.orcaSessionId)
-    if(!id) return []
+    if(!id||groupSession(text(a.orcaSessionId))) return []
+    if(!parent&&!text(a.orcaSessionId)&&!text(a.agentType)&&!text(a.dispatchId)&&!text(a.taskId)&&!botIdentity(a).botId) return []
     const entry:Agent={
       id,
       workspace,
@@ -179,7 +263,7 @@ export function normalizeAgents(data:unknown,workspace:string,parent=''):Agent[]
     if(a.interrupted===true) entry.interrupted=true
     const mainOutcome=text(a.mainAgent?.outcome)
     if(mainOutcome) entry.mainOutcome=mainOutcome
-    return [entry,...normalizeAgents(a.children,workspace,id)]
+    return [entry,...normalizeAgents(a.children,workspace,id),...observedChildren(a,entry)]
   })
 }
 
@@ -269,7 +353,7 @@ export async function fetchAssignments(cliFn:(...args:string[])=>Promise<Row>=cl
         const terminalHandle=text(row.agentTerminalHandle)||text(row.resource?.terminalHandle)
         if(terminalHandle) entry.terminalHandle=terminalHandle
         const sessionId=text(row.orcaSessionId)||text(p?.sessionId)
-        if(sessionId) entry.sessionId=sessionId
+        if(sessionId&&!groupSession(sessionId)) entry.sessionId=sessionId
         const agentId=text(row.paneKey)||text(p?.paneKey)
         if(agentId) entry.agentId=agentId
         const role=text(p?.role)
@@ -403,8 +487,11 @@ export async function collect(
     captureSlot('运行名称',()=>fetchRunList(cliFn),{items:[] as {id:string;objective:string}[],incomplete:false})
   ])
 
-  modules.worktrees={ok:true,partial:Boolean(state.truncated),updatedAt:now()}
-  if(state.truncated) warnings.push('工作区列表不完整')
+  const worktrees=rows(state.worktrees)
+  const incomplete=Boolean(state.truncated)||state.totalCount>worktrees.length||worktrees.length!==state.worktrees.length||
+    listStrings(state.hostScope?.omittedHostIds).includes('local')
+  modules.worktrees={ok:true,partial:incomplete,updatedAt:now()}
+  if(incomplete) warnings.push('工作区列表不完整')
 
   modules.agents=agentsSlot.ok
     ? {ok:true,partial:false,updatedAt:agentsSlot.updatedAt}
@@ -417,13 +504,17 @@ export async function collect(
   if(runsSlot.value.incomplete) warnings.push('运行列表不完整')
   if(!botsSlot.ok&&botsSlot.error) warnings.push(botsSlot.error)
 
-  const spaces=rows(state.worktrees).filter(w=>w.repoId===project.id&&(!w.hostId||w.hostId==='local')).map(space)
+  const local=worktrees.filter(w=>!w.hostId||w.hostId==='local')
+  const chats=groupChats(local,project.id,!incomplete,text(state.installationId))
+  const spaces=local.filter(w=>w.repoId===project.id).map(space)
     .sort((a,b)=>Number(b.main)-Number(a.main)||a.name.localeCompare(b.name))
+  for(const w of spaces) for(const a of w.agents) a.parent=chats.aliases.get(a.parent)||a.parent
   const dispatch=workersSlot.value.items.filter(d=>belongsTo(d.space,project,spaces))
   const runIds=[...new Set(dispatch.map(d=>d.run))]
   const runs=new Map<string,string>(runsSlot.value.items.map(r=>[r.id,r.objective]))
-  const people=new Map<string,string>(agentsSlot.value.filter(a=>a.paneKey&&a.title).map(a=>[a.paneKey,a.title]))
-  const peopleMeta=new Map<string,Partial<ParentInfo>>(agentsSlot.value.filter(a=>a.paneKey).map(a=>[a.paneKey,{
+  const peopleRows=agentsSlot.value.filter(a=>a.paneKey&&!groupSession(text(a.orcaSessionId)))
+  const people=new Map<string,string>(peopleRows.filter(a=>a.title).map(a=>[a.paneKey,a.title]))
+  const peopleMeta=new Map<string,Partial<ParentInfo>>(peopleRows.map(a=>[a.paneKey,{
     ...botIdentity(a),
     kind:text(a.kind)||undefined,
     state:text(a.state)||undefined,
@@ -508,6 +599,8 @@ export async function collect(
 
   const linked=linkBoard({project,spaces,people,peopleMeta,bots:botsSlot.value,assignments:dispatch,runs,items:itemBatches.flat(),
     tasks:batches.flatMap(b=>b.tasks),gates:batches.flatMap(b=>b.gates)})
+  // Group chats are project observations only. Never feed them into dispatch matching.
+  linked.agents.push(...chats.agents)
   const uniqueWarnings=[...new Set(warnings)]
   const updated=Date.now()
   const degraded=uniqueWarnings.length>0||Object.values(modules).some(m=>m&&(!m.ok||m.partial))
