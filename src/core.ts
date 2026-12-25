@@ -99,10 +99,20 @@ export function dedupeAgents<T extends {id:string}>(agents:T[]):T[] {
 export const currentAttemptOf = <T extends {id:string}>(attempts:T[], currentId:string):T|undefined =>
   attempts.find(a=>a.id===currentId) || attempts[0]
 
+export function calendarDay(value:unknown):string {
+  if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(value)||value.startsWith('0000'))return ''
+  const d=new Date(value+'T00:00:00Z')
+  return Number.isFinite(d.getTime())&&d.toISOString().slice(0,10)===value?value:''
+}
+
 export function parseTimestampMs(raw:string|undefined):number {
-  if(!raw) return 0
-  const normalized=raw.includes('T')?raw:raw.replace(' ','T')+(/Z|[+-]\d\d:\d\d$/.test(raw)?'':'Z')
-  const ms=Date.parse(normalized)
+  if(typeof raw!=='string'||!raw)return 0
+  const m=raw.match(/^(\d{4}-\d{2}-\d{2})(?:([ T])(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$/)
+  if(!m||!calendarDay(m[1]))return 0
+  // Only the space-separated SQLite form defaults to UTC. Unzoned ISO T stays local.
+  if(!m[2])raw+='T00:00:00'
+  else if(m[2]===' ')raw=raw.replace(' ','T')+(m[3]?'':'Z')
+  const ms=Date.parse(raw)
   return Number.isFinite(ms)?ms:0
 }
 
@@ -120,17 +130,14 @@ export function selectWinningTask<T extends {
       attempt?.liveness==='live' ||
       Boolean(attempt?.attention?.requiresAction)
     const tier=activeOrAttn?0:(!isCompletedStatus(t.status)?1:2)
-    const ts=Math.max(
-      attempt?.livenessObservedAt||0,
-      parseTimestampMs(t.finished),
-      parseTimestampMs(t.created)
-    )
-    return {task:t,attempt,tier,ts}
+    const created=parseTimestampMs(t.created)
+    const ts=Math.max(attempt?.livenessObservedAt||0,parseTimestampMs(t.finished),created)
+    return {task:t,attempt,tier,ts,created}
   })
   ranked.sort((a,b)=>{
     if(a.tier!==b.tier) return a.tier-b.tier
     if(a.ts!==b.ts) return b.ts-a.ts
-    const dc=String(b.task.created||'').localeCompare(String(a.task.created||''))
+    const dc=b.created-a.created
     if(dc!==0) return dc
     return String(a.task.id).localeCompare(String(b.task.id))
   })
@@ -306,7 +313,7 @@ export function readLayout(input:unknown):Layout {
   for(const g of groups as Group[]){
     if(!g||typeof g.id!=='string'||!g.id.startsWith('local-')||ids.has(g.id)||
       typeof g.name!=='string'||!g.name.trim()||g.name.length>70||typeof g.accepted!=='boolean'||
-      typeof g.due!=='string'||(g.due&&!/^\d{4}-\d{2}-\d{2}$/.test(g.due))||!Array.isArray(g.tasks)) throw Error('里程碑格式错误')
+      !Array.isArray(g.tasks)) throw Error('里程碑格式错误')
     ids.add(g.id)
     for(const id of g.tasks){
       if(typeof id!=='string'||assigned.has(id)) throw Error('任务重复归组')
@@ -314,7 +321,7 @@ export function readLayout(input:unknown):Layout {
     }
   }
   const out:Layout={
-    groups:(groups as Group[]).map(g=>({id:g.id,name:g.name.trim(),accepted:g.accepted,due:g.due,tasks:[...g.tasks],...storedTimes(g)})),
+    groups:(groups as Group[]).map(g=>({id:g.id,name:g.name.trim(),accepted:g.accepted,due:calendarDay(g.due),tasks:[...g.tasks],...storedTimes(g)})),
     order:[...new Set(order as string[])]
   }
   if(schemaVersion!==undefined) out.schemaVersion=schemaVersion as number
@@ -327,7 +334,7 @@ export function makeStages(items:ReturnType<typeof linkBoard>['items'],tasks:Ret
   const auto=items.map(i=>({id:i.id,name:i.title,origin:i.owner+' #'+i.number,
     state:i.state,accepted:false,due:'',editable:false,detail:i.detail,created:i.created||0,
     ...(i.updated?{updated:i.updated}:{}),...(i.finished?{finished:i.finished}:{}),...(i.outcome?{outcome:i.outcome}:{})}))
-  const groups=layout.groups.map(g=>({...g,origin:'本地',state:g.accepted?'done':'local',editable:true,detail:''}))
+  const groups=layout.groups.map(g=>({...g,due:calendarDay(g.due),origin:'本地',state:g.accepted?'done':'local',editable:true,detail:''}))
   const stages=[...auto,...groups].map(g=>{
     const ids=tasks.filter(t=>(local.get(t.id) || t.ownerIds.at(-1))===g.id).map(t=>t.id)
     return {...g,tasks:ids}

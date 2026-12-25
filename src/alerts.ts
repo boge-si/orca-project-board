@@ -1,5 +1,5 @@
 import type {collect} from './reader.ts'
-import type {makeStages} from './core.ts'
+import {calendarDay,type makeStages} from './core.ts'
 
 type Snapshot=Pick<Awaited<ReturnType<typeof collect>>,'gates'|'agents'|'tasks'|'trees'>
 export interface Alert {
@@ -25,12 +25,15 @@ export function sanitizeAlertKind(raw:string|undefined,fallback='attention'):str
 
 export function alerts(data:Snapshot,stages:ReturnType<typeof makeStages>){
   const rows:Alert[]=[]
+  const now=new Date()
+  const today=[now.getFullYear(),String(now.getMonth()+1).padStart(2,'0'),String(now.getDate()).padStart(2,'0')].join('-')
   const add=(op:Alert['op'],id:string,kind:string,summary:string,tone:Alert['tone']='warn')=>
     rows.push({op,id,kind:sanitizeAlertKind(kind),summary,tone})
   for(const s of stages){
     if(need(s.state))add('stage',s.id,s.state,s.name)
-    if(!s.accepted && !['completed','done','success','succeeded','closed','canceled','cancelled'].includes(s.state) &&
-      s.due && Date.parse(s.due+'T23:59:59.999')<Date.now())add('stage',s.id,'overdue',s.name)
+    const due=calendarDay(s.due)
+    if(due && due<today && !s.accepted && !['completed','done','success','succeeded','closed','accepted','canceled','cancelled'].includes(s.state))
+      add('stage',s.id,'overdue',s.name)
   }
   for(const g of data.gates) if(!['resolved','closed','approved','rejected','canceled','cancelled'].includes(g.state))add('task',g.task,'decision',g.title)
   for(const a of data.agents){

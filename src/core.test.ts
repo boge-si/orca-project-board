@@ -8,6 +8,8 @@ import * as z from 'zod/v4'
 import {readBotAvatar} from './avatars.ts'
 import {
   LAYOUT_SCHEMA_VERSION,
+  parseTimestampMs,
+  selectWinningTask,
   linkBoard,
   makeStages,
   readLayout,
@@ -756,6 +758,37 @@ test('v0.3 worker history() 并发限流且保留 >100 截断与缺失 Token 未
   assert.equal(res.usage[0].tokens,100)
   assert.equal(res.usage[1].tokens,null)
   assert.equal(board.modules.history.partial,true)
+})
+
+test('日期解析拒绝日历溢出，偏移格式等价，保留本地 T 与 SQLite UTC',()=>{
+  for(const sample of ['2026-02-31 12:00:00','2025-02-29T12:00:00+0800','2026-04-31','2026-13-01','2026-02-28T24:10:00Z']){
+    assert.equal(parseTimestampMs(sample),0)
+  }
+  assert.equal(parseTimestampMs('2024-02-29 11:05:00'),Date.UTC(2024,1,29,11,5))
+  assert.equal(parseTimestampMs('2026-12-25T11:00:00'),new Date(2026,11,25,11).getTime())
+  for(const offset of ['+0800','+08:00']){
+    assert.equal(parseTimestampMs('2026-12-25 11:00:00'+offset),Date.UTC(2026,11,25,3))
+    assert.equal(parseTimestampMs('2026-12-25T11:00:00'+offset),Date.UTC(2026,11,25,3))
+  }
+  const common={status:'working',attempts:[],current:'',finished:'2026-03-05T00:00:00Z'}
+  const chosen=selectWinningTask([{...common,id:'a',created:'2026-02-31 12:00:00'},{...common,id:'b',created:'2026-02-28 12:00:00'}])
+  assert.equal(chosen?.task.id,'b')
+})
+
+test('旧分组缺失或无效截止只在读取视图省略，不丢分组、任务或回写历史',async()=>{
+  const raw={revision:8,order:['local-old'],groups:[
+    {id:'local-old',name:'旧组',tasks:['t'],accepted:false,due:'2026-02-31'},
+    {id:'local-blank',name:'未填',tasks:[],accepted:false},
+    {id:'local-leap',name:'闰日',tasks:[],accepted:false,due:'2024-02-29'}
+  ]}
+  const before=JSON.stringify(raw)
+  const stored=await readStoredLayout({async get(){return raw},async set(){assert.fail()},async delete(){assert.fail()}} as any,'fixture')
+  assert.equal(stored.corrupt,false)
+  assert.equal(stored.layout.revision,8)
+  assert.deepEqual(stored.layout.groups.map(g=>g.due),['','','2024-02-29'])
+  assert.deepEqual(stored.layout.groups[0].tasks,['t'])
+  assert.deepEqual(stored.layout.order,raw.order)
+  assert.equal(JSON.stringify(raw),before)
 })
 
 test('本地分组保存记录创建和验收，编辑、重排和旧记录不冒充新建',async()=>{

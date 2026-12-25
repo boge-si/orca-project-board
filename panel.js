@@ -52,22 +52,31 @@ const empty = (message,symbol='check',extra='') => '<div class="empty">'+icon(sy
 const num = n => n == null?'—':n.toLocaleString('zh-CN')
 const pct = (n,d) => d?Math.round(n/d*100):0
 const time = n => n?new Date(n).toLocaleTimeString('zh-CN',{hour12:false}):'未记录'
-const date = n => n?new Date(n).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}):'未记录'
 const two=n=>String(n).padStart(2,'0')
 const localDay=d=>Date.UTC(d.getFullYear(),d.getMonth(),d.getDate())
 const fullDay=d=>d.getFullYear()+'/'+two(d.getMonth()+1)+'/'+two(d.getDate())
 const hm=d=>two(d.getHours())+':'+two(d.getMinutes())
 const fullTime=d=>fullDay(d)+' '+hm(d)+':'+two(d.getSeconds())
+function calendarDay(value){
+  if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(value)||value.startsWith('0000'))return ''
+  const d=new Date(value+'T00:00:00Z')
+  return Number.isFinite(d.getTime())&&d.toISOString().slice(0,10)===value?value:''
+}
+// The panel runs as a standalone script. Keep the time contract in sync with src/core.ts.
+function parseIsoMs(raw){
+  if(typeof raw!=='string'||!raw)return 0
+  const m=raw.match(/^(\d{4}-\d{2}-\d{2})(?:([ T])(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$/)
+  if(!m||!calendarDay(m[1]))return 0
+  // Only the space-separated SQLite form defaults to UTC. Unzoned ISO T stays local.
+  if(!m[2])raw+='T00:00:00'
+  else if(m[2]===' ')raw=raw.replace(' ','T')+(m[3]?'':'Z')
+  const ms=Date.parse(raw)
+  return Number.isFinite(ms)?ms:0
+}
 function eventDate(value){
-  if(!value)return null
-  if(typeof value==='string'){
-    // Orca stores SQLite timestamps in UTC. Offset-bearing ISO values already identify an instant.
-    const m=value.match(/^(\d{4})-(\d\d)-(\d\d)(?:[ T]\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:?\d\d)?)?$/)
-    if(!m || +m[2]<1 || +m[2]>12 || +m[3]<1 || +m[3]>new Date(+m[1],+m[2],0).getDate())return null
-    if(value.length===10)value+='T00:00:00'
-    if(value.includes(' '))value=value.replace(' ','T')+(/Z|[+-]\d\d:?\d\d$/.test(value)?'':'Z')
-  }else if(typeof value!=='number')return null
-  const d=new Date(value)
+  const ms=typeof value==='string'?parseIsoMs(value):value
+  if(!Number.isFinite(ms)||!ms)return null
+  const d=new Date(ms)
   return Number.isFinite(d.getTime())?d:null
 }
 function dayLabel(d,now=new Date()){
@@ -75,6 +84,25 @@ function dayLabel(d,now=new Date()){
   if(!diff)return '今天'
   if(diff===86400000)return '昨天'
   return d.getFullYear()===now.getFullYear()?two(d.getMonth()+1)+'/'+two(d.getDate()):fullDay(d)
+}
+function updateTime(value,detail=false){
+  const d=eventDate(value)
+  if(!d)return '未记录'
+  return '<time title="'+fullTime(d)+'" datetime="'+d.toISOString()+'"><span data-day="'+d.getTime()+'">'+
+    dayLabel(d)+'</span> '+hm(d)+'</time>'+(detail?'<small>'+fullTime(d)+'</small>':'')
+}
+function dueLabel(day,now=new Date()){
+  const diff=day-localDay(now)
+  return diff<0?'已逾期':diff===0?'今天截止':diff===86400000?'明天截止':''
+}
+function deadline(row,detail=false,showCue=true){
+  const due=calendarDay(row.due)
+  if(!due)return ''
+  const active=showCue&&!stageDone(row)&&!['accepted','canceled','cancelled'].includes(row.state)
+  // Use the calendar components directly for local-day comparisons, not an instant in the user's zone.
+  const day=Date.parse(due+'T00:00:00Z')
+  const cue=active?'<span class="due-badge" data-due="'+day+'">'+dueLabel(day)+'</span>':''
+  return detail?line('截止日期',due+cue):'<span class="deadline"><span class="due-line">截止 '+due+'</span>'+cue+'</span>'
 }
 function eventsFor(row){
   const state=row.status||row.state
@@ -88,7 +116,7 @@ function eventsFor(row){
   if(updated&&events.every(([,d])=>!d||+d!==+updated))events.push(['更新',updated])
   return events
 }
-function timeline(row){
+function timeline(row,showCue=true){
   const events=eventsFor(row)
   const stamps=events.map(([action,d],i)=>{
     if(!d)return '<span class="no-date">'+action+'时间未记录</span>'
@@ -97,11 +125,11 @@ function timeline(row){
       (same?'':'<span data-day="'+d.getTime()+'">'+dayLabel(d)+'</span> ')+hm(d)+' '+action+'</time>'
   })
   return '<span class="event-line">'+stamps.join('<span aria-hidden="true">·</span>')+'</span>'+
-    (row.due?'<span class="due-line">截止 '+esc(row.due)+'</span>':'')
+    deadline(row,false,showCue)
 }
 function eventDetails(row){
   return '<dl class="event-detail">'+eventsFor(row).map(([action,d])=>field(action+'时间',d?fullTime(d):'未记录')).join('')+
-    (row.due?field('截止日期',row.due):'')+'</dl>'
+    deadline(row,true)+'</dl>'
 }
 function lastEvent(row){
   return Math.max(...eventsFor(row).map(([,d])=>d?d.getTime():0))
@@ -110,6 +138,10 @@ function refreshCalendar(){
   const now=new Date()
   for(const span of document.querySelectorAll('[data-day]')){
     const label=dayLabel(new Date(+span.dataset.day),now)
+    if(label!==span.textContent)span.textContent=label
+  }
+  for(const span of document.querySelectorAll('[data-due]')){
+    const label=dueLabel(+span.dataset.due,now)
     if(label!==span.textContent)span.textContent=label
   }
 }
@@ -265,13 +297,6 @@ const currentAttempt=job=>{
   if(!job||!Array.isArray(job.attempts)||!job.attempts.length) return null
   return job.attempts.find(d=>d.id===job.current)||job.attempts[0]
 }
-function parseIsoMs(raw){
-  if(!raw) return 0
-  const s=String(raw)
-  const norm=s.includes('T')?s:s.replace(' ','T')+(/Z|[+-]\d\d:\d\d$/.test(s)?'':'Z')
-  const ms=Date.parse(norm)
-  return Number.isFinite(ms)?ms:0
-}
 // Deterministic winning task/dispatch selector (matches src/core.ts selectWinningTask).
 function winningJobFor(a){
   const jobs=jobsFor(a)
@@ -283,13 +308,14 @@ function winningJobFor(a){
       busy(attempt?.state||'')||need(attempt?.state||'')||
       attempt?.liveness==='live'||Boolean(attempt?.attention?.requiresAction)
     const tier=activeOrAttn?0:(!good(t.status)?1:2)
-    const ts=Math.max(attempt?.livenessObservedAt||0,parseIsoMs(t.finished),parseIsoMs(t.created))
-    return {task:t,attempt,tier,ts}
+    const created=parseIsoMs(t.created)
+    const ts=Math.max(attempt?.livenessObservedAt||0,parseIsoMs(t.finished),created)
+    return {task:t,attempt,tier,ts,created}
   })
   ranked.sort((x,y)=>{
     if(x.tier!==y.tier) return x.tier-y.tier
     if(x.ts!==y.ts) return y.ts-x.ts
-    const dc=String(y.task.created||'').localeCompare(String(x.task.created||''))
+    const dc=y.created-x.created
     if(dc!==0) return dc
     return String(x.task.id).localeCompare(String(y.task.id))
   })
@@ -397,8 +423,20 @@ function syncHeaderOffset(){
 }
 
 function pending(){
-  const kinds={overdue:'已过期',decision:'待决策',dirty:'未提交',unmerged:'未合并',behind:'落后上游',ahead:'领先上游',idle_24h:'闲置超 24 小时',attention:'需关注',failure:'失败'}
-  return (data?.alerts||[]).map(a=>({...a,label:kinds[a.kind]||labels[a.kind]||a.kind}))
+  const kinds={overdue:'已逾期',decision:'待拍板',dirty:'未提交',unmerged:'未合并',behind:'落后上游',ahead:'领先上游',idle_24h:'闲置超 24 小时',attention:'需关注',failure:'失败'}
+  // One destination counts once. Keep other reasons visible under its highest-priority action.
+  const priority=a=>isDecision(a)?0:isBlocked(a)?1:a.tone==='warn'?2:3
+  const rows=new Map()
+  for(const a of [...(data?.alerts||[])].sort((a,b)=>priority(a)-priority(b))){
+    const key=a.op+':'+a.id
+    const label=kinds[a.kind]||labels[a.kind]||a.kind
+    const first=rows.get(key)
+    if(!first)rows.set(key,{...a,label,also:new Set()})
+    else if(a.kind!==first.kind||a.summary!==first.summary){
+      first.also.add(a.summary===first.summary?label:label+' · '+a.summary)
+    }
+  }
+  return [...rows.values()]
 }
 
 const isDecision=a=>['needs_you','needs-you','decision','approval_needed','permission','input_required'].includes(a.kind)
@@ -419,18 +457,14 @@ function actionNote(a){
 }
 const partialModule=k=>Boolean(data.modules?.[k]&&(!data.modules[k].ok||data.modules[k].partial))
 function hero(){
-  const all=pending(), urgent=all.filter(a=>a.tone==='warn')
-  const decisions=urgent.filter(isDecision).length
-  const blocked=urgent.filter(isBlocked).length
-  const other=urgent.length-blocked-decisions
+  const all=pending(), decisions=all.filter(isDecision).length
   const incomplete=['orchestration','bots','agents','worktrees','git'].some(partialModule)
-  const summary=decisions?decisions+' 项待你拍板':incomplete?'部分状态待核实':'暂无待拍板事项'
-  const first=urgent.sort((a,b)=>Number(isDecision(b))-Number(isDecision(a))||Number(isBlocked(b))-Number(isBlocked(a))).slice(0,3)
+  const first=all.filter(a=>a.tone==='warn').slice(0,3)
   return '<section class="focus-box"><div class="focus-band"><div><small>'+esc(data.project.name)+'</small>'+
-    '<h2>'+summary+'</h2></div>'+btn('goto','todo','待办 '+all.length+icon('right'),'focus-go')+'</div>'+
+    '<h2>全部待办 '+all.length+'</h2></div>'+btn('goto','todo','查看全部'+icon('right'),'focus-go')+
+    '<div class="focus-split">其中待拍板 '+decisions+'、其余待跟进 '+(all.length-decisions)+'</div></div>'+
     (first.length?'<div class="priority-list">'+first.map(todoRow).join('')+'</div>':'')+
-    '<div class="focus-foot">'+word([blocked?blocked+' 项阻塞或异常':incomplete?'仅统计已读记录':other?'':'暂无阻塞记录',other?other+' 项待跟进':'',
-      all.length>urgent.length?(all.length-urgent.length)+' 条工作树提醒':'',incomplete?'数据不全':''])+'</div></section>'
+    (incomplete?'<div class="focus-foot">数据不全，仅统计已读记录</div>':'')+'</section>'
 }
 function progressSummary(){
   const total=data.tasks.length, done=countDone(data.tasks)
@@ -484,12 +518,12 @@ function agentRow(a,opts={}){
   else if(tel.stage) pills.push('<span class="pill">阶段 '+esc(labels[tel.stage]||tel.stage)+'</span>')
   if(dur) pills.push('<span class="pill">停留 '+esc(dur)+'</span>')
   if(reason) pills.push('<span class="pill warn">'+esc(reason)+'</span>')
-  if(primaryJob){
+  if(primaryJob&&!opts.hideJob){
     const taskLabel=truncateText(primaryJob.name,26)+(jobs.length>1?' +'+ (jobs.length-1):'')
     const msLabel=stage?' · '+truncateText(stage.name,18):''
     pills.push('<span class="pill">任务 '+esc(taskLabel+msLabel)+(primaryJob.agentLinkInferred?'（推断）':'')+'</span>')
   }
-  const subline=word([a.provider,tree?.name,model,a.updated?'更新 '+date(a.updated):''])
+  const subline=[word([a.provider,tree?.name,model]),'更新 '+updateTime(a.updated)].filter(Boolean).join(' · ')
   const pinned=pinnedAgentIds.has(a.id)
   const selected=!opts.auxiliary&&selectedAgentId===a.id
   const cls=['row',selected?'is-selected':'',opts.auxiliary?'auxiliary':''].filter(Boolean).join(' ')
@@ -510,8 +544,9 @@ function treeRow(w){
 }
 function todoRow(a){
   const record=a.op==='stage'?stageById(a.id):a.op==='task'&&a.kind!=='decision'?taskById(a.id):null
+  const also=a.also.size?'<small>'+word([...a.also])+'</small>':''
   const next=a.tone==='warn'?'<small>'+esc(actionNote(a))+'</small>':''
-  return btn(a.op,a.id,'<span class="badge '+a.tone+'"><span class="cue" aria-hidden="true">'+(a.tone==='warn'?'▲':'○')+'</span>'+esc(a.label)+'</span><span class="fill">'+esc(a.summary)+(record?timeline(record):'')+next+'</span>'+icon('right'),'row todo-row')
+  return btn(a.op,a.id,'<span class="badge '+a.tone+'"><span class="cue" aria-hidden="true">'+(a.tone==='warn'?'▲':'○')+'</span>'+esc(a.label)+'</span><span class="fill">'+esc(a.summary)+also+(record?timeline(record,a.kind!=='overdue'):'')+next+'</span>'+icon('right'),'row todo-row')
 }
 function deliverySummary(){
   const entries=[
@@ -534,7 +569,7 @@ function home(){
   const more=(tab,label='全部')=>btn('goto',tab,label+icon('right'))
   const botFail=data.modules?.bots&&!data.modules.bots.ok
   const orchFail=data.modules?.orchestration&&!data.modules.orchestration.ok
-  const stages='<section>'+title('里程碑',more('stage','整理'))+
+  const stages='<section>'+title('里程碑',more('stage','整理与排序'))+
     (stageList()||(botFail?empty('机器人事项暂不可读，可新建本地里程碑','alert'):btn('new','','＋ 新建本地里程碑','callout')))+
     (unassigned().length?btn('unassigned','','未归组任务 · '+unassigned().length+icon('right'),'callout'):'')+'</section>'
   const tasks='<section>'+title('近期任务',more('task'))+
@@ -574,7 +609,7 @@ function usageSummary(){
     hint('共读取 '+all+' 个历史会话，'+records.reduce((n,s)=>n+s.recorded,0)+' 个有 Token 记录（未记录记为 —，不估算费用）。'+truncNote)+hint('每个工作区最多 100 个历史会话，不含 Antigravity 对话、子会话转录及 SSH 工作区。')+'</details>'
 }
 function stagePage(){
-  return '<section>'+title('项目里程碑','<span>'+btn('sort-stages','',sortStages?'完成排序':'排序')+btn('new','',icon('plus')+'新建','primary')+'</span>')+
+  return '<section>'+title('项目里程碑','<span>'+btn('sort-stages','',sortStages?'完成排序':'调整排序','secondary')+btn('new','',icon('plus')+'新建','primary')+'</span>')+
     hint('事项按关联派发自动归组。可上下排序，或新建本地分组调整任务归属。')+
     (data.layoutCorrupt?'<div class="warning">'+icon('alert')+'<span>本地分组记录已损坏，当前已回退为自动归属。重新保存分组即可恢复。</span></div>':'')+
     (stageList(true)||empty('尚未设置里程碑','stage'))+
@@ -656,6 +691,7 @@ function renderCoordinatorBadge(p){
   if(p.kind) parts.push('<span class="pill">'+esc(p.kind)+'</span>')
   if(p.paused) parts.push('<span class="pill warn">已暂停</span>')
   else if(p.state) parts.push('<span class="pill">'+esc(labels[p.state]||p.state)+'</span>')
+  if(p.updated) parts.push('<small>更新 '+updateTime(p.updated)+'</small>')
   if(p.specialty) parts.push('<span class="pill">'+esc(truncateText(p.specialty,40))+'</span>')
   return parts.length?'<div class="coord-meta">'+parts.join('')+'</div>':''
 }
@@ -676,7 +712,7 @@ function renderAgentCards(res){
       dur?'<span class="pill">停留 '+esc(dur)+'</span>':'',
       missingParent?'<span class="pill warn">父节点缺失</span>':'',
       reason?'<span class="pill warn">'+esc(reason)+'</span>':'',
-      primaryJob?'<span class="pill">任务 '+esc(truncateText(primaryJob.name,20))+(stage?' · '+esc(truncateText(stage.name,12)):'')+(primaryJob.agentLinkInferred?'（推断）':'')+'</span>':''
+      primaryJob?btn('task',primaryJob.id,'任务 '+esc(truncateText(primaryJob.name,20))+(stage?' · '+esc(truncateText(stage.name,12)):'')+(primaryJob.agentLinkInferred?'（推断）':'')+icon('right'),'pill task-link'):''
     ].filter(Boolean).join('')
     return '<article class="agent-card'+(selected?' is-selected':'')+'" data-matched="true" data-agent-id="'+esc(a.id)+'">'+
       '<div class="agent-card-top">'+
@@ -684,7 +720,7 @@ function renderAgentCards(res){
         '<button class="pin-btn'+(pinned?' pinned':'')+'"'+attr('agent-pin',a.id)+' aria-pressed="'+(pinned?'true':'false')+'" aria-label="'+(pinned?'取消置顶':'置顶会话')+'">'+(pinned?'★':'☆')+'</button>'+
       '</div>'+
       '<div class="meta-pills">'+badge(a.state)+pills+'</div>'+
-      '<small>更新 '+esc(date(a.updated))+(liveInfo.detail?' · '+esc(liveInfo.detail):'')+'</small>'+
+      '<small>更新 '+updateTime(a.updated)+(liveInfo.detail?' · '+esc(liveInfo.detail):'')+'</small>'+
     '</article>'
   }).join('')
   return '<section>'+title('平铺卡片视图','<small>'+res.matched.length+' 个命中会话</small>')+'<div class="agent-cards">'+cards+'</div></section>'
@@ -721,7 +757,7 @@ function renderAgentTree(res,vertical=false){
       cyclic:opts.cyclic||selfLoop
     }
     const jobs=vertical&&!rowOpts.auxiliary?jobsFor(a):[]
-    const node=agentRow(a,rowOpts)+jobs.map(job=>btn('task',job.id,
+    const node=agentRow(a,{...rowOpts,hideJob:jobs.length>0})+jobs.map(job=>btn('task',job.id,
       '<small>'+(job.agentLinkInferred?'按标题推断':'关联任务')+'</small>'+esc(job.name),'attached-job')).join('')
     if(!kids.length){
       return node+(selfLoop?'<div class="cycle-ref" data-cycle-truncated="true">↻ 自环回边已截断：'+esc(a.name)+'</div>':'')
@@ -876,7 +912,7 @@ function buildRelationshipGraph(res){
     ].filter(Boolean)
     addNode({
       opaqueKey:agentOKey,logicalKey,op:'agent',id:a.id,col,orphan:isOrphan,missingParent,auxiliary:isAux,
-      title:safeName,bot:sessionBot,
+      title:safeName,bot:sessionBot,updated:eventDate(a.updated),
       sub:groupChat?word(['群聊关联',redactGraphText(sessionBot?.name),redactGraphText(a.provider)]):
         word([redactGraphText(a.provider),safeTool?'工具:'+safeTool:safeLiveText,dur]),
       state:a.state,
@@ -896,8 +932,8 @@ function buildRelationshipGraph(res){
       const safeCState=safeGraphStateText(cState)
       addNode({
         opaqueKey:cOKey,logicalKey:cLogical,op:'coordinator',id:p.id,col:0,orphan:false,auxiliary:true,
-        title:safeCoordName,bot,
-        sub:word([a.parent?redactGraphText(p.kind)||'协调会话':'工作区负责人',p.paused===true?'已暂停':safeCState]),
+        title:safeCoordName,bot,updated:eventDate(p.updated),
+        sub:a.parent?redactGraphText(p.kind)||'协调会话':'工作区负责人',
         state:cState,
         tone:p.paused===true?'warn':color(cState),
         tip:[safeCoordName,bot?'协调方: '+redactGraphText(bot.name):'',p.kind?'类型: '+redactGraphText(p.kind):'',p.paused===true?'已暂停':'状态: '+safeCState,safeSpec].filter(Boolean).join(' · ')
@@ -939,7 +975,7 @@ function buildRelationshipGraph(res){
   const colIndexByCol=new Map(colOrder.map((c,i)=>[c,i]))
   const colNames={0:'协调方 / 机器人',1:'主会话 / 独立会话',2:'子会话 / Worker',3:'关联任务'}
   const nodeW=graphCompact?154:192
-  const nodeH=graphCompact?56:66
+  const nodeH=graphCompact?74:82
   const colGap=graphCompact?36:52
   const rowGap=graphCompact?10:14
   const padX=14, headerH=32, padY=16
@@ -1045,14 +1081,18 @@ function renderRelationshipGraph(res){
     const stateStr=stateCue(n.state)+' '+safeGraphStateText(n.state)+(n.auxiliary&&n.op==='agent'?' · 上下文':n.missingParent?' · 父缺失':n.orphan?' · 独立':'')
     const matchAttr=n.op==='agent'?(n.auxiliary?' data-auxiliary="true"':' data-matched="true"'):''
     const avatar=n.bot?'<g class="g-avatar" aria-hidden="true" transform="translate(12,6)"'+avatarAttr(n.bot)+'><path transform="scale(.75)" d="'+symbols.agent+'"/></g>':''
+    const stamp=n.op==='task'?'':n.updated?
+      '更新 <tspan data-day="'+n.updated.getTime()+'">'+dayLabel(n.updated)+'</tspan> '+hm(n.updated):'更新时间未记录'
+    const bottom=stamp?n.h-15:n.h
     // Opaque key only — zero raw orcaSessionId/paneKey/paths in SVG DOM attributes!
     return '<g class="'+cls+'" tabindex="0" role="button" data-graph-node="'+esc(n.opaqueKey)+'" data-node-kind="'+esc(n.op)+'"'+matchAttr+' data-tip="'+esc(n.tip)+'" aria-label="'+esc(n.tip)+'" transform="translate('+n.x+','+n.y+')">'+
       '<title>'+esc(n.tip)+'</title>'+
       '<rect class="g-node-box" width="'+n.w+'" height="'+n.h+'" rx="9"/>'+
       '<rect class="g-node-bar" x="0" y="0" width="5" height="'+n.h+'" rx="2"/>'+
       avatar+'<text class="g-node-title" x="'+(avatar?36:13)+'" y="20">'+esc(truncateVisual(n.title,maxTitleUnits-(avatar?4:0)))+'</text>'+
-      '<text class="g-node-state" x="13" y="'+(n.h-22)+'">'+esc(truncateVisual(stateStr,maxSubUnits))+'</text>'+
-      '<text class="g-node-sub" x="13" y="'+(n.h-8)+'">'+esc(truncateVisual(n.sub||'—',maxSubUnits))+'</text>'+
+      '<text class="g-node-state" x="13" y="'+(bottom-22)+'">'+esc(truncateVisual(stateStr,maxSubUnits))+'</text>'+
+      '<text class="g-node-sub" x="13" y="'+(bottom-8)+'">'+esc(truncateVisual(n.sub||'—',maxSubUnits))+'</text>'+
+      (stamp?'<text class="g-node-sub g-update" x="13" y="'+(n.h-8)+'">'+stamp+'</text>':'')+
     '</g>'
   }).join('')
 
@@ -1093,12 +1133,18 @@ function renderAgentViewContent(res){
       currentGraphState=null
       return '<div class="vertical-graph">'+title('纵向关系',toggle)+renderAgentTree(res,true)+'</div>'
     }
-    return '<section>'+toggle+title('协作关系图','<small>方向：父 → 子（协调方 → 主会话 → 子会话 → 关联任务）</small>')+renderRelationshipGraph(res)+'</section>'
+    return '<section>'+toggle+title('协作关系图')+renderRelationshipGraph(res)+'</section>'
   }
   if(agentView==='cards') return renderAgentCards(res)
   return renderAgentTree(res)
 }
 
+const shortSearch=window.matchMedia?.('(max-width:390px)')
+const agentSearchHint=()=>shortSearch?.matches?'搜索会话、模型或任务':'搜索会话、提供方、模型、工具、任务、工作区'
+shortSearch?.addEventListener('change',()=>{
+  const input=el('agentQuery')
+  if(input)input.placeholder=agentSearchHint()
+})
 function agents(){
   const res=filterAgentsResult()
   const providers=[...new Set([...res.allMap.values()].map(a=>a.provider).filter(Boolean))].sort()
@@ -1109,7 +1155,7 @@ function agents(){
     btn('agent-view','cards','卡片',agentView==='cards'?'chosen':'')+
   '</div>'
   return '<div class="agent-filter-bar">'+title('智能体协作',toggle)+agentSummary()+
-    '<div class="find">'+icon('search')+'<input type="search" id="agentQuery" aria-label="搜索智能体" placeholder="搜索会话、提供方、模型、工具、任务、工作区" value="'+esc(agentQuery)+'"></div>'+
+    '<div class="find">'+icon('search')+'<input type="search" id="agentQuery" aria-label="搜索智能体" placeholder="'+agentSearchHint()+'" value="'+esc(agentQuery)+'"></div>'+
     '<div class="chips">'+Object.entries(filterChoices).map(([k,v])=>btn('agent-filter',k,v,k===agentFilter?'chip chosen':'chip')).join('')+
       (res.hasFilters?btn('agent-clear-filters','','清除筛选','link'):'')+'</div>'+
     '<div class="agent-controls">'+
@@ -1176,9 +1222,10 @@ function highlightGraphSelection(opaqueKey){
 }
 
 function todo(){
-  const rows=pending(), focus=rows.filter(a=>a.tone==='warn'), git=rows.filter(a=>a.tone!=='warn')
-  return '<section>'+title('待你处理','<small>'+focus.length+' 项</small>')+(focus.map(todoRow).join('')||empty('尚无待决策或阻塞事项'))+
-    '</section><section>'+title('工作树提醒','<small>'+git.length+' 项</small>')+(git.map(todoRow).join('')||empty('暂无工作树提醒'))+
+  const rows=pending(), decisions=rows.filter(isDecision), rest=rows.filter(a=>!isDecision(a))
+  return '<section>'+title('全部待办 '+rows.length)+hint('同一对象只计一次，需要你做决定的归入待拍板。')+
+    title('待拍板','<small>'+decisions.length+' 项</small>')+(decisions.map(todoRow).join('')||empty('暂无待拍板事项'))+
+    '</section><section>'+title('其余待跟进','<small>'+rest.length+' 项</small>')+(rest.map(todoRow).join('')||empty('暂无其他待办'))+
     '</section>'+hint('上游比较使用本机已有的跟踪记录。分支仅作提示，看板不会停止任务或删除工作树。')
 }
 
@@ -1274,7 +1321,7 @@ function stageInfo(s){
   const stageTasks=s.tasks.map(taskById).filter(Boolean)
   return title(s.origin,badge(s.editable&&s.accepted?'accepted':s.state))+eventDetails(s)+
     (s.outcome?title('事项结论')+description(s.outcome):'')+description(s.detail)+
-    hint(s.editable?(s.accepted?'本地已标记验收':'本地尚未验收'):'事项状态单独记录，验收和发布需另行核对。')+(s.editable?btn('edit',s.id,icon('edit')+'编辑本地里程碑','primary'):'')+
+    (s.editable?s.accepted?'':hint('本地尚未验收'):hint('事项状态单独记录，验收和发布需另行核对。'))+(s.editable?btn('edit',s.id,icon('edit')+'编辑本地里程碑','primary'):'')+
     title('关联任务','<small>'+countDone(stageTasks)+' / '+stageTasks.length+' 已完成</small>')+related(stageTasks)
 }
 function taskInfo(t){
@@ -1286,7 +1333,7 @@ function taskInfo(t){
     (t.result?description(t.result)+(t.resultTruncated?hint('仅展示前 500 个字符，请在原派发记录核对全文。'):''):hint('暂无结果记录。'))+
     hint('结果仅反映该次派发。当前版本和发布状态需另行核实。')+eventDetails(t)+
     (sources.length?title('关联事项')+sources.map(o=>btn('stage',o.id,esc(o.origin+' · '+o.name))).join(''):'')+
-    '<dl>'+line('任务状态',badge(t.status))+field('编排',t.runName)+
+    '<dl>'+field('编排',t.runName)+
     line('里程碑',s?btn('stage',s.id,esc(s.name)):'未归组')+
     field('协调方',t.coordinator)+line('执行会话',a?btn('agent',a.id,esc(a.name))+' <small style="display:inline">'+esc(linkHint)+'</small>':'未关联')+
     line('工作区',w?btn('tree',w.id,esc(w.name)):t.spaceName?esc(t.spaceName)+'（历史）':'未记录')+
@@ -1294,7 +1341,7 @@ function taskInfo(t){
     data.gates.filter(g=>g.task===t.id).map(g=>description('决策 · '+(labels[g.state]||g.state)+' · '+g.title)).join('')+
     (deps.length?title('依赖任务')+related(deps):'')+(after.length?title('后续任务')+related(after):'')+
     title('派发记录','<small>'+t.attempts.length+' 次</small>')+
-    t.attempts.map(d=>'<div class="row">'+badge(d.state)+'<span class="fill">'+
+    t.attempts.map(d=>'<div class="row">'+(t.attempts.length===1&&d.state===t.status?'':badge(d.state))+'<span class="fill">'+
       word([d.agent,d.model||'模型未记录',d.liveness?labels[d.liveness]||d.liveness:'',treeById(d.space)?.name||d.space.split(/[\\/]/).pop()])+'<small>'+esc(d.id)+'</small></span></div>').join('')
 }
 function agentInfo(a){
@@ -1313,7 +1360,7 @@ function agentInfo(a){
     (a.mainOutcome?field('主结果',labels[a.mainOutcome]||a.mainOutcome):'')+
     (reason?field('关注说明',reason):'')+
     line('父会话',parent?btn('agent',parent.id,esc(parent.name)):external?btn('coordinator',external.id,esc(external.name)):esc(a.parent?'缺失父节点（孤立）':'无'))+
-    (w?line('工作区',btn('tree',w.id,esc(w.name))):'')+field('更新时间',date(a.updated))+(a.session?field('会话 ID',a.session):'')+'</dl>'+
+    (w?line('工作区',btn('tree',w.id,esc(w.name))):'')+line('更新时间',updateTime(a.updated,true))+(a.session?field('会话 ID',a.session):'')+'</dl>'+
     (children.length?title('子会话')+children.map(c=>agentRow(c,{compact:true})).join(''):'')+title('关联任务')+related(jobs)
 }
 function coordinatorInfo(c){
@@ -1323,14 +1370,15 @@ function coordinatorInfo(c){
     field('类型',c.kind||c.agent||'协调会话')+
     field('暂停',c.paused===true?'是':c.paused===false?'否':'未知')+
     (c.specialty?field('专长',c.specialty):'')+
-    (c.updated?field('更新时间',date(c.updated)):'')+'</dl>'+
+    (c.updated?line('更新时间',updateTime(c.updated,true)):'')+'</dl>'+
     title('关联子会话','<small>'+kids.length+' 个</small>')+(kids.map(k=>agentRow(k,{compact:true})).join('')||empty('暂无关联会话','agent'))
 }
 function treeInfo(w){
   const g=w.git, people=data.agents.filter(a=>a.workspace===w.id), tasks=data.tasks.filter(t=>t.attempts.some(d=>d.space===w.id))
   const usage=data.usage.find(u=>u.id===w.id)
   const folded=g&&g.changes>g.dirtyFiles.length?g.changes-g.dirtyFiles.length:0
-  return '<dl>'+line('工作区状态',badge(w.state))+field('路径',w.path)+field('最近活跃',date(w.updated))+
+  const updated=eventDate(w.updated)
+  return '<dl>'+line('工作区状态',badge(w.state))+field('路径',w.path)+field('最近活跃',updated?fullTime(updated):'未记录')+
     field('活跃终端',num(w.terminals))+(w.branch?field('分支',w.branch):'')+
     (g?field('上游',g.upstream||'未设置')+(g.ahead!=null?field('对比上游','领先 '+g.ahead+' · 落后 '+g.behind):'')+
       (g.localAhead!=null?field('对比 '+g.base,'领先 '+g.localAhead+' · 落后 '+g.localBehind):g.divergenceUnavailable?field('对比 '+g.base,'不可用（已保留改动列表）'):'')+

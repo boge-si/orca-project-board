@@ -384,6 +384,24 @@ test('v0.3 F2/G1 unshare EIO safety across all 3 preconditions (a: already close
   }
 })
 
+test('无效截止不产生催办，日期、闰日和时区与面板一致',()=>{
+  const input={...layout,groups:[{...layout.groups[0],due:'2026-02-31'}]}
+  const before=JSON.stringify(input)
+  const row=present('list_milestones',{},p,board,input).items[0]
+  assert.equal(row.due,null)
+  assert.equal(row.tasks,1)
+  assert.ok(!present('get_project_alerts',{},p,board,input).items.some(a=>a.kind==='overdue'))
+  assert.equal(JSON.stringify(input),before)
+  const leap={...layout,groups:[{...layout.groups[0],due:'2024-02-29'}]}
+  assert.equal(present('list_milestones',{},p,board,leap).items[0].due,'2024-02-29')
+  const fixture={...board,tasks:[{...board.tasks[0],created:'2026-02-31 12:00:00',
+    updated:'2026-12-25 11:00:00+0800',finished:'2026-12-25 11:00:00+08:00'}]}
+  const task=present('list_tasks',{},p,fixture,null).items[0]
+  assert.equal(task.createdAt,null)
+  assert.equal(task.completedAt,'2026-12-25T03:00:00.000Z')
+  assert.equal(task.updatedAt,task.completedAt)
+})
+
 test('创建、关闭和验收独立，截止保持日期，结束事项不过期，失败会话提醒',()=>{
   const fixture={...board,items:[{...board.items[0],state:'done',created:1700000000000,finished:1700100000000,outcome:'private'}],
     tasks:[{...board.tasks[0],created:'2026-12-24 08:20:00',finished:'2026-12-25T01:10:00.000Z'}],

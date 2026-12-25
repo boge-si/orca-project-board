@@ -31,14 +31,16 @@ export function calendarFixture(now=new Date()){
   return {
     project:{id:'demo',name:'模拟项目 · 日期与交付验收',kind:'git'},
     tasks,items,trees:[{id:'demo-main',name:'主工作区',state:'active',branch:'main',main:true,agents:[],terminals:0}],
-    agents:[{...common,id:'root',name:'工作总览负责人',state:'working',parent:''},
+    agents:[{...common,id:'root',updated:at(-1,16,20),name:'工作总览负责人',state:'working',parent:''},
       {...common,id:'child',name:'验收记录整理',state:'working',parent:'root',primaryTaskId:'work'},
-      {...common,id:'finished',name:'窄屏复核',state:'done',parent:''}],
+      {...common,id:'finished',updated:previous,name:'窄屏复核',state:'done',parent:''}],
     parents:[],bots:[{id:'demo-bot',name:'示例协调员',state:'working'}],warnings:[],modules:{},partial:false,dispatchCount:tasks.length,
     usage:[{id:'demo-main',count:5,recorded:2,tokens:36500,messages:12}],
     gates:[{task:'work',state:'open',title:'确认本轮验收范围'}],updated:now.getTime(),
     layout:{groups:[
       {id:'local-due',name:'截止日期与跨年显示',created:previous,accepted:false,due:localDate(at(1,0,0)),tasks:[]},
+      {id:'local-today',name:'汇总今日验收意见',created:at(-1,15,0),accepted:false,due:localDate(at(0,0,0)),tasks:[]},
+      {id:'local-late',name:'跟进未完成的复核',created:at(-3,14,0),accepted:false,due:localDate(at(-1,0,0)),tasks:[]},
       {id:'local-done',name:'已验收的历史分组',created:at(-10,11,0),accepted:true,acceptedAt:at(-2,16,0),due:localDate(at(-1,0,0)),tasks:[]}
     ],order:[],revision:0}
   }

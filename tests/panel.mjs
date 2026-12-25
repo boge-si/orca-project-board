@@ -694,8 +694,21 @@ try{
   const overnight=demo.tasks.find(t=>t.id==='overnight')
   overnight.created=new NativeDate(overnight.created).toISOString().slice(0,19).replace('T',' ')
   demo.tasks.unshift({...overnight,id:'bad',created:'2026-02-31 12:00:00',finished:'',ownerIds:[]})
+  for(const [id,created] of [['short-zone','2025-12-25 11:00:00+0800'],['long-zone','2025-12-25 11:00:00+08:00'],
+    ['unlocal','2026-03-08T11:00:00'],['leap','2024-02-29T12:00:00Z']]){
+    demo.tasks.unshift({...overnight,id,created,finished:'',ownerIds:[]})
+  }
+  demo.layout.groups.push({...demo.layout.groups[0],id:'local-invalid',due:'2026-02-31'})
   demo.stages=makeStages(demo.items,demo.tasks,demo.layout)
-  demo.alerts=alerts(demo,demo.stages)
+  // Only the browser clock is stubbed. Supply the single past-due record for this snapshot.
+  demo.alerts=alerts(demo,[]).concat([
+    {op:'stage',kind:'overdue',id:'local-late',tone:'warn',summary:'跟进未完成的复核'},
+    {op:'task',kind:'blocked',id:'work',tone:'warn',summary:'整理验收记录'},
+    {op:'tree',kind:'dirty',id:'demo-main',tone:'neutral',summary:'未提交修改'},
+    {op:'tree',kind:'dirty',id:'demo-main',tone:'neutral',summary:'未提交修改'},
+    {op:'tree',kind:'ahead',id:'demo-main',tone:'neutral',summary:'独有提交'}
+  ])
+  demo.stages.find(s=>s.id==='closed').due='2026-01-02'
   boardOverride={...demo,project}
   projects=[project,second]
   click('#refresh')
@@ -703,7 +716,14 @@ try{
   click('nav '+op('goto','home'))
   const inView=(kind,id)=>select('#view .dated'+op(kind,id))
   const when=(kind,id)=>inView(kind,id).querySelector('.event-line').textContent
-  assert.ok(select('.focus-box').textContent.includes('1 项待你拍板'))
+  assert.equal(select('.focus-band h2').textContent,'全部待办 4')
+  assert.equal(select('.focus-split').textContent,'其中待拍板 1、其余待跟进 3')
+  click('.focus-go')
+  assert.equal(selectAll('.todo-row').length,4)
+  assert.equal(selectAll('.todo-row'+op('task','work')).length,1)
+  assert.match(select('.todo-row'+op('task','work')).textContent,/整理验收记录/)
+  assert.match(select('.todo-row'+op('tree','demo-main')).textContent,/未提交修改.*独有提交/)
+  click('nav '+op('goto','home'))
   assert.ok(select('.focus-box').textContent.includes('确认本轮验收范围'))
   assert.ok(select('.dispatch-summary').textContent.includes('发布'))
   assert.equal(when('stage','closed'),'昨天 16:20 创建·今天 09:10 完成')
@@ -712,13 +732,32 @@ try{
   assert.equal(when('stage','legacy'),'创建时间未记录·昨天 18:10 更新')
   assert.equal(when('stage','local-due'),'2025/12/18 09:15 创建')
   assert.equal(inView('stage','local-due').querySelector('.due-line').textContent,'截止 2026-03-09')
+  const dueCue=id=>inView('stage',id).querySelector('.due-badge')?.textContent
+  assert.equal(dueCue('local-due'),'明天截止')
+  assert.equal(dueCue('local-today'),'今天截止')
+  assert.equal(dueCue('local-late'),'已逾期')
+  assert.equal(dueCue('local-done'),undefined)
+  assert.equal(dueCue('closed'),undefined)
+  assert.match(inView('stage','closed').textContent,/截止 2026-01-02/)
+  assert.equal(inView('stage','local-invalid').querySelector('.due-line'),null)
   assert.doesNotMatch(inView('stage','closed').textContent,/已验收/)
+  click(inView('stage','local-due'))
+  assert.equal(select('#sheet .due-badge').textContent,'明天截止')
+  const original=instant
+  instant=new NativeDate(2026,2,9,0,0,3).getTime()
+  doc.dispatchEvent(new window.Event('visibilitychange'))
+  assert.equal(select('#sheet .due-badge').textContent,'今天截止')
+  assert.equal(dueCue('local-today'),'已逾期')
+  instant=original
+  click('#sheet '+op('close'))
   click(inView('stage','closed'))
   assert.match(select('#sheet').textContent,/2026\/03\/07 16:20:00/)
   assert.match(select('#sheet').textContent,/2026\/03\/08 09:10:00/)
   click('#sheet '+op('close'))
   click(inView('task','overnight'))
   const resultText=select('#sheet').textContent
+  assert.doesNotMatch(resultText,/任务状态/)
+  assert.equal(selectAll('#sheet .badge').length,1)
   assert.ok(resultText.indexOf('示例结论')>=0&&resultText.indexOf('示例结论')<resultText.indexOf('任务 ID'))
   assert.ok(select('#sheet '+op('stage','closed')))
   click('#sheet '+op('close'))
@@ -734,11 +773,31 @@ try{
   assert.equal(when('task','same'),'今天 09:15 创建·09:35 完成')
   assert.equal(when('task','unknown'),'创建时间未记录·昨天 18:10 更新')
   assert.equal(when('task','bad'),'创建时间未记录·完成时间未记录')
+  for(const id of ['short-zone','long-zone']){
+    assert.equal(inView('task',id).querySelector('time').dateTime,'2025-12-25T03:00:00.000Z')
+  }
+  assert.match(when('task','unlocal'),/今天 11:00 创建/)
+  assert.equal(inView('task','leap').querySelector('time').dateTime,'2024-02-29T12:00:00.000Z')
   assert.match(when('task','previous'),/2025\/12\/18/)
   instant=new NativeDate(2026,2,9,0,0,3).getTime()
   doc.dispatchEvent(new window.Event('visibilitychange'))
   assert.equal(when('task','overnight'),'03/07 16:20 创建·昨天 09:10 完成')
+  instant=original
+  click('nav '+op('goto','agent'))
+  click(op('agent-filter','all'))
+  for(const mode of ['tree','cards','graph']){
+    click(op('agent-view',mode))
+    const body=select('#agentBody').textContent
+    assert.match(body,/更新 今天 10:10/)
+    assert.match(body,/更新 昨天 16:20/)
+    assert.match(body,/更新 2025\/12\/18 09:15/)
+  }
+  assert.equal(select('#agentBody').textContent.split('方向：父 → 子').length-1,1)
+  instant=new NativeDate(2026,2,9,0,0,3).getTime()
+  doc.dispatchEvent(new window.Event('visibilitychange'))
+  assert.match(select('.rel-graph').textContent,/更新 昨天 10:10/)
   window.Date=NativeDate
+  console.log('通过 · 日期合法性、时区偏移、截止语义、待办去重、会话节点与详情状态')
   console.log('通过 · 本地自然日、跨午夜、跨年、缺时间、结果优先、完成折叠与截止日')
 }finally{
   window.close()

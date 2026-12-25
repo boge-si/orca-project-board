@@ -257,7 +257,8 @@ dialog[aria-busy=true] {cursor:progress;pointer-events:none;opacity:.8}
 
 /* Daily status and the scope of the underlying project records. */
 .focus-box {padding:0;overflow:hidden;border-color:var(--line)}
-.focus-band {background:linear-gradient(114deg,#103937,#10665d);color:white;display:flex;align-items:center;justify-content:space-between;gap:10px;padding:15px var(--inside)}
+.focus-band {background:linear-gradient(114deg,#103937,#10665d);color:white;align-items:center;padding:13px var(--inside);display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 10px}
+.focus-split {grid-column:1/-1;font-size:13px;line-height:1.5;color:#effffa}
 .focus-band small {color:#cff4eb;font-weight:500;letter-spacing:.02em}
 .focus-band h2 {font-size:19px;margin-top:3px;letter-spacing:-.02em}
 .focus-go {background:#ffffff19;border:1px solid #ffffff55;flex:none;font-weight:600;font-size:12px;padding:6px 8px}
@@ -284,7 +285,12 @@ dialog[aria-busy=true] {cursor:progress;pointer-events:none;opacity:.8}
 .record-meta {color:var(--secondary);font-size:11.5px}
 .event-line,.due-line {font-size:12px;line-height:1.6;font-weight:500}
 .event-line {display:flex;align-items:baseline;flex-wrap:wrap;gap:0 5px;color:var(--accent)}
-.event-line time {white-space:nowrap}
+.event-line time,.deadline .due-line {white-space:nowrap}
+.deadline {display:flex;align-items:baseline;flex-wrap:wrap}
+.due-badge:not(:empty) {display:inline-block;margin-left:7px;color:var(--warn);font-size:12px;font-weight:600}
+.pill.task-link {color:var(--accent);background:var(--soft);text-align:left;padding:4px 6px}
+.pill.task-link:hover {text-decoration:underline}
+.pill.task-link svg {width:12px;height:12px;flex:none}
 .event-line>span[aria-hidden],.no-date,.due-line {color:var(--secondary)}
 .dated progress {margin-top:2px}
 .event-detail {border-block:1px solid var(--line);padding:5px 0;margin:10px 0}
