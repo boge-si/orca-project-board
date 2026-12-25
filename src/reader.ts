@@ -178,7 +178,8 @@ function observedChildren(row:Row,parent:Agent):Agent[]{
     if(child.membership!=='live'||!activeOrWaiting(child)) return []
     const id=observedId(parent.id,key)
     const model=publicToken(child.model)
-    const botId=botIdentity(child).botId||parent.botId
+    // Keep project ownership on the parent so the panel can distinguish it from the child's own ID.
+    const botId=botIdentity(child).botId||(parent.source==='group-chat'?parent.botId:undefined)
     return [{id,parent:parent.id,name:'子智能体 '+id.slice(-6),provider:parent.provider,
       session:'',job:'',workspace:parent.workspace,state:child.state,updated:timestamp(child.observedAt),
       ...(parent.source?{source:parent.source}:{}),...(botId?{botId}:{}),...(model?{model}:{})}]
@@ -642,7 +643,9 @@ export async function collect(
   const dispatch=workersSlot.value.items.filter(d=>belongsTo(d.space,project,spaces))
   const runIds=[...new Set(dispatch.map(d=>d.run))]
   const runs=new Map<string,string>(runsSlot.value.items.map(r=>[r.id,r.objective]))
-  const peopleRows=agentsSlot.value.filter(a=>a.paneKey&&!groupSession(text(a.orcaSessionId)))
+  const foreignTrees=new Set(worktrees.filter(w=>w.repoId&&w.repoId!==project.id&&!w.botHome).map(w=>w.worktreeId).filter(Boolean))
+  const peopleRows=agentsSlot.value.filter(a=>a.paneKey&&!groupSession(text(a.orcaSessionId))&&
+    (!a.hostId||a.hostId==='local')&&!foreignTrees.has(a.worktreeId))
   const people=new Map<string,string>(peopleRows.filter(a=>a.title).map(a=>[a.paneKey,a.title]))
   const peopleMeta=new Map<string,Partial<ParentInfo>>(peopleRows.map(a=>[a.paneKey,{
     ...botIdentity(a),

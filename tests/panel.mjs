@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs'
 import assert from 'node:assert/strict'
 import { JSDOM } from 'jsdom'
-import { makeStages, readLayout } from '../src/core.ts'
+import { linkBoard, makeStages, readLayout } from '../src/core.ts'
+import { normalizeAgents } from '../src/reader.ts'
 import {demoSources} from './fixtures/links.mjs'
 import { calendarFixture } from './fixtures/calendar.mjs'
 import { alerts } from '../src/alerts.ts'
@@ -739,6 +740,60 @@ try{
   click(op('goto','agent'))
   assert.doesNotMatch(select('#agentBody').textContent,/群聊关联/)
   console.log('通过 · 关联群聊的三视图、运行中/需关注筛选、父子链接、头像、结束刷新与切项目')
+  avatars.set('first-bot',red)
+  const native={kind:'agent',id:'n',membership:'live',state:'working',observedAt:Date.now()}
+  const root={paneKey:'root',agentType:'codex',state:'working',subagentObservation:'live',displayName:'项目主会话',
+    children:[native,{paneKey:'pane',displayName:'项目子会话',children:[{paneKey:'nested',displayName:'二级子会话'}]},
+      {paneKey:'own',botId:'second-bot',displayName:'有归属'},{paneKey:'invalid',botId:'missing',displayName:'未登记'}]}
+  const snapshot=(kind)=>{
+    const tree={id:'w',name:'工作区',...(kind==='workspace'?{botId:'first-bot'}:{})}
+    const parent={...root,...(kind==='owner'?{botId:'first-bot'}:{}),...(kind==='coordinator'?{parentPaneKey:'p'}:{})}
+    const agents=normalizeAgents([parent,{paneKey:'cycle',agentType:'codex',parentPaneKey:'loop'},
+      {paneKey:'loop',agentType:'codex',parentPaneKey:'cycle'}],tree.id)
+    const peopleMeta=new Map()
+    if(kind==='owner-late')peopleMeta.set('root',{botId:'first-bot'})
+    if(kind==='coordinator')peopleMeta.set('p',{botId:'first-bot'})
+    const linked=linkBoard({project:third,spaces:[{...tree,agents}],assignments:[],tasks:[],gates:[],items:[],people:new Map(),peopleMeta,
+      runs:new Map(),bots:[{id:'first-bot',name:'同名'},{id:'second-bot',name:'同名'}]})
+    return {...empty,...linked,trees:[tree],project:third,stages:[],alerts:[]}
+  }
+  boardOverride=snapshot('workspace')
+  switchTo(third.id)
+  await settle()
+  click(op('goto','agent'))
+  for(const [kind,label] of [['workspace','工作区负责人'],['owner','来自主会话'],['coordinator','协调方'],['owner-late','来自主会话'],['none','']]){
+    boardOverride=snapshot(kind)
+    const observed=boardOverride.agents.find(a=>a.name.startsWith('子智能体 '))
+    click('#refresh')
+    await settle()
+    for(const mode of ['tree','cards','graph']){
+      click(op('agent-view',mode))
+      await settle()
+      if(mode==='graph'){
+        for(const a of [observed,...boardOverride.agents.filter(a=>['pane','nested','own'].includes(a.id))]){
+          const node=selectAll('.g-node[data-node-kind="agent"]').find(n=>n.dataset.tip.startsWith(a.name+' ·'))
+          assert.equal(node.querySelector('image')?.getAttribute('href'),a.id==='own'?blue:label?red:undefined)
+        }
+        continue
+      }
+      for(const id of [observed.id,'pane','nested']){
+        assert.equal(agentEl(id).querySelector('img')?.src,label?red:undefined)
+        if(label)assert.ok(agentEl(id).textContent.includes(label+' · 同名'))
+      }
+      assert.equal(agentEl('own').querySelector('img').src,blue)
+      for(const id of ['invalid','loop','cycle'])assert.equal(agentEl(id).querySelector('img'),null)
+      click(mode==='cards'?agentEl('pane').querySelector('.agent-card-main'):agentEl('pane'))
+      await settle()
+      assert.equal(select('#sheet .dialog-top img')?.src,label?red:undefined)
+      if(label)assert.ok(select('#sheet').textContent.includes(label))
+      click(op('close'))
+    }
+  }
+  switchTo('a')
+  await settle()
+  click(op('goto','agent'))
+  assert.equal(select('#agentBody .stamp img, #agentBody .g-avatar image'),null)
+  console.log('通过 · 项目原生子智能体与嵌套子会话按父链显示头像，同名、独立身份、缺失、循环、换项目不串图')
   const NativeDate=window.Date
   let instant=new NativeDate(2026,2,8,23,59,58).getTime()
   window.Date=class extends NativeDate{

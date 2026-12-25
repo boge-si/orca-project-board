@@ -176,6 +176,37 @@ test('工作区 Bot 与执行会话按各自的明确 ID 关联，快照不携�
   assert.ok(z.json().safeParse(board).success)
 })
 
+test('项目子级只记录自身 Bot ID，父级归属留给面板解析，其他项目和远程父节点不混入',async()=>{
+  const board=await collect({...fixture().project,kind:'folder'},{cliFn:async(cmd,sub)=>{
+    if(cmd==='worktree')return {worktrees:[
+      {worktreeId:'other',repoId:'elsewhere'},
+      {worktreeId:'w',repoId:'proj',agents:[
+        {paneKey:'root',agentType:'codex',botId:'owner',state:'working',subagentObservation:'live',children:[
+          {id:'native',kind:'agent',membership:'live',state:'working'},
+          {paneKey:'pane',agentType:'codex'},
+          {paneKey:'self',agentType:'codex',botId:'other-bot'}
+        ]},
+        {paneKey:'outside',agentType:'codex',parentPaneKey:'foreign'},
+        {paneKey:'ssh',agentType:'codex',parentPaneKey:'remote'}
+      ]}
+    ]}
+    if(cmd==='agent')return {agents:[
+      {paneKey:'foreign',worktreeId:'other',botId:'owner',title:'foreign-parent'},
+      {paneKey:'remote',hostId:'ssh',botId:'owner',title:'remote-parent'}
+    ]}
+    if(cmd==='bot'&&sub==='list')return {bots:[{id:'owner',name:'甲'},{id:'other-bot',name:'乙'}]}
+    return {workers:[],runs:[],items:[]}
+  }})
+  const children=board.agents.filter(a=>a.parent==='root')
+  assert.equal(children.length,3)
+  for(const child of children){
+    if(child.id==='self')assert.equal(child.botId,'other-bot')
+    else assert.ok(!('botId' in child))
+  }
+  assert.deepEqual(board.parents,[])
+  assert.ok(z.json().safeParse(board).success)
+})
+
 test('六棵树同一来源只算一个群聊主会话，子项按实际关系去重，派发和工作区不增加',async()=>{
   const {root,child,state,home,trees,read}=groupFixture()
   state.worktrees.push({...home,worktreeId:'another-home',agents:[{...root,paneKey:'other-pane'}]})

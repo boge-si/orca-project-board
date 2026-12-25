@@ -268,11 +268,21 @@ function parentById(id){
 function agentOwner(a){
   if(a.source==='group-chat') return {bot:botById(a.botId),role:'群聊关联'}
   if(a.botId) return {bot:botById(a.botId),role:'所属机器人'}
-  if(a.parent){
-    const parent=(data.parents||[]).find(p=>p.id===a.parent)
-    return {bot:botById(parent?.botId||parent?.id),role:'协调方'}
+  // Resolve against this project's full snapshot, including parents hidden by a filter.
+  const visited=new Set([a.id])
+  let current=a
+  while(current.parent){
+    if(visited.has(current.parent)) return {}
+    const parent=agentById(current.parent)
+    if(!parent){
+      const external=(data.parents||[]).find(p=>p.id===current.parent)
+      return {bot:botById(external?.botId||external?.id),role:'协调方'}
+    }
+    if(parent.botId) return {bot:botById(parent.botId),role:parent.parent?'来自父会话':'来自主会话'}
+    visited.add(parent.id)
+    current=parent
   }
-  return {bot:botById(treeById(a.workspace)?.botId),role:'工作区负责人'}
+  return {bot:botById(treeById(current.workspace)?.botId),role:'工作区负责人'}
 }
 const ownerLabel=o=>o.bot||o.role==='群聊关联'?'<small class="agent-owner">'+word([o.role,o.bot?.name])+'</small>':''
 const avatarAttr=bot=>bot?' data-avatar="'+data.bots.indexOf(bot)+'"':''
@@ -1082,7 +1092,7 @@ function buildRelationshipGraph(res){
       opaqueKey:agentOKey,logicalKey,op:'agent',id:a.id,col,orphan:isOrphan,missingParent,auxiliary:isAux,
       title:safeName,bot:sessionBot,updated:eventDate(a.updated),
       sub:groupChat?word([a.historyOnly?'历史会话':'群聊关联',redactGraphText(sessionBot?.name),redactGraphText(a.provider)]):
-        word([redactGraphText(a.provider),safeTool?'工具:'+safeTool:safeLiveText,dur]),
+        word([a.parent&&sessionBot&&!a.botId?owner.role+' · '+redactGraphText(sessionBot.name):'',redactGraphText(a.provider),safeTool?'工具:'+safeTool:safeLiveText,dur]),
       state:a.state,
       tone:agentTone(a),
       tip:tipParts.join(' · ')
