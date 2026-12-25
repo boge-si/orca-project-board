@@ -553,6 +553,85 @@ try{
   assert.ok(css.includes('.sub.capped')&&css.includes('@media (max-width:500px)'),'narrow viewport indent cap')
   assert.ok(css.includes('@media (max-width:350px)')&&css.includes('@media (min-width:680px)'),'responsive breakpoints cover 320-1440px')
   console.log('通过 · v0.3 B4-B8 全部回归（防错位、图脱敏、诚实连接、三视图一致性、焦点恢复、无遮挡绕线、对比度与 320px）')
+
+  const png='data:image/png;base64,'
+  const red=png+'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC'
+  const blue=png+'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYPgPAAEDAQAIicLsAAAAAElFTkSuQmCC'
+  const avatars=new Map([['first-bot',red],['second-bot',blue]])
+  const avatarCalls=[]
+  window.orca.plugin.request=async(method,body)=>{
+    if(method!=='avatar') return origReq(method,body)
+    avatarCalls.push(body.botId)
+    return avatars.get(body.botId)??null
+  }
+  const session={name:'同名会话',state:'done',provider:'codex',model:'same-model',parent:''}
+  boardOverride={...empty,project:third,updated:Date.now(),stages:[],alerts:[],
+    bots:[{id:'first-bot',name:'甲',agent:'codex'},{id:'second-bot',name:'乙',agent:'codex'},{id:'missing-bot',name:'丙',agent:'codex'}],
+    trees:[{id:'w1',name:'main',bot:'乙',botId:'first-bot'},{id:'w2',name:'other',bot:'甲'}],
+    parents:[{id:'external-id',name:'甲'}],
+    agents:[
+      {...session,id:'a1',workspace:'w1'},
+      {...session,id:'a2',workspace:'w1',botId:'second-bot'},
+      {...session,id:'a3',workspace:'w2',name:'甲'},
+      {...session,id:'a4',workspace:'w2',botId:'missing-bot'},
+      {...session,id:'a5',workspace:'w2',parent:'external-id'}
+    ]}
+  click(op('agent-view','tree'))
+  click('#refresh')
+  await settle()
+  const agentEl=id=>select('#agentBody [data-agent-id="'+id+'"]')
+  for(const mode of ['tree','cards']){
+    click(op('agent-view',mode))
+    await settle()
+    assert.equal(agentEl('a1').querySelector('img').src,red)
+    assert.match(agentEl('a1').textContent,/工作区负责人 · 甲.*codex/)
+    assert.equal(agentEl('a2').querySelector('img').src,blue)
+    assert.match(agentEl('a2').textContent,/所属机器人 · 乙.*codex/)
+    for(const id of ['a3','a4','a5']){
+      assert.equal(agentEl(id).querySelector('img'),null)
+      assert.ok(agentEl(id).querySelector('.stamp svg'))
+    }
+    const badImage=agentEl('a2').querySelector('img')
+    badImage.dispatchEvent(new window.Event('error'))
+    assert.equal(agentEl('a2').querySelector('img'),null)
+    assert.ok(agentEl('a2').querySelector('.stamp:not(.loaded) svg'))
+  }
+  click(agentEl('a1').querySelector('.agent-card-main'))
+  await settle()
+  assert.equal(select('#sheet .dialog-top img').src,red)
+  assert.match(select('#sheet').textContent,/工作区负责人甲.*codex/)
+  click(op('close'))
+  click(op('agent-view','graph'))
+  await settle()
+  const coord=select('.g-node[data-node-kind="coordinator"]:has(image)')
+  assert.equal(coord.querySelector('image').getAttribute('href'),red)
+  assert.equal(select('.g-node[data-node-kind="agent"] image').getAttribute('href'),blue)
+  assert.equal(selectAll('.g-node image').length,2)
+  assert.doesNotMatch(select('.rel-graph').outerHTML,/first-bot|second-bot|missing-bot/)
+  assert.ok(select('.g-edge[data-from="'+coord.dataset.graphNode+'"]'))
+  coord.dispatchEvent(new window.KeyboardEvent('keydown',{key:'Enter',bubbles:true}))
+  await settle()
+  assert.equal(select('#heading').textContent,'甲')
+  assert.equal(select('#sheet .dialog-top img').src,red)
+  select('#sheet').dispatchEvent(new window.Event('cancel',{cancelable:true}))
+  assert.equal(doc.activeElement,coord)
+  assert.deepEqual(avatarCalls.sort(),['first-bot','missing-bot','second-bot'])
+  avatars.set('first-bot',blue)
+  avatars.delete('second-bot')
+  click('#refresh')
+  await settle()
+  assert.equal(select('.g-node[data-node-kind="coordinator"] image').getAttribute('href'),blue)
+  assert.equal(select('.g-node[data-node-kind="agent"] image'),null)
+  let finishLate
+  avatars.set('first-bot',new Promise(r=>{finishLate=r}))
+  click('#refresh')
+  await settle()
+  switchTo('a')
+  await settle()
+  finishLate(red)
+  await settle()
+  assert.equal(select('img, image'),null)
+  console.log('通过 · 按 Bot ID 加载头像，区分协调方与执行器，三视图、详情、缺图、换图及跨项目迟到响应')
 }finally{
   window.close()
 }

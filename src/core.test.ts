@@ -1,6 +1,11 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
+import {createHash} from 'node:crypto'
+import {mkdtemp,mkdir,writeFile,rm} from 'node:fs/promises'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
 import * as z from 'zod/v4'
+import {readBotAvatar} from './avatars.ts'
 import {
   LAYOUT_SCHEMA_VERSION,
   linkBoard,
@@ -44,6 +49,69 @@ function fixture():Inputs {
     gates:[{task:'other',title:'外部',state:'open'},{task:'t1',title:'决策',state:'open'}]
   }
 }
+
+test('本机头像只按配置中的 Bot ID 和上传摘要读取，换图、缺图和无效配置可恢复',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'board-avatars-'))
+  t.after(()=>rm(dir,{recursive:true,force:true}))
+  const red=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC','base64')
+  const blue=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYPgPAAEDAQAIicLsAAAAAElFTkSuQmCC','base64')
+  const setup=async(folder:string,id:string,png:Buffer)=>{
+    const target=join(dir,folder)
+    await mkdir(target,{recursive:true})
+    const avatar='upload:'+createHash('sha256').update(png).digest('hex').slice(0,16)
+    await writeFile(join(target,'bot.json'),JSON.stringify({id,agent:'codex',avatar,secret:'not for panel'}))
+    await writeFile(join(target,'avatar.png'),png)
+  }
+  const read=(botId:string)=>readBotAvatar({botId},dir)
+  await setup('renamed','alpha',red)
+  await setup('alpha','beta',blue)
+  await mkdir(join(dir,'broken'))
+  await writeFile(join(dir,'broken','bot.json'),'{')
+  assert.equal(await read('alpha'),'data:image/png;base64,'+red.toString('base64'))
+  assert.equal(await read('beta'),'data:image/png;base64,'+blue.toString('base64'))
+  assert.equal(await read('../alpha'),null)
+  assert.equal(await read('codex'),null)
+  await writeFile(join(dir,'renamed','avatar.png'),blue)
+  assert.equal(await read('alpha'),null,'stale upload version')
+  await setup('renamed','alpha',blue)
+  assert.equal(await read('alpha'),await read('beta'))
+  await rm(join(dir,'renamed','avatar.png'))
+  assert.equal(await read('alpha'),null)
+  await setup('renamed','alpha',Buffer.from('<svg/>'))
+  assert.equal(await read('alpha'),null)
+  await setup('renamed','alpha',red.subarray(0,-12))
+  assert.equal(await read('alpha'),null,'truncated PNG')
+  const note=Buffer.from('000000037445587461006200000000','hex')
+  await setup('renamed','alpha',Buffer.concat([red.subarray(0,-12),note,red.subarray(-12)]))
+  assert.equal(await read('alpha'),null,'PNG with embedded text')
+  await setup('renamed','alpha',Buffer.concat([red,Buffer.alloc(800*1024)]))
+  assert.equal(await read('alpha'),null)
+  await setup('duplicate','beta',red)
+  assert.equal(await read('beta'),null,'ambiguous ID')
+})
+
+test('工作区 Bot 与执行会话按各自的明确 ID 关联，快照不携带图片或配置',async()=>{
+  const board=await collect({...fixture().project,kind:'folder'},{cliFn:async(cmd,sub)=>{
+    if(cmd==='worktree')return {worktrees:[{
+      worktreeId:'w',repoId:'proj',bot:'同名',botOwner:{botId:'owner',installationId:'private'},
+      agents:[{paneKey:'root',agentType:'codex',displayName:'同名',children:[
+        {paneKey:'child',agentType:'codex',botId:'runner'}
+      ]}]
+    }]}
+    if(cmd==='bot'&&sub==='list')return {bots:[
+      {id:'owner',name:'同名',agent:'codex',avatar:'private'},
+      {id:'runner',name:'执行者',agent:'codex'},
+      {name:'无标识',agent:'codex'}
+    ]}
+    return {agents:[],workers:[],runs:[],items:[]}
+  }})
+  assert.equal(board.trees[0].botId,'owner')
+  assert.ok(!('botId' in board.agents[0]))
+  assert.equal(board.agents[1].botId,'runner')
+  assert.equal(board.bots[2].id,'')
+  assert.doesNotMatch(JSON.stringify(board),/private|avatar|data:image/)
+  assert.ok(z.json().safeParse(board).success)
+})
 
 test('按项目范围隔离任务、派发、依赖和决策，保留已清理工作树',()=>{
   const b=linkBoard(fixture())

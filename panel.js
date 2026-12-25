@@ -46,7 +46,7 @@ const badge = s => '<span class="badge '+color(s)+'"><span class="cue" aria-hidd
 const attr = (op,id='') => ' type="button" data-op="'+op+'" data-id="'+esc(id)+'"'
 const btn = (op,id,label,cls='link') => '<button class="'+cls+'"'+attr(op,id)+'>'+label+'</button>'
 const small = (op,id,symbol,title) => '<button class="square" aria-label="'+esc(title)+'" title="'+esc(title)+'"'+attr(op,id)+'>'+icon(symbol)+'</button>'
-const title = (name,extra='') => '<div class="section-title"><h2>'+esc(name)+'</h2>'+extra+'</div>'
+const title = (name,extra='',avatar='') => '<div class="section-title"><h2'+(avatar?' class="coord-title"':'')+'>'+avatar+esc(name)+'</h2>'+extra+'</div>'
 const hint = str => '<p class="hint">'+esc(str)+'</p>'
 const empty = (message,symbol='check',extra='') => '<div class="empty">'+icon(symbol)+'<span>'+esc(message)+'</span>'+extra+'</div>'
 const num = n => n == null?'—':n.toLocaleString('zh-CN')
@@ -145,12 +145,56 @@ const taskById=id=>data?.tasks.find(t=>t.id===id)
 const stageById=id=>data?.stages.find(s=>s.id===id)
 const treeById=id=>data?.trees.find(w=>w.id===id)
 const agentById=id=>data?.agents.find(a=>a.id===id)
+const botById=id=>id?(data?.bots||[]).find(b=>b.id===id):null
+const treeCoordinatorId=w=>w?.botId||(w?.bot?'bot:'+w.bot:'')
 function parentById(id){
-  const p=(data?.parents||[]).find(x=>x.id===id)||(data?.bots||[]).find(b=>b.id===id||b.name===id)
+  if(!id) return null
+  const p=(data?.parents||[]).find(x=>x.id===id)||botById(id)
   if(p) return p
-  const botTree=(data?.trees||[]).find(w=>w.bot&&('bot:'+w.bot===id||w.bot===id))
-  if(botTree) return {id,name:botTree.bot,kind:'机器人（元数据缺失）',state:'unknown',missingMeta:true}
+  const botTree=(data?.trees||[]).find(w=>treeCoordinatorId(w)===id)
+  if(botTree) return {id,name:botTree.bot||'工作区负责人',kind:'机器人（元数据缺失）',state:'unknown',missingMeta:true}
   return null
+}
+
+// A workspace owner coordinates a root session. Its provider still identifies the executor.
+function agentOwner(a){
+  if(a.botId) return {bot:botById(a.botId),role:'所属机器人'}
+  if(a.parent){
+    const parent=(data.parents||[]).find(p=>p.id===a.parent)
+    return {bot:botById(parent?.botId||parent?.id),role:'协调方'}
+  }
+  return {bot:botById(treeById(a.workspace)?.botId),role:'工作区负责人'}
+}
+const ownerLabel=o=>o.bot?'<small class="agent-owner">'+word([o.role,o.bot.name])+'</small>':''
+const avatarAttr=bot=>bot?' data-avatar="'+data.bots.indexOf(bot)+'"':''
+const avatarStamp=bot=>'<span class="stamp" aria-hidden="true"'+avatarAttr(bot)+'>'+icon('agent')+'</span>'
+const avatarRequests=new Map()
+function loadAvatars(root){
+  for(const slot of root.querySelectorAll('[data-avatar]')){
+    const bot=data.bots[slot.dataset.avatar]
+    if(!bot) continue
+    if(!avatarRequests.has(bot.id)){
+      if(avatarRequests.size>=16) avatarRequests.delete(avatarRequests.keys().next().value)
+      avatarRequests.set(bot.id,api('avatar',{botId:bot.id}).catch(()=>null))
+    }
+    avatarRequests.get(bot.id).then(src=>{
+      if(!slot.isConnected||typeof src!=='string'||!src.startsWith('data:image/png;base64,')) return
+      const svg=slot.localName==='g'
+      const image=svg?document.createElementNS(slot.namespaceURI,'image'):new Image()
+      image.addEventListener('load',()=>slot.classList.add('loaded'))
+      image.addEventListener('error',()=>image.remove())
+      if(svg){
+        image.setAttribute('width','18')
+        image.setAttribute('height','18')
+        image.setAttribute('clip-path','url(#g-avatar-circle)')
+        image.setAttribute('href',src)
+      }else{
+        image.alt=''
+        image.src=src
+      }
+      slot.append(image)
+    })
+  }
 }
 const stageFor=id=>data?.stages.find(s=>s.tasks.includes(id))
 const unassigned=()=>data?data.tasks.filter(t=>!stageFor(t.id)):[]
@@ -326,6 +370,7 @@ function stageRow(s,editing=false){
     badge(state),'row')+move+'</div>'
 }
 function agentRow(a,opts={}){
+  const owner=agentOwner(a)
   const tree=treeById(a.workspace), jobs=jobsFor(a), tel=cohesiveTelemetry(a), primaryJob=tel.job, stage=primaryJob?stageFor(primaryJob.id):null
   const model=tel.model, dur=elapsed(a.stateStartedAt), reason=attentionText(a), liveInfo=describeLiveness(a)
   const pills=[]
@@ -348,7 +393,7 @@ function agentRow(a,opts={}){
   const cls=['row',selected?'is-selected':'',opts.auxiliary?'auxiliary':''].filter(Boolean).join(' ')
   const dataMark=opts.auxiliary?' data-auxiliary="true"':' data-matched="true"'
   const focusKey='row-agent:'+a.id
-  const rowBtn='<button class="'+cls+'"'+attr('agent',a.id)+dataMark+' data-agent-id="'+esc(a.id)+'" data-focus-key="'+esc(focusKey)+'"><span class="stamp">'+icon('agent')+'</span><span class="fill"><b>'+esc(a.name)+'</b><small>'+
+  const rowBtn='<button class="'+cls+'"'+attr('agent',a.id)+dataMark+' data-agent-id="'+esc(a.id)+'" data-focus-key="'+esc(focusKey)+'">'+avatarStamp(owner.bot)+'<span class="fill"><b>'+esc(a.name)+'</b>'+ownerLabel(owner)+'<small>'+
     subline+'</small>'+(pills.length?'<div class="meta-pills">'+pills.join('')+'</div>':'')+'</span>'+badge(a.state)+'</button>'
   if(opts.compact) return rowBtn
   const pinBtn='<button class="pin-btn'+(pinned?' pinned':'')+'"'+attr('agent-pin',a.id)+' aria-pressed="'+(pinned?'true':'false')+'" aria-label="'+(pinned?'取消置顶':'置顶会话')+'" title="'+(pinned?'取消置顶':'置顶会话')+'">'+(pinned?'★':'☆')+'</button>'
@@ -492,6 +537,7 @@ function renderAgentCards(res){
   if(!res.matched.length) return renderEmptyAgents(res.totalUnique,res.hasFilters)
   const parentIds=new Set((data.parents||[]).map(p=>p.id))
   const cards=res.matched.map(a=>{
+    const owner=agentOwner(a)
     const tree=treeById(a.workspace), tel=cohesiveTelemetry(a), primaryJob=tel.job, stage=primaryJob?stageFor(primaryJob.id):null
     const model=tel.model, dur=elapsed(a.stateStartedAt), reason=attentionText(a), liveInfo=describeLiveness(a)
     const missingParent=Boolean(a.parent&&!res.allMap.has(a.parent)&&!parentIds.has(a.parent))
@@ -507,7 +553,7 @@ function renderAgentCards(res){
     ].filter(Boolean).join('')
     return '<article class="agent-card'+(selected?' is-selected':'')+'" data-matched="true" data-agent-id="'+esc(a.id)+'">'+
       '<div class="agent-card-top">'+
-        '<button class="agent-card-main"'+attr('agent',a.id)+' data-focus-key="'+esc(focusKey)+'"><b>'+esc(a.name)+'</b><small>'+word([a.provider,tree?.name,model])+'</small></button>'+
+        '<button class="agent-card-main"'+attr('agent',a.id)+' data-focus-key="'+esc(focusKey)+'">'+avatarStamp(owner.bot)+'<span class="fill"><b>'+esc(a.name)+'</b>'+ownerLabel(owner)+'<small>'+word([a.provider,tree?.name,model])+'</small></span></button>'+
         '<button class="pin-btn'+(pinned?' pinned':'')+'"'+attr('agent-pin',a.id)+' aria-pressed="'+(pinned?'true':'false')+'" aria-label="'+(pinned?'取消置顶':'置顶会话')+'">'+(pinned?'★':'☆')+'</button>'+
       '</div>'+
       '<div class="meta-pills">'+badge(a.state)+pills+'</div>'+
@@ -562,7 +608,9 @@ function renderAgentTree(res){
   for(const p of (data.parents||[])){
     const kids=childrenOf(p.id)
     if(!kids.length) continue
-    html+='<section>'+title(p.name,'<small>协调会话 · '+kids.length+' 个子会话</small>')+
+    const bot=botById(p.botId||p.id)
+    const label=bot&&bot.name!==p.name?'协调方 · '+esc(bot.name):'协调会话'
+    html+='<section>'+title(p.name,'<small>'+label+' · '+kids.length+' 个子会话</small>',bot?avatarStamp(bot):'')+
       renderCoordinatorBadge(p)+'<div class="sub" data-depth="1">'+kids.map(k=>branch(k,new Set([p.id]),1)).join('')+'</div></section>'
   }
   const roots=uniqueList.filter(a=>!a.parent&&!rendered.has(a.id))
@@ -591,7 +639,6 @@ function buildRelationshipGraph(res){
   const visibleAgents=capped?collectContextAgents(res.allMap,visibleMatched,visibleMatchedIds).combined:combined
   const agentMap=new Map(visibleAgents.map(a=>[a.id,a]))
   const parentMetaMap=new Map((data.parents||[]).map(p=>[p.id,p]))
-  const botByName=new Map((data.bots||[]).map(b=>[b.name.toLowerCase(),b]))
 
   const layerOf=new Map()
   const missingParentSet=new Set()
@@ -667,7 +714,7 @@ function buildRelationshipGraph(res){
     const liveInfo=describeLiveness(a)
     const isAux=contextIds.has(a.id)
     const missingParent=missingParentSet.has(a.id)
-    const standaloneOrphan=!a.parent&&!tree?.bot&&!hasChildSet.has(a.id)&&(!jobs.length||isAux)
+    const standaloneOrphan=!a.parent&&!treeCoordinatorId(tree)&&!hasChildSet.has(a.id)&&(!jobs.length||isAux)
     const isOrphan=missingParent||standaloneOrphan
     const col=layerOf.get(a.id)||1
     const logicalKey='agent:'+a.id
@@ -680,8 +727,10 @@ function buildRelationshipGraph(res){
     const safeLiveText=redactGraphText(liveInfo.text)
     const safeLiveDetail=liveInfo.detail?redactGraphText(liveInfo.detail):''
     const safeStage=safeGraphStage(tel.stage)
+    const sessionBot=botById(a.botId)
     const tipParts=[
       safeName,
+      sessionBot?'所属机器人: '+redactGraphText(sessionBot.name):'',
       isAux?'非命中上下文祖先':'',
       '工作状态: '+safeGraphStateText(a.state),
       '连接: '+safeLiveText+(safeLiveDetail?' ('+safeLiveDetail+')':''),
@@ -695,7 +744,7 @@ function buildRelationshipGraph(res){
     ].filter(Boolean)
     addNode({
       opaqueKey:agentOKey,logicalKey,op:'agent',id:a.id,col,orphan:isOrphan,missingParent,auxiliary:isAux,
-      title:safeName,
+      title:safeName,bot:sessionBot,
       sub:word([redactGraphText(a.provider),safeTool?'工具:'+safeTool:safeLiveText,dur]),
       state:a.state,
       tone:agentTone(a),
@@ -703,8 +752,9 @@ function buildRelationshipGraph(res){
     })
 
     // Coordinator / Bot parent (col 0) — never default missing state to 'active'; always sanitize state via safeGraphStateText
-    if(a.parent&&parentMetaMap.has(a.parent)){
-      const p=parentMetaMap.get(a.parent)
+    const p=a.parent?parentMetaMap.get(a.parent):parentById(treeCoordinatorId(tree))
+    if(p){
+      const bot=botById(p.botId||p.id)
       const cLogical='coord:'+p.id
       const cOKey=opaqueGraphKey(cLogical)
       const cState=p.paused===true?'paused':(p.state||'unknown')
@@ -713,29 +763,11 @@ function buildRelationshipGraph(res){
       const safeCState=safeGraphStateText(cState)
       addNode({
         opaqueKey:cOKey,logicalKey:cLogical,op:'coordinator',id:p.id,col:0,orphan:false,auxiliary:true,
-        title:safeCoordName,
-        sub:word([redactGraphText(p.kind)||'协调会话',p.paused===true?'已暂停':safeCState]),
+        title:safeCoordName,bot,
+        sub:word([a.parent?redactGraphText(p.kind)||'协调会话':'工作区负责人',p.paused===true?'已暂停':safeCState]),
         state:cState,
         tone:p.paused===true?'warn':color(cState),
-        tip:[safeCoordName,p.kind?'类型: '+redactGraphText(p.kind):'',p.paused===true?'已暂停':'状态: '+safeCState,safeSpec].filter(Boolean).join(' · ')
-      })
-      addEdge(cOKey,agentOKey,'coord')
-    }else if(!a.parent&&tree?.bot){
-      const matchedBot=botByName.get(tree.bot.toLowerCase())
-      const cId=matchedBot?.id||('bot:'+tree.bot)
-      const cLogical='coord:'+cId
-      const cOKey=opaqueGraphKey(cLogical)
-      const cState=matchedBot?(matchedBot.paused===true?'paused':(matchedBot.state||'unknown')):'unknown'
-      const safeBotName=redactGraphText(matchedBot?.name||tree.bot)
-      const safeSpec=redactGraphText(matchedBot?.specialty)
-      const safeBState=safeGraphStateText(cState)
-      addNode({
-        opaqueKey:cOKey,logicalKey:cLogical,op:'coordinator',id:cId,col:0,orphan:false,auxiliary:true,
-        title:safeBotName,
-        sub:word([matchedBot?redactGraphText(matchedBot.kind)||'机器人':'机器人(元数据缺失)',matchedBot?.paused===true?'已暂停':safeBState]),
-        state:cState,
-        tone:matchedBot?.paused===true?'warn':color(cState),
-        tip:[safeBotName,matchedBot?'状态: '+safeBState:'机器人列表缺失，状态未知',safeSpec].filter(Boolean).join(' · ')
+        tip:[safeCoordName,bot?'协调方: '+redactGraphText(bot.name):'',p.kind?'类型: '+redactGraphText(p.kind):'',p.paused===true?'已暂停':'状态: '+safeCState,safeSpec].filter(Boolean).join(' · ')
       })
       addEdge(cOKey,agentOKey,'coord')
     }else if(a.parent&&agentMap.has(a.parent)&&a.parent!==a.id){
@@ -879,12 +911,13 @@ function renderRelationshipGraph(res){
     const cls=['g-node','tone-'+n.tone,n.auxiliary?'auxiliary':'',isSel?'selected':'',isConn?'connected':'',isDim?'dimmed':''].filter(Boolean).join(' ')
     const stateStr=stateCue(n.state)+' '+safeGraphStateText(n.state)+(n.auxiliary&&n.op==='agent'?' · 上下文':n.missingParent?' · 父缺失':n.orphan?' · 独立':'')
     const matchAttr=n.op==='agent'?(n.auxiliary?' data-auxiliary="true"':' data-matched="true"'):''
+    const avatar=n.bot?'<g class="g-avatar" aria-hidden="true" transform="translate(12,6)"'+avatarAttr(n.bot)+'><path transform="scale(.75)" d="'+symbols.agent+'"/></g>':''
     // Opaque key only — zero raw orcaSessionId/paneKey/paths in SVG DOM attributes!
     return '<g class="'+cls+'" tabindex="0" role="button" data-graph-node="'+esc(n.opaqueKey)+'" data-node-kind="'+esc(n.op)+'"'+matchAttr+' data-tip="'+esc(n.tip)+'" aria-label="'+esc(n.tip)+'" transform="translate('+n.x+','+n.y+')">'+
       '<title>'+esc(n.tip)+'</title>'+
       '<rect class="g-node-box" width="'+n.w+'" height="'+n.h+'" rx="9"/>'+
       '<rect class="g-node-bar" x="0" y="0" width="5" height="'+n.h+'" rx="2"/>'+
-      '<text class="g-node-title" x="13" y="20">'+esc(truncateVisual(n.title,maxTitleUnits))+'</text>'+
+      avatar+'<text class="g-node-title" x="'+(avatar?36:13)+'" y="20">'+esc(truncateVisual(n.title,maxTitleUnits-(avatar?4:0)))+'</text>'+
       '<text class="g-node-state" x="13" y="'+(n.h-22)+'">'+esc(truncateVisual(stateStr,maxSubUnits))+'</text>'+
       '<text class="g-node-sub" x="13" y="'+(n.h-8)+'">'+esc(truncateVisual(n.sub||'—',maxSubUnits))+'</text>'+
     '</g>'
@@ -903,6 +936,7 @@ function renderRelationshipGraph(res){
     '</div>'+btn('graph-compact','',graphCompact?'标准缩放':'紧凑缩放','secondary')+'</div>'+
     '<div class="graph-scroll" role="region" aria-label="智能体关系图"><svg class="rel-graph" width="'+g.width+'" height="'+g.height+'" viewBox="0 0 '+g.width+' '+g.height+'" role="img" aria-label="协调方、会话与任务分层有向关系图（箭头方向由父指向子）">'+
       '<defs>'+
+        '<clipPath id="g-avatar-circle"><circle cx="9" cy="9" r="9"/></clipPath>'+
         '<marker id="arrow-std" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 1 L7 4 L0 7 z" fill="var(--secondary)"/></marker>'+
         '<marker id="arrow-accent" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 1 L7 4 L0 7 z" fill="var(--accent)"/></marker>'+
         '<marker id="arrow-warn" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 1 L7 4 L0 7 z" fill="var(--warn)"/></marker>'+
@@ -961,6 +995,7 @@ function updateAgentBody(){
     clearBtn.remove()
   }
   body.innerHTML=renderAgentViewContent(res)
+  loadAvatars(body)
 }
 
 function highlightGraphSelection(opaqueKey){
@@ -1074,6 +1109,7 @@ function render(){
   if(!data){syncHeaderOffset();return}
   const show={home,stage:stagePage,task:searchPage,agent:agents,tree:searchPage,todo}
   view.innerHTML=show[page]()
+  loadAvatars(view)
   if(el('rows'))updateRows()
   syncHeaderOffset()
   restoreFocus(savedFocus)
@@ -1113,10 +1149,12 @@ function taskInfo(t){
     (t.result?title('结果摘要')+description(t.result):'')
 }
 function agentInfo(a){
+  const owner=agentOwner(a)
   const parent=agentById(a.parent), external=(data.parents||[]).find(p=>p.id===a.parent), w=treeById(a.workspace)
   const children=data.agents.filter(other=>other.parent===a.id&&other.id!==a.id), jobs=jobsFor(a)
   const tel=cohesiveTelemetry(a), model=tel.model||'未记录', dur=elapsed(a.stateStartedAt), reason=attentionText(a), liveInfo=describeLiveness(a)
   return '<dl>'+line('工作状态',badge(a.state))+
+    (owner.bot?field(owner.role,owner.bot.name):'')+
     field('连接/活跃观测',liveInfo.text+(liveInfo.detail?'（'+liveInfo.detail+'）':''))+
     field('智能体',a.provider)+
     field('模型',model)+
@@ -1130,7 +1168,7 @@ function agentInfo(a){
     (children.length?title('子会话')+children.map(c=>agentRow(c,{compact:true})).join(''):'')+title('关联任务')+related(jobs)
 }
 function coordinatorInfo(c){
-  const kids=data.agents.filter(a=>a.parent===c.id||(!a.parent&&treeById(a.workspace)?.bot===c.name))
+  const kids=data.agents.filter(a=>a.parent===c.id||(!a.parent&&treeCoordinatorId(treeById(a.workspace))===c.id))
   const cState=c.paused?'paused':(c.state||'unknown')
   return '<dl>'+line('状态',badge(cState))+
     field('类型',c.kind||c.agent||'协调会话')+
@@ -1183,7 +1221,7 @@ function openDetail(op,id,back=false,triggerEl=null,presetFocusSelector=null){
   }
   if(!back) modalTrail.push({op,id})
   const info={stage:[stageById,stageInfo],task:[taskById,taskInfo],tree:[treeById,treeInfo],agent:[agentById,agentInfo],coordinator:[parentById,coordinatorInfo]}
-  let heading,body
+  let heading,body,avatar=''
   if(op==='edit'||op==='new'){
     heading=id?'编辑本地里程碑':'新建本地里程碑'
     body=editor(id)
@@ -1195,10 +1233,13 @@ function openDetail(op,id,back=false,triggerEl=null,presetFocusSelector=null){
     const [find,display]=entry, obj=find(id)
     if(!obj)return closeDetail()
     heading=obj.name
+    if(op==='agent') avatar=avatarStamp(agentOwner(obj).bot)
+    if(op==='coordinator') avatar=avatarStamp(botById(obj.botId||obj.id))
     body=display(obj)
   }
-  sheet.innerHTML='<div class="dialog-top">'+(modalTrail.length>1?btn('back','','返回'):'')+'<h2 id="heading">'+esc(heading)+
+  sheet.innerHTML='<div class="dialog-top">'+(modalTrail.length>1?btn('back','','返回'):'')+avatar+'<h2 id="heading">'+esc(heading)+
     '</h2>'+small('close','','close','关闭')+'</div><div class="body">'+body+'<div id="saveError" role="alert"></div></div>'
+  loadAvatars(sheet)
   if(!sheet.open)sheet.showModal()
   sheet.scrollTop=0
   if(el('name'))el('name').focus()
@@ -1220,6 +1261,7 @@ function closeDetail(skipRefresh=false){
   modalTrail=[]
   dirtyEdit=false
   if(sheet.open) sheet.close()
+  sheet.replaceChildren()
   restoreTriggerFocus()
   if(!skipRefresh) flushPendingRefresh()
 }
@@ -1365,6 +1407,7 @@ async function handle(button,triggerEl=null){
 
 function resetProjectState(nextId){
   data=null
+  avatarRequests.clear()
   activeProjectId=nextId||''
   lastSuccessAt=0
   moduleLastSuccess={}
@@ -1445,6 +1488,7 @@ async function loadBoard(reload=false,background=false){
       return
     }
     pendingRefresh=false
+    avatarRequests.clear()
     data=next
     activeProjectId=next.project.id
     if(project.value!==activeProjectId&&Array.from(project.options).some(o=>o.value===activeProjectId)){

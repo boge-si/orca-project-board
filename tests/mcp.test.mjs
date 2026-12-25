@@ -10,6 +10,7 @@ import {cachedCollect,clearQueryCache,label,present,tools} from '../mcp/queries.
 
 const p={id:'p',name:'demo',path:'C:/private',kind:'git',remote:'private'}
 const board={
+  bots:[{id:'private-bot',avatar:'data:image/png;base64,private'}],
   items:[{id:'i',owner:'bot',number:5,title:'Auto',state:'in_progress',detail:'private',tasks:['t']}],
   tasks:[{
     id:'t',status:'blocked',name:'Task C:/private',deps:[],ownerIds:['i'],agentId:'child',
@@ -20,16 +21,16 @@ const board={
     ],
     current:'cur',space:'p::C:/private',result:'private'
   }],
-  trees:[{id:'p::C:/private',name:'main',branch:'topic/bug',main:true,state:'active',path:'C:/private',
+  trees:[{id:'p::C:/private',name:'main',branch:'topic/bug',main:true,state:'active',path:'C:/private',botId:'private-bot',
     git:{changes:1,base:'main',localAhead:null,dirtyFiles:['private']}}],
   agents:[{
-    id:'child',parent:'external',provider:'codex',name:'private',state:'working',workspace:'p::C:/private',
+    id:'child',parent:'external',provider:'codex',name:'private',state:'working',workspace:'p::C:/private',botId:'private-bot',
     session:'private',updated:1700000000000,stateStartedAt:1699999900000,liveness:'live',
     livenessObservedAt:1699999950000,livenessSource:'execution_host',stage:'working',
     toolName:'Bash',interrupted:false,mainOutcome:'success',
     attention:{requiresAction:true,categories:['approval_needed'],reason:'private'},nextAction:'approve'
   }],
-  parents:[{id:'external',name:'private'}],gates:[{task:'t',state:'open',title:'private'}],
+  parents:[{id:'external',name:'private',botId:'private-bot'}],gates:[{task:'t',state:'open',title:'private'}],
   warnings:['private'],modules:{worktrees:{ok:true,updatedAt:15},bots:{ok:false,updatedAt:null,error:'private'}},
   degraded:true,partial:true,updated:15,dispatchCount:1
 }
@@ -42,6 +43,7 @@ test('read models retain links, omit raw objects and mark partial reads',()=>{
     assert.equal(view.degraded,true)
     assert.equal(view.milestoneSource,'automatic')
     assert.ok(!JSON.stringify(view).includes('private'),'sentinel leaked in '+name)
+    assert.doesNotMatch(JSON.stringify(view),/botId|avatar|data:image/,'panel-only avatar fields in '+name)
   }
   const tasks=present('list_tasks',{},p,board,null)
   const agents=present('list_agents',{},p,board,null)

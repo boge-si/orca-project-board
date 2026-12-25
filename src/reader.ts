@@ -145,6 +145,11 @@ export async function paginate<T>(
   return {items:out,incomplete,...(partialError?{partialError:true}:{})}
 }
 
+function botIdentity(row:Row){
+  const botId=text(row.botId)||text(row.botOwner?.botId)
+  return botId?{botId}:{}
+}
+
 export function normalizeAgents(data:unknown,workspace:string,parent=''):Agent[]{
   return list(data).flatMap(a=>{
     const id=text(a.paneKey)||text(a.orcaSessionId)
@@ -152,6 +157,7 @@ export function normalizeAgents(data:unknown,workspace:string,parent=''):Agent[]
     const entry:Agent={
       id,
       workspace,
+      ...botIdentity(a),
       parent:text(a.parentPaneKey)||parent,
       name:text(a.displayName)||text(a.taskTitle)||text(a.conversationName)||text(a.agentType)||'未命名会话',
       provider:text(a.agentType),
@@ -181,7 +187,7 @@ function space(w:Row):Space{
   const id=text(w.worktreeId)
   return {id,name:text(w.displayName)||shortPath(id),state:text(w.status)||'unknown',branch:text(w.branch).replace(/^refs\/heads\//,''),
     path:text(w.path),main:!!w.isMainWorktree,updated:Number(w.lastActivityAt)||0,terminals:Number(w.liveTerminalCount)||0,
-    bot:text(w.bot),parent:text(w.parentWorktreeId),agents:normalizeAgents(w.agents,id)}
+    bot:text(w.bot),...botIdentity(w),parent:text(w.parentWorktreeId),agents:normalizeAgents(w.agents,id)}
 }
 
 export async function catalog(){
@@ -308,7 +314,7 @@ function parseBots(data:Row):BotInfo[]{
     const paused=typeof b.paused==='boolean'?b.paused:null
     const state=text(b.state)||(paused===true?'paused':'unknown')
     return {
-      id:text(b.id)||text(b.name),
+      id:text(b.id),
       name:text(b.name),
       agent:text(b.agent),
       kind:text(b.kind)||text(b.agent)||'bot',
@@ -418,6 +424,7 @@ export async function collect(
   const runs=new Map<string,string>(runsSlot.value.items.map(r=>[r.id,r.objective]))
   const people=new Map<string,string>(agentsSlot.value.filter(a=>a.paneKey&&a.title).map(a=>[a.paneKey,a.title]))
   const peopleMeta=new Map<string,Partial<ParentInfo>>(agentsSlot.value.filter(a=>a.paneKey).map(a=>[a.paneKey,{
+    ...botIdentity(a),
     kind:text(a.kind)||undefined,
     state:text(a.state)||undefined,
     updated:Number(a.updatedAt)||undefined

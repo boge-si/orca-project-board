@@ -9,6 +9,7 @@ export type AgentAttention = {
 export type Agent = {
   id:string; parent:string; name:string; provider:string; state:string
   session:string; workspace:string; updated:number; job:string
+  botId?:string
   address?:string
   dispatchId?:string
   taskId?:string
@@ -31,10 +32,11 @@ export type BotInfo = {
 }
 export type ParentInfo = {
   id:string; name:string; kind?:string; state?:string; paused?:boolean|null; specialty?:string; updated?:number
+  botId?:string
 }
 export type Space = {
   id:string; name:string; branch:string; path:string; main:boolean; state:string
-  updated:number; terminals:number; agents:Agent[]; bot:string; parent:string
+  updated:number; terminals:number; agents:Agent[]; bot:string; botId?:string; parent:string
 }
 export type GitInfo = {
   changes:number; ahead:number|null; behind:number|null; upstream:string; base:string
@@ -200,6 +202,8 @@ export function linkBoard(input:Inputs) {
 
   // Deterministically pick ONE winning task/dispatch per agent and apply its cohesive telemetry tuple.
   for(const agent of agents){
+    const botId=peopleMeta?.get(agent.id)?.botId
+    if(!agent.botId&&botId) agent.botId=botId
     const linkedTasks=tasks.filter(t=>t.agentId===agent.id)
     const winner=selectWinningTask(linkedTasks)
     if(!winner) continue
@@ -226,8 +230,9 @@ export function linkBoard(input:Inputs) {
       const matchedById=botById.get(id)
       const name=people.get(id)||matchedById?.name||'外部协调会话'
       const meta=peopleMeta?.get(id)
-      const matchedBot=matchedById||botByName.get(name.toLowerCase())
+      const matchedBot=meta?.botId?botById.get(meta.botId):matchedById||botByName.get(name.toLowerCase())
       const entry:ParentInfo={id,name}
+      if(meta?.botId) entry.botId=meta.botId
       const kind=meta?.kind||matchedBot?.kind
       const state=meta?.state||matchedBot?.state
       const paused=meta?.paused ?? matchedBot?.paused

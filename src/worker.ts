@@ -1,6 +1,7 @@
 import type { OrcaWorkerApi, PanelRequestContext } from 'orca/worker'
 import { catalog, collect, parallel, recentProject } from './reader.ts'
 import { alerts } from './alerts.ts'
+import { readBotAvatar } from './avatars.ts'
 import { publishLayout, readSharedLayout, readSharedRaw, restoreSharedRaw } from './sharing.ts'
 import {
   LAYOUT_SCHEMA_VERSION,
@@ -308,6 +309,7 @@ export default function activate(orca:OrcaWorkerApi){
     return project
   }
 
+  orca.panels.handle('avatar',raw=>readBotAvatar(raw))
   orca.panels.handle('projects',async()=>{
     const [all,focused]=await Promise.all([catalog(),orca.host.call('workspace.readContext',{}).catch(()=>null)])
     projects=all
