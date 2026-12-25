@@ -612,7 +612,7 @@ try{
   window.orca.plugin.request=async(method,body)=>{
     if(method!=='avatar') return origReq(method,body)
     avatarCalls.push(body.botId)
-    return avatars.get(body.botId)??null
+    return avatars.get(body.botId)??{reason:'missing'}
   }
   const session={name:'同名会话',state:'done',provider:'codex',model:'same-model',parent:''}
   boardOverride={...empty,project:third,updated:Date.now(),stages:[],alerts:[],
@@ -649,14 +649,22 @@ try{
   click(agentEl('a1').querySelector('.agent-card-main'))
   await settle()
   assert.equal(select('#sheet .dialog-top img').src,red)
+  assert.ok(select('#sheet [data-avatar-note]').hidden)
   assert.match(select('#sheet').textContent,/工作区负责人甲.*codex/)
+  click(op('close'))
+  click(agentEl('a4').querySelector('.agent-card-main'))
+  await settle()
+  assert.match(select('#sheet [data-avatar-note]').textContent,/未找到头像文件/)
+  assert.equal(select('#sheet [data-avatar-note]').hidden,false)
   click(op('close'))
   click(op('agent-view','graph'))
   await settle()
   const coord=select('.g-node[data-node-kind="coordinator"]:has(image)')
   assert.equal(coord.querySelector('image').getAttribute('href'),red)
-  assert.equal(select('.g-node[data-node-kind="agent"] image').getAttribute('href'),blue)
-  assert.equal(selectAll('.g-node image').length,2)
+  const graphAvatar=role=>selectAll('.g-node[data-node-kind="agent"]').find(n=>n.dataset.tip.includes(role))?.querySelector('image')
+  assert.equal(graphAvatar('工作区负责人: 甲').getAttribute('href'),red)
+  assert.equal(graphAvatar('所属机器人: 乙').getAttribute('href'),blue)
+  assert.equal(selectAll('.g-node image').length,3)
   assert.doesNotMatch(select('.rel-graph').outerHTML,/first-bot|second-bot|missing-bot/)
   assert.ok(select('.g-edge[data-from="'+coord.dataset.graphNode+'"]'))
   coord.dispatchEvent(new window.KeyboardEvent('keydown',{key:'Enter',bubbles:true}))
@@ -671,7 +679,8 @@ try{
   click('#refresh')
   await settle()
   assert.equal(select('.g-node[data-node-kind="coordinator"] image').getAttribute('href'),blue)
-  assert.equal(select('.g-node[data-node-kind="agent"] image'),null)
+  assert.equal(graphAvatar('工作区负责人: 甲').getAttribute('href'),blue)
+  assert.equal(graphAvatar('所属机器人: 乙'),null)
   let finishLate
   avatars.set('first-bot',new Promise(r=>{finishLate=r}))
   click('#refresh')

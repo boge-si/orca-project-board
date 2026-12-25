@@ -5,7 +5,8 @@ import {mkdtemp,mkdir,writeFile,rm} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import * as z from 'zod/v4'
-import {readBotAvatar} from './avatars.ts'
+import {createAvatarReader} from './avatars.ts'
+import {crc32,deflateSync} from 'node:zlib'
 import {
   LAYOUT_SCHEMA_VERSION,
   parseTimestampMs,
@@ -65,7 +66,10 @@ test('本机头像只按配置中的 Bot ID 和上传摘要读取，换图、缺
     await writeFile(join(target,'bot.json'),JSON.stringify({id,agent:'codex',avatar,secret:'not for panel'}))
     await writeFile(join(target,'avatar.png'),png)
   }
-  const read=(botId:string)=>readBotAvatar({botId},dir)
+  const read=async(botId:string)=>{
+    const result=await createAvatarReader([],dir)({botId})
+    return result.data?'data:image/png;base64,'+result.data:null
+  }
   await setup('renamed','alpha',red)
   await setup('alpha','beta',blue)
   await mkdir(join(dir,'broken'))
@@ -93,9 +97,64 @@ test('本机头像只按配置中的 Bot ID 和上传摘要读取，换图、缺
   assert.equal(await read('beta'),null,'ambiguous ID')
 })
 
+test('非默认 Bot 目录与大头像分段读取，不串配置、不传私有数据、换图后重新核对',async t=>{
+  const root=await mkdtemp(join(tmpdir(),'board-avatar-compat-'))
+  t.after(()=>rm(root,{recursive:true,force:true}))
+  const folder=join(root,'另一份配置'),other=join(root,'默认配置')
+  await mkdir(folder)
+  await mkdir(other)
+  const botId='known'
+  async function upload(dir:string,png:Buffer){
+    const avatar='upload:'+createHash('sha256').update(png).digest('hex').slice(0,16)
+    await writeFile(join(dir,'bot.json'),JSON.stringify({id:botId,avatar}))
+    await writeFile(join(dir,'avatar.png'),png)
+  }
+  const uint=(n:number)=>{const bytes=Buffer.alloc(4);bytes.writeUInt32BE(n);return bytes}
+  const chunk=(type:string,data:Buffer)=>{
+    const bytes=Buffer.concat([Buffer.from(type),data])
+    return Buffer.concat([uint(data.length),bytes,uint(crc32(bytes))])
+  }
+  const header=Buffer.concat([Buffer.from('89504e470d0a1a0a','hex'),
+    chunk('IHDR',Buffer.concat([uint(512),uint(512),Buffer.from([8,2,0,0,0])]))])
+  const rows=Buffer.alloc(512*(1+512*3))
+  const idat=chunk('IDAT',deflateSync(rows,{level:0})),iend=chunk('IEND',Buffer.alloc(0))
+  const small=Buffer.concat([header,chunk('IDAT',deflateSync(rows)),iend])
+  const png=Buffer.concat([header,chunk('bKGD',Buffer.alloc(6)),chunk('tEXt',Buffer.from('Note\0private')),idat,iend])
+  assert.ok(png.length>700*1024)
+  await upload(other,small)
+  await upload(folder,png)
+  const reader=createAvatarReader([folder,folder],other)
+  const first=await reader({botId,path:other})
+  assert.ok(first.data&&first.version)
+  assert.equal(first.parts,2)
+  const next=await reader({botId,part:1,version:first.version})
+  assert.ok(next.data)
+  for(const reply of [first,next]){
+    assert.ok(Buffer.byteLength(JSON.stringify(reply))<1024*1024)
+    assert.doesNotMatch(JSON.stringify(reply),/private|配置|avatar.png/)
+  }
+  assert.deepEqual(Buffer.from(first.data+next.data,'base64'),Buffer.concat([header,idat,iend]))
+  assert.equal((await reader({botId,known:first.version})).unchanged,true)
+  assert.equal((await reader({botId,part:1,version:'old'})).reason,'changed')
+  assert.equal((await reader({botId,part:1.2})).reason,'request')
+  assert.equal((await reader({botId:'missing',dir:other})).reason,'home')
+  assert.equal((await createAvatarReader([folder,other])({botId})).reason,'ambiguous')
+  await upload(folder,small)
+  assert.equal((await reader({botId,part:1,version:first.version})).reason,'changed')
+  const refreshed=await createAvatarReader([folder])({botId,known:first.version})
+  assert.equal(refreshed.parts,1)
+  assert.equal(refreshed.data,small.toString('base64'))
+  await upload(folder,Buffer.alloc(2*1024*1024+1))
+  assert.equal((await createAvatarReader([folder])({botId})).reason,'size')
+})
+
 test('工作区 Bot 与执行会话按各自的明确 ID 关联，快照不携带图片或配置',async()=>{
-  const board=await collect({...fixture().project,kind:'folder'},{cliFn:async(cmd,sub)=>{
-    if(cmd==='worktree')return {worktrees:[{
+  const homes:string[]=[]
+  const board=await collect({...fixture().project,kind:'folder'},{onBotHomes:dirs=>homes.push(...dirs),cliFn:async(cmd,sub)=>{
+    if(cmd==='worktree')return {worktrees:[
+      {botHome:true,hostId:'local',workspaceKind:'folder-workspace',path:'/private-local'},
+      {botHome:true,hostId:'remote',workspaceKind:'folder-workspace',path:'/private-remote'},
+      {botHome:false,hostId:'local',workspaceKind:'folder-workspace',path:'/private-project'},{
       worktreeId:'w',repoId:'proj',bot:'同名',botOwner:{botId:'owner',installationId:'private'},
       agents:[{paneKey:'root',agentType:'codex',displayName:'同名',children:[
         {paneKey:'child',agentType:'codex',botId:'runner'}
@@ -108,6 +167,7 @@ test('工作区 Bot 与执行会话按各自的明确 ID 关联，快照不携�
     ]}
     return {agents:[],workers:[],runs:[],items:[]}
   }})
+  assert.deepEqual(homes,['/private-local'])
   assert.equal(board.trees[0].botId,'owner')
   assert.ok(!('botId' in board.agents[0]))
   assert.equal(board.agents[1].botId,'runner')

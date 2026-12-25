@@ -277,21 +277,86 @@ function agentOwner(a){
 const ownerLabel=o=>o.bot||o.role==='群聊关联'?'<small class="agent-owner">'+word([o.role,o.bot?.name])+'</small>':''
 const avatarAttr=bot=>bot?' data-avatar="'+data.bots.indexOf(bot)+'"':''
 const avatarStamp=bot=>'<span class="stamp" aria-hidden="true"'+avatarAttr(bot)+'>'+icon('agent')+'</span>'
-const avatarRequests=new Map()
+const avatarRequests=new Map(), avatarThumbs=new Map()
+const avatarMessages={
+  home:'没有找到对应的本机 Bot 目录，请核对所在设备和账户。',
+  config:'未能读取对应的 Bot 配置，请检查本机目录和读取权限。',
+  ambiguous:'有多个目录对应同一 Bot，已避免显示错误头像。',
+  default:'当前没有上传头像，使用通用图标。',
+  source:'当前头像来源不受支持，使用通用图标。',
+  missing:'本机未找到头像文件，请检查 Bot 的头像是否已同步。',
+  file:'头像文件不可用，请核对 Bot 的本机头像。',
+  access:'无法读取本机头像，请检查目录和文件读取权限。',
+  size:'头像文件超过 2 MB，暂时无法显示。',
+  format:'头像文件格式异常或不完整，无法读取。',
+  changed:'头像正在更新，请稍后刷新看板。',
+  request:'未能取得头像，请刷新看板后重试。',
+  decode:'已收到头像，但图片无法显示，请刷新后重试。'
+}
+async function avatarThumbnail(botId){
+  const cached=avatarThumbs.get(botId)
+  const first=await api('avatar',cached?{botId,known:cached.version}:{botId})
+  // A panel already open during an upgrade can still receive the earlier worker's reply.
+  if(typeof first==='string'&&first.startsWith('data:image/png;base64,'))return {src:first}
+  if(first?.unchanged&&cached?.version===first.version&&cached)return cached
+  if(first?.reason)return {reason:first.reason}
+  if(!first?.data||!Number.isInteger(first.parts)||first.parts<1||first.parts>5)return {reason:'request'}
+  let encoded=first.data
+  for(let part=1;part<first.parts;part++){
+    const next=await api('avatar',{botId,part,version:first.version})
+    if(next?.reason)return {reason:next.reason}
+    if(!next?.data||next.version!==first.version||next.parts!==first.parts)return {reason:'changed'}
+    encoded+=next.data
+  }
+  try{
+    const image=new Image()
+    image.src='data:image/png;base64,'+encoded
+    await image.decode()
+    const canvas=document.createElement('canvas')
+    canvas.width=canvas.height=Math.min(96,image.naturalWidth)
+    const ctx=canvas.getContext('2d')
+    ctx.imageSmoothingQuality='high'
+    ctx.drawImage(image,0,0,canvas.width,canvas.height)
+    return {src:canvas.toDataURL('image/png'),version:first.version}
+  }catch{return {reason:'decode'}}
+}
+
+function avatarProblem(slot,reason){
+  if(!slot.isConnected)return
+  const message=avatarMessages[reason]||avatarMessages.request
+  slot.setAttribute('title',message)
+  if(slot.closest('.dialog-top')){
+    const note=sheet.querySelector('[data-avatar-note]')
+    if(note){note.textContent=message;note.hidden=false}
+  }
+}
+
 function loadAvatars(root){
   for(const slot of root.querySelectorAll('[data-avatar]')){
     const bot=data.bots[slot.dataset.avatar]
     if(!bot) continue
     if(!avatarRequests.has(bot.id)){
-      if(avatarRequests.size>=16) avatarRequests.delete(avatarRequests.keys().next().value)
-      avatarRequests.set(bot.id,api('avatar',{botId:bot.id}).catch(()=>null))
+      if(avatarRequests.size>=32)avatarRequests.delete(avatarRequests.keys().next().value)
+      avatarRequests.set(bot.id,avatarThumbnail(bot.id).catch(()=>({reason:'request'})))
     }
-    avatarRequests.get(bot.id).then(src=>{
-      if(!slot.isConnected||typeof src!=='string'||!src.startsWith('data:image/png;base64,')) return
+    avatarRequests.get(bot.id).then(result=>{
+      if(!slot.isConnected)return
+      const {src,version}=result
+      if(!src){
+        avatarThumbs.delete(bot.id)
+        return avatarProblem(slot,result.reason)
+      }
+      if(version&&!avatarThumbs.has(bot.id)&&avatarThumbs.size>=32)avatarThumbs.delete(avatarThumbs.keys().next().value)
+      if(version)avatarThumbs.set(bot.id,result)
       const svg=slot.localName==='g'
       const image=svg?document.createElementNS(slot.namespaceURI,'image'):new Image()
       image.addEventListener('load',()=>slot.classList.add('loaded'))
-      image.addEventListener('error',()=>image.remove())
+      image.addEventListener('error',()=>{
+        image.remove()
+        if(!slot.isConnected)return
+        avatarThumbs.delete(bot.id)
+        avatarProblem(slot,'decode')
+      })
       if(svg){
         image.setAttribute('width','18')
         image.setAttribute('height','18')
@@ -996,12 +1061,12 @@ function buildRelationshipGraph(res){
     const safeLiveText=liveInfo?redactGraphText(liveInfo.text):''
     const safeLiveDetail=liveInfo?.detail?redactGraphText(liveInfo.detail):''
     const safeStage=safeGraphStage(tel.stage)
-    const sessionBot=botById(a.botId)
+    const owner=agentOwner(a),sessionBot=owner.bot
     const tipParts=[
       safeName,
       groupChat?'群聊关联':'',
       a.historyOnly?'历史会话':groupChat&&a.job?redactGraphText(a.job):'',
-      sessionBot?'所属机器人: '+redactGraphText(sessionBot.name):'',
+      sessionBot?owner.role+': '+redactGraphText(sessionBot.name):'',
       isAux?'非命中上下文祖先':'',
       hasAgentState(a.state)?'工作状态: '+safeGraphStateText(a.state):'',
       safeLiveText?'连接: '+safeLiveText+(safeLiveDetail?' ('+safeLiveDetail+')':''):'',
@@ -1629,6 +1694,7 @@ function openDetail(op,id,back=false,triggerEl=null,presetFocusSelector=null){
     if(op==='agent') avatar=avatarStamp(agentOwner(obj).bot)
     if(op==='coordinator') avatar=avatarStamp(botById(obj.botId||obj.id))
     body=display(obj)
+    if(avatar)body='<p class="hint" role="status" data-avatar-note hidden></p>'+body
   }
   sheet.classList.toggle('milestone-editor',op==='edit'||op==='new')
   sheet.innerHTML='<div class="dialog-top">'+(modalTrail.length>1?btn('back','','返回'):'')+avatar+'<h2 id="heading">'+esc(heading)+
@@ -1823,6 +1889,7 @@ async function handle(button,triggerEl=null){
 function resetProjectState(nextId){
   data=null
   avatarRequests.clear()
+  avatarThumbs.clear()
   activeProjectId=nextId||''
   lastSuccessAt=0
   moduleLastSuccess={}

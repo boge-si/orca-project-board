@@ -2,11 +2,13 @@
 
 把多个本机项目的里程碑、编排任务、智能体与子会话、工作树和待办集中在一个 Orca 侧栏里。项目数据只读，分组留在本机。
 
-## v0.3.1
+## v0.3.2
+
+看板会从 Orca 登记的本机 Bot 目录读取上传头像，兼容带附加信息和较大的 PNG。点开会话详情可查看头像未加载的原因。
 
 从总览查看待办与风险、今日成果、运行中的会话和待验收事项。在任务页按创建日或完成日筛选。群内的工作可按事项或成员会话关联，手动关联只在本机看板生效。详见[使用说明与验收清单](docs/board-59-guide.md)。
 
-插件源码和可选的只读 MCP 包见 [v0.3.1 发布页](https://github.com/boge-si/orca-project-board/releases/tag/v0.3.1)。从同版本号的本地预览升级时，请核对安装来源和版本标签。
+插件源码和可选的只读 MCP 包见 [v0.3.2 发布页](https://github.com/boge-si/orca-project-board/releases/tag/v0.3.2)。从同版本号的本地预览升级时，请核对安装来源和版本标签。
 
 ## 安装
 
@@ -15,7 +17,7 @@
 1. 在 Orca 打开「设置 → 插件 → 添加插件 → 从 Git URL 安装」，粘贴下方地址。也可以在社区目录中搜索 `boge-si.project-board`。
 
    ```text
-   https://github.com/boge-si/orca-project-board#v0.3.1
+   https://github.com/boge-si/orca-project-board#v0.3.2
    ```
 
 2. 核对发布者 `boge-si` 和仓库地址，阅读权限再决定是否安装。插件会以当前用户权限运行本机代码，读取工作区、智能体状态和历史会话统计，保存本地设置。详见下文「权限和实现」。
@@ -24,7 +26,7 @@
 也可以从终端安装。首次执行会列出权限和带本次审批指纹的命令，核对无误后按 Orca 的提示完成安装。
 
 ```powershell
-orca plugin install boge-si/orca-project-board@v0.3.1 --json
+orca plugin install boge-si/orca-project-board@v0.3.2 --json
 ```
 
 ## 本机只读 MCP 服务
@@ -32,7 +34,7 @@ orca plugin install boge-si/orca-project-board@v0.3.1 --json
 英文客户端配置见 [MCP setup and privacy](MCP.md)。服务名为 `io.github.boge-si/orca-project-board`，通过标准输入输出通信，不监听网络端口。先启动 Orca 并打开项目，再选一种接入方式。
 
 - **Orca** 在「设置 → MCP 服务器 → 来自插件」中找到 `orca-project-board`，为需要的智能体启用。首次运行需要 npx 下载固定版本的发行包。
-- **支持 MCPB 的客户端** 从 [v0.3.1 发布页](https://github.com/boge-si/orca-project-board/releases/tag/v0.3.1) 下载并安装 `.mcpb`。
+- **支持 MCPB 的客户端** 从 [v0.3.2 发布页](https://github.com/boge-si/orca-project-board/releases/tag/v0.3.2) 下载并安装 `.mcpb`。
 - **其他 MCP 客户端** 在配置中加入下列条目。客户端若不能直接启动 Windows 上的 npx，可用 [本地 Node 启动方式](MCP.md)。
 
 ```json
@@ -40,7 +42,7 @@ orca plugin install boge-si/orca-project-board@v0.3.1 --json
   "mcpServers": {
     "orca-project-board": {
       "command": "npx",
-      "args": ["--yes", "https://github.com/boge-si/orca-project-board/releases/download/v0.3.1/orca-project-board-mcp-0.3.1.tgz"]
+      "args": ["--yes", "https://github.com/boge-si/orca-project-board/releases/download/v0.3.2/orca-project-board-mcp-0.3.2.tgz"]
     }
   }
 }
@@ -106,7 +108,7 @@ orca plugin open boge-si.project-board --panel project-board --json
 - 完成率按派发到该项目的编排任务计算，多次派发只算一个任务。没有项目派发依据的任务不纳入统计。已删除工作树的任务可通过仓库标识保留。任务依赖和决策只显示能关联到本项目任务的部分。
 - 父子关系使用 Orca 提供的会话关联。已登记的外部协调会话单列，不计入项目内会话数；缺失父节点的会话明确标注「父节点缺失」并隔离展示。任务与执行会话采用 **ID 优先关联**（匹配会话 ID / 派发 ID / 终端句柄），未命中时回退至同工作区内唯一任务标题匹配并在界面标注「按标题推断」。历史会话仅标注「历史会话」，不补写缺失的工作状态或心跳。失联、久未更新和退出等提示仍会显示。
 - **群聊关联** 当本机工作区列表完整，且工作树记录的群聊来源会话 ID 只对应当前项目和一个机器人时，看板会补显正在工作或等待处理的群聊主会话。多棵树引用同一会话只显示一次，直接登记的会话优先。子智能体仅在 Orca 仍能实时观测其工作或等待状态时显示。补显的会话不增加工作树、任务或派发次数，名称使用短标识，省略群聊内容和子任务描述。
-- **智能体头像** 只按 Orca 给出的机器人 ID 关联。工作区负责人、协调方和执行会话分别标注。看板按需只读本机用户目录下的 `.orca/bots/*/bot.json` 和同目录的 `avatar.png`，核对上传摘要后才显示头像。无明确归属、缺图或图片不支持时显示通用图标。换图后刷新看板即可更新。头像不写入看板存储或 MCP。
+- **智能体头像** 只按 Orca 给出的机器人 ID 关联。工作区负责人、协调方和执行会话分别标注。优先使用 Orca 标记为本机 Bot 主目录的文件夹，未提供目录时才查找 `~/.orca/bots/`。看板只读 `bot.json` 和 `avatar.png`，核对唯一身份和上传摘要。支持不超过 2 MiB、边长不超过 2000 像素的方形上传 PNG。传输前移除附加信息，图片在本机分段传给面板，面板只缓存最长边 96 像素的缩略图。缺图或无法确定归属时显示通用图标。已识别 Bot 的图片加载失败时，在会话详情顶部查看原因。换图后刷新即可。原图不改写，图片不进入共享存储或 MCP。
 - 历史用量每个现存工作区最多读取最近 100 个历史会话。按智能体和会话 ID 去重，只汇总有记录的 Token。此处的统计不能用来推算费用，也不代表完整的子智能体用量。
 - 工作树以 Orca 列表为准。未提交数量按 Git 状态条目计，未跟踪目录可合并为一项，详情展示前 12 项。合并判断按提交图对比主工作树当前本地分支，压缩合并可能仍显示独有提交。上游差异只使用本机跟踪记录，不拉取远端。非主工作树状态为闲置且超过 24 小时无活动时显示提醒，不自动清理。
 - 有数据源读取失败时会显示提示与各模块健康状态（含上次成功时间），部分统计可能不完整。同一项目刷新失败会保留上次成功快照并注明上次成功时间；首次加载失败显示不可用态以区分空项目。切换项目时立即清空上一项目的画面，未保存的里程碑编辑会弹出确认；编辑或搜索期间的后台刷新会排队延后应用。修订号冲突检测与每项目异步互斥队列在单个插件 worker 实例内串行保护重叠保存与共享开关（真实多窗口是否共享同一 worker 取决于 Orca 宿主调度，需实机核验）。
@@ -122,6 +124,7 @@ orca plugin open boge-si.project-board --panel project-board --json
 ```sh
 node scripts/preview.mjs dist/recheck
 node tests/board59-browser.cjs dist/recheck/index.html dist/recheck/editor
+node tests/avatars-browser.mjs dist/recheck/index.html dist/recheck/avatars
 ```
 
 从本目录运行，开发环境使用 Node.js 26。Orca 生成的类型、依赖和安装目录均不提交。修改源文件后重新构建，安装时选择生成的 `dist/project-board`，避免把开发依赖和测试文件带入安装包。

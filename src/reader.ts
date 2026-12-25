@@ -592,6 +592,7 @@ export async function collect(
     cliFn?:(...args:string[])=>Promise<Row>
     gitFn?:(w:Space,base:string)=>Promise<GitInfo>
     links?:LinkRequest
+    onBotHomes?:(homes:string[])=>void
   }={}
 ){
   const cliFn=deps.cliFn??cli
@@ -627,6 +628,8 @@ export async function collect(
   if(!botsSlot.ok&&botsSlot.error) warnings.push(botsSlot.error)
 
   const local=worktrees.filter(w=>!w.hostId||w.hostId==='local')
+  deps.onBotHomes?.(local.filter(w=>w.botHome===true&&w.workspaceKind==='folder-workspace')
+    .map(w=>text(w.path)).filter(Boolean))
   const request=deps.links??{keys:[]}
   const memberWarnings:string[]=[]
   // Recheck previously linked single items against the same ownership conflicts as lookup.

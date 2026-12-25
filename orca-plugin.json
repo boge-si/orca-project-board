@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "project-board",
   "name": "项目看板",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "license": "MIT",
   "repository": "https://github.com/boge-si/orca-project-board",
   "description": "按项目查看里程碑、任务、智能体和工作树，支持本地分组及只读 MCP 查询。",
@@ -17,7 +17,7 @@
       {
         "name": "orca-project-board",
         "command": "npx",
-        "args": ["--yes", "https://github.com/boge-si/orca-project-board/releases/download/v0.3.1/orca-project-board-mcp-0.3.1.tgz"]
+        "args": ["--yes", "https://github.com/boge-si/orca-project-board/releases/download/v0.3.2/orca-project-board-mcp-0.3.2.tgz"]
       }
     ],
     "panels": [

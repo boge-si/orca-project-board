@@ -1,7 +1,7 @@
 import type { OrcaWorkerApi, PanelRequestContext } from 'orca/worker'
 import { catalog, collect, parallel, recentProject } from './reader.ts'
 import { alerts } from './alerts.ts'
-import { readBotAvatar } from './avatars.ts'
+import { createAvatarReader } from './avatars.ts'
 import { publishLayout, readSharedLayout, readSharedRaw, restoreSharedRaw } from './sharing.ts'
 import {
   LAYOUT_SCHEMA_VERSION,
@@ -349,7 +349,8 @@ export default function activate(orca:OrcaWorkerApi){
     return project
   }
 
-  orca.panels.handle('avatar',raw=>readBotAvatar(raw))
+  let avatar=createAvatarReader([])
+  orca.panels.handle('avatar',raw=>avatar(raw))
   orca.panels.handle('projects',async()=>{
     const [all,focused]=await Promise.all([catalog(),orca.host.call('workspace.readContext',{}).catch(()=>null)])
     projects=all
@@ -371,7 +372,7 @@ export default function activate(orca:OrcaWorkerApi){
     const p=await known(req.id)
     if(context?.signal?.aborted) throw Object.assign(new Error('请求已取消'),{code:'cancelled'})
     const links=await storedLinks(orca.storage,p.id).catch(()=>null)
-    const board=await collect(p,{links:links??{keys:[]}})
+    const board=await collect(p,{links:links??{keys:[]},onBotHomes:homes=>{avatar=createAvatarReader(homes)}})
     if(!links)board.warnings.push('关联记录读取失败，已保留原数据')
     const [hist,stored,share]=await Promise.all([
       history(orca,board,context?.signal),
