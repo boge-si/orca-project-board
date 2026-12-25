@@ -757,3 +757,30 @@ test('v0.3 worker history() 并发限流且保留 >100 截断与缺失 Token 未
   assert.equal(res.usage[1].tokens,null)
   assert.equal(board.modules.history.partial,true)
 })
+
+test('本地分组保存记录创建和验收，编辑、重排和旧记录不冒充新建',async()=>{
+  const values=new Map<string,any>()
+  const storage={async get(k:string){return values.get(k)},async set(k:string,v:any){values.set(k,v)},async delete(k:string){values.delete(k)}}
+  const old={id:'local-legacy',name:'旧组',due:'',accepted:false,tasks:[]}
+  values.set('layout-fixture',{groups:[old],order:[],revision:3})
+  const next={...old,id:'local-next',name:'新组',created:123,updated:123,acceptedAt:123}
+  const first=await saveOrganizedLayout(storage,'fixture',{groups:[old,next],order:[]},3)
+  const [legacy,created]=first.layout.groups
+  assert.equal(legacy.created,undefined)
+  assert.equal(legacy.updated,undefined)
+  assert.ok(created.created && created.created>123)
+  assert.equal(created.acceptedAt,undefined)
+  const second=await saveOrganizedLayout(storage,'fixture',{groups:[{...old,name:'改名'},next],order:[next.id]},4)
+  const [changed,reordered]=second.layout.groups
+  assert.ok(changed.updated)
+  assert.equal(changed.created,undefined)
+  assert.equal(reordered.created,created.created)
+  assert.equal(reordered.updated,undefined)
+  const third=await saveOrganizedLayout(storage,'fixture',{groups:[{...next,accepted:true}],order:[]},5)
+  const approved=readLayout(third.layout).groups[0]
+  assert.equal(approved.created,created.created)
+  assert.ok(approved.acceptedAt&&approved.updated)
+  const fourth=await saveOrganizedLayout(storage,'fixture',{groups:[next],order:[]},6)
+  assert.equal(fourth.layout.groups[0].acceptedAt,undefined)
+  assert.equal(fourth.layout.groups[0].created,created.created)
+})

@@ -293,12 +293,17 @@ function task(row:Row):Task{
   return {id:text(row.id),run:text(row.run_id),name:text(row.display_name)||text(row.task_title)||'未命名任务',
     parent:text(row.parent_id),status:text(row.status)||'unknown',current:text(row.dispatch_id),
     deps:Array.isArray(deps)?deps.map(v=>text(v?.id||v)).filter(Boolean):[],
-    created:text(row.created_at),finished:text(row.completed_at),result:outcome.slice(0,500)}
+    created:text(row.created_at),finished:text(row.completed_at),
+    ...(text(row.updated_at)?{updated:text(row.updated_at)}:{}),
+    result:outcome.slice(0,500),...(outcome.length>500?{resultTruncated:true}:{})}
 }
 
 function item(i:Row,owner:string):Item{
   const links=list(i.links)
-  return {id:'item-'+owner+'-'+i.number,owner,number:i.number,title:text(i.title),state:text(i.status),created:Number(i.createdAt)||0,
+  return {id:'item-'+owner+'-'+i.number,owner,number:i.number,title:text(i.title),state:text(i.status),created:timestamp(i.createdAt),
+    ...(timestamp(i.updatedAt)?{updated:timestamp(i.updatedAt)}:{}),
+    ...(timestamp(i.closedAt)?{finished:timestamp(i.closedAt)}:{}),
+    ...(text(i.closeNote)?{outcome:text(i.closeNote).slice(0,380)}:{}),
     dispatches:links.filter(l=>l.kind==='dispatch').flatMap(l=>[text(l.ref).replace(/^dispatch:/,''),text(l.latest)]).filter(Boolean),
     urls:links.filter(l=>l.kind==='url'||l.kind==='pr').map(l=>text(l.ref||l.pr?.url)),
     detail:(text(i.question?.text)||text(i.wait?.note)||text(i.doneMeans)||text(i.description)).slice(0,380)}

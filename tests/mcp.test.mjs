@@ -383,3 +383,26 @@ test('v0.3 F2/G1 unshare EIO safety across all 3 preconditions (a: already close
     rmSync(dir,{recursive:true,force:true})
   }
 })
+
+test('创建、关闭和验收独立，截止保持日期，结束事项不过期，失败会话提醒',()=>{
+  const fixture={...board,items:[{...board.items[0],state:'done',created:1700000000000,finished:1700100000000,outcome:'private'}],
+    tasks:[{...board.tasks[0],created:'2026-12-24 08:20:00',finished:'2026-12-25T01:10:00.000Z'}],
+    gates:[],agents:[{...board.agents[0],state:'done',mainOutcome:'failure',attention:null}]}
+  const closed=present('list_milestones',{},p,fixture,null).items[0]
+  assert.equal(closed.createdAt,'2023-11-14T22:13:20.000Z')
+  assert.equal(closed.closedAt,'2023-11-16T02:00:00.000Z')
+  assert.equal(closed.accepted,false)
+  assert.equal(closed.acceptedAt,null)
+  assert.doesNotMatch(JSON.stringify(closed),/private/)
+  const task=present('list_tasks',{},p,fixture,null).items[0]
+  assert.equal(task.createdAt,'2026-12-24T08:20:00.000Z')
+  assert.equal(task.completedAt,'2026-12-25T01:10:00.000Z')
+  assert.equal(task.updatedAt,null)
+  const accepted={...layout,groups:[{...layout.groups[0],accepted:true,acceptedAt:1700100000000}]}
+  const row=present('list_milestones',{},p,fixture,accepted).items[0]
+  assert.equal(row.due,'2020-01-01')
+  assert.equal(row.acceptedAt,'2023-11-16T02:00:00.000Z')
+  const warnings=present('get_project_alerts',{},p,fixture,accepted).items
+  assert.ok(!warnings.some(a=>a.kind==='overdue'))
+  assert.ok(warnings.some(a=>a.kind==='failure'))
+})

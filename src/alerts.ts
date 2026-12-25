@@ -29,11 +29,13 @@ export function alerts(data:Snapshot,stages:ReturnType<typeof makeStages>){
     rows.push({op,id,kind:sanitizeAlertKind(kind),summary,tone})
   for(const s of stages){
     if(need(s.state))add('stage',s.id,s.state,s.name)
-    if(!s.accepted&&s.due&&Date.parse(s.due+'T23:59:59')<Date.now())add('stage',s.id,'overdue',s.name)
+    if(!s.accepted && !['completed','done','success','succeeded','closed','canceled','cancelled'].includes(s.state) &&
+      s.due && Date.parse(s.due+'T23:59:59.999')<Date.now())add('stage',s.id,'overdue',s.name)
   }
   for(const g of data.gates) if(!['resolved','closed','approved','rejected','canceled','cancelled'].includes(g.state))add('task',g.task,'decision',g.title)
   for(const a of data.agents){
     if(need(a.state))add('agent',a.id,a.state,a.name)
+    else if(a.mainOutcome==='failure')add('agent',a.id,'failure',a.name)
     else if(a.interrupted)add('agent',a.id,'interrupted',a.name)
     else if(a.attention?.requiresAction)add('agent',a.id,sanitizeAlertKind(a.attention.categories?.[0],'attention'),a.name)
   }

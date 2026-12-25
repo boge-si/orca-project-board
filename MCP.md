@@ -47,3 +47,7 @@ Example request for an assistant: “List my local projects, then show the block
 Only grant access to trusted clients. Every connected client can query all visible local projects and read titles, branches, providers, status and relationships. Titles can contain confidential information. Clients may forward tool results to model providers. No tool accepts arbitrary shell commands or paths. No tool returns chat messages, task result bodies, file lists, absolute workspace paths or raw terminal output. The server uses stdio and provides no network listener or project mutation tools.
 
 The server uses automatic milestones by default. To include manual grouping, turn on sharing for that project on the board's Milestones tab. The board writes a per-project copy under `~/.orca-project-board/shared/` containing only group names, ordering, assigned task IDs, due dates, acceptance flags and optional `schemaVersion`/`revision` metadata (written atomically via unique temp file + retry rename; corrupt JSON gracefully degrades to automatic milestones with a warning instead of crashing). Note that POSIX file mode bits (`0o700`/`0o600`) apply on Unix/macOS and are ignored on Windows NTFS, where access is controlled by Windows user-profile ACLs. Disable sharing before uninstalling to remove the copy. Client history is managed separately by each client.
+
+## 时间与范围
+
+任务的 createdAt、updatedAt 和 completedAt，里程碑的 createdAt、updatedAt、closedAt 和 acceptedAt 均为 UTC ISO 时间，缺失返回 null。due 保留日历日期。accepted 仅表示本地分组被明确标记验收，自动事项完成不会自动获得验收标记。任务结果和事项结论仍不经 MCP 返回。

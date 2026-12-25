@@ -58,15 +58,15 @@ export type Assignment = {
   nextAction?:string
 }
 export type Task = {
-  id:string; run:string; name:string; status:string; deps:string[]; result:string
-  created:string; finished:string; current:string; parent:string
+  id:string; run:string; name:string; status:string; deps:string[]; result:string; resultTruncated?:boolean
+  created:string; updated?:string; finished:string; current:string; parent:string
 }
 export type Item = {
   id:string; number:number; owner:string; title:string; state:string; dispatches:string[]
-  urls:string[]; created:number; detail:string
+  urls:string[]; created:number; updated?:number; finished?:number; outcome?:string; detail:string
 }
 export type Gate = { task:string; title:string; state:string }
-export type Group = { id:string; name:string; due:string; accepted:boolean; tasks:string[] }
+export type Group = { created?:number; updated?:number; acceptedAt?:number; id:string; name:string; due:string; accepted:boolean; tasks:string[] }
 export type Layout = { schemaVersion?:number; revision?:number; groups:Group[]; order:string[] }
 export type Session = { sessionId:string; agent:string; workspaceId:string|null; totalTokens:number; messageCount:number }
 export type ModuleName = 'worktrees'|'agents'|'orchestration'|'bots'|'git'|'history'|'sharing'
@@ -99,7 +99,7 @@ export function dedupeAgents<T extends {id:string}>(agents:T[]):T[] {
 export const currentAttemptOf = <T extends {id:string}>(attempts:T[], currentId:string):T|undefined =>
   attempts.find(a=>a.id===currentId) || attempts[0]
 
-function parseTimestampMs(raw:string|undefined):number {
+export function parseTimestampMs(raw:string|undefined):number {
   if(!raw) return 0
   const normalized=raw.includes('T')?raw:raw.replace(' ','T')+(/Z|[+-]\d\d:\d\d$/.test(raw)?'':'Z')
   const ms=Date.parse(normalized)
@@ -266,6 +266,29 @@ export function usageFor(spaces:Pick<Space,'id'>[], rows:Session[]) {
   })
 }
 
+function storedTimes(g:Group){
+  const times:Pick<Group,'created'|'updated'|'acceptedAt'>={}
+  for(const key of ['created','updated','acceptedAt'] as const){
+    const n=g[key]
+    if(n && Number.isSafeInteger(n) && n>0 && n<=8640000000000000) times[key]=n
+  }
+  return times
+}
+
+// Creation belongs to the stored group. Reordering or editing a sibling must not reset it.
+export function stampGroups(before:Group[],groups:Group[],now:number):Group[]{
+  const previous=new Map(before.map(g=>[g.id,g]))
+  return groups.map(({id,name,due,accepted,tasks})=>{
+    const old=previous.get(id)
+    const changed=old && (old.name!==name || old.due!==due || old.accepted!==accepted ||
+      old.tasks.length!==tasks.length || tasks.some((task,i)=>old.tasks[i]!==task))
+    const created=old?old.created:now
+    const updated=changed?now:old?.updated
+    const acceptedAt=accepted?(old?.accepted?old.acceptedAt:now):0
+    return {id,name,due,accepted,tasks,...(created?{created}:{}),...(updated?{updated}:{}),...(acceptedAt?{acceptedAt}:{})}
+  })
+}
+
 export function readLayout(input:unknown):Layout {
   if(!input||typeof input!=='object'||Array.isArray(input)) throw Error('分组格式错误')
   const raw=input as Record<string,unknown>
@@ -291,7 +314,7 @@ export function readLayout(input:unknown):Layout {
     }
   }
   const out:Layout={
-    groups:(groups as Group[]).map(g=>({id:g.id,name:g.name.trim(),accepted:g.accepted,due:g.due,tasks:[...g.tasks]})),
+    groups:(groups as Group[]).map(g=>({id:g.id,name:g.name.trim(),accepted:g.accepted,due:g.due,tasks:[...g.tasks],...storedTimes(g)})),
     order:[...new Set(order as string[])]
   }
   if(schemaVersion!==undefined) out.schemaVersion=schemaVersion as number
@@ -302,7 +325,8 @@ export function readLayout(input:unknown):Layout {
 export function makeStages(items:ReturnType<typeof linkBoard>['items'],tasks:ReturnType<typeof linkBoard>['tasks'],layout:Layout) {
   const local=new Map(layout.groups.flatMap(g=>g.tasks.map(t=>[t,g.id] as const)))
   const auto=items.map(i=>({id:i.id,name:i.title,origin:i.owner+' #'+i.number,
-    state:i.state,accepted:i.state==='done',due:'',editable:false,detail:i.detail}))
+    state:i.state,accepted:false,due:'',editable:false,detail:i.detail,created:i.created||0,
+    ...(i.updated?{updated:i.updated}:{}),...(i.finished?{finished:i.finished}:{}),...(i.outcome?{outcome:i.outcome}:{})}))
   const groups=layout.groups.map(g=>({...g,origin:'本地',state:g.accepted?'done':'local',editable:true,detail:''}))
   const stages=[...auto,...groups].map(g=>{
     const ids=tasks.filter(t=>(local.get(t.id) || t.ownerIds.at(-1))===g.id).map(t=>t.id)

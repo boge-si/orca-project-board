@@ -53,7 +53,66 @@ const num = n => n == null?'—':n.toLocaleString('zh-CN')
 const pct = (n,d) => d?Math.round(n/d*100):0
 const time = n => n?new Date(n).toLocaleTimeString('zh-CN',{hour12:false}):'未记录'
 const date = n => n?new Date(n).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}):'未记录'
-const shortDate = s => s?date(Date.parse(s.replace(' ','T')+(/Z|[+-]\d\d:\d\d$/.test(s)?'':'Z'))):'—'
+const two=n=>String(n).padStart(2,'0')
+const localDay=d=>Date.UTC(d.getFullYear(),d.getMonth(),d.getDate())
+const fullDay=d=>d.getFullYear()+'/'+two(d.getMonth()+1)+'/'+two(d.getDate())
+const hm=d=>two(d.getHours())+':'+two(d.getMinutes())
+const fullTime=d=>fullDay(d)+' '+hm(d)+':'+two(d.getSeconds())
+function eventDate(value){
+  if(!value)return null
+  if(typeof value==='string'){
+    // Orca stores SQLite timestamps in UTC. Offset-bearing ISO values already identify an instant.
+    const m=value.match(/^(\d{4})-(\d\d)-(\d\d)(?:[ T]\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:?\d\d)?)?$/)
+    if(!m || +m[2]<1 || +m[2]>12 || +m[3]<1 || +m[3]>new Date(+m[1],+m[2],0).getDate())return null
+    if(value.length===10)value+='T00:00:00'
+    if(value.includes(' '))value=value.replace(' ','T')+(/Z|[+-]\d\d:?\d\d$/.test(value)?'':'Z')
+  }else if(typeof value!=='number')return null
+  const d=new Date(value)
+  return Number.isFinite(d.getTime())?d:null
+}
+function dayLabel(d,now=new Date()){
+  const diff=localDay(now)-localDay(d)
+  if(!diff)return '今天'
+  if(diff===86400000)return '昨天'
+  return d.getFullYear()===now.getFullYear()?two(d.getMonth()+1)+'/'+two(d.getDate()):fullDay(d)
+}
+function eventsFor(row){
+  const state=row.status||row.state
+  const events=[['创建',eventDate(row.created)]]
+  const finished=eventDate(row.finished)
+  const accepted=eventDate(row.acceptedAt)
+  const updated=eventDate(row.updated)
+  if(!finished&&good(state)&&!row.editable)events.push(['完成',null])
+  if(finished)events.push([good(state)?'完成':state==='closed'?'关闭':state==='canceled'||state==='cancelled'?'取消':'结束',finished])
+  if(accepted&&row.accepted)events.push(['验收',accepted])
+  if(updated&&events.every(([,d])=>!d||+d!==+updated))events.push(['更新',updated])
+  return events
+}
+function timeline(row){
+  const events=eventsFor(row)
+  const stamps=events.map(([action,d],i)=>{
+    if(!d)return '<span class="no-date">'+action+'时间未记录</span>'
+    const same=i>0&&events[i-1][1]&&localDay(events[i-1][1])===localDay(d)
+    return '<time title="'+fullTime(d)+'" datetime="'+d.toISOString()+'">'+
+      (same?'':'<span data-day="'+d.getTime()+'">'+dayLabel(d)+'</span> ')+hm(d)+' '+action+'</time>'
+  })
+  return '<span class="event-line">'+stamps.join('<span aria-hidden="true">·</span>')+'</span>'+
+    (row.due?'<span class="due-line">截止 '+esc(row.due)+'</span>':'')
+}
+function eventDetails(row){
+  return '<dl class="event-detail">'+eventsFor(row).map(([action,d])=>field(action+'时间',d?fullTime(d):'未记录')).join('')+
+    (row.due?field('截止日期',row.due):'')+'</dl>'
+}
+function lastEvent(row){
+  return Math.max(...eventsFor(row).map(([,d])=>d?d.getTime():0))
+}
+function refreshCalendar(){
+  const now=new Date()
+  for(const span of document.querySelectorAll('[data-day]')){
+    const label=dayLabel(new Date(+span.dataset.day),now)
+    if(label!==span.textContent)span.textContent=label
+  }
+}
 const compact = n => n==null?'—':n>=1e6?(n/1e6).toFixed(1)+'M':n>=1000?(n/1000).toFixed(1)+'K':String(n)
 const word = parts => parts.filter(Boolean).map(esc).join(' · ')
 const countDone = tasks => tasks.filter(t=>t&&good(t.status)).length
@@ -136,6 +195,8 @@ let data=null, page='home', query='', filter='all', seq=0, projectsSeq=0, refres
 let activeProjectId='', lastSuccessAt=0, moduleLastSuccess={}, pendingRefresh=false, dirtyEdit=false
 let agentFilter='all', agentProvider='', agentTree='', agentQuery='', agentView='tree', graphCompact=false, graphShowAll=false
 let selectedGraphKey='', selectedAgentId=''
+let sortStages=false,fullGraph=false
+const foldState=new Map()
 let pinnedAgentIds=new Set()
 let lastFocusSelector=null, lastFocusElement=null, currentGraphState=null
 let graphNodeLookup=new Map()
@@ -340,35 +401,75 @@ function pending(){
   return (data?.alerts||[]).map(a=>({...a,label:kinds[a.kind]||labels[a.kind]||a.kind}))
 }
 
+const isDecision=a=>['needs_you','needs-you','decision','approval_needed','permission','input_required'].includes(a.kind)
+const isBlocked=a=>['blocked','failure','failed','error','interrupted','overdue','timeout','stalled','conflict','rate_limited'].includes(a.kind)
+function actionNote(a){
+  const step={
+    decision:'查看决策问题并答复',needs_you:'打开事项确认选择','needs-you':'打开事项确认选择',
+    permission:'核对授权范围',approval_needed:'核对授权范围',overdue:'核实进度或调整截止日',
+    waiting:'核对等待条件',blocked:'查看依赖并解除阻塞',behind:'核对上游差异',
+    interrupted:'核对中断记录，再决定是否重试',failure:'查看失败原因',failed:'查看失败原因'
+  }
+  const agent=a.op==='agent'&&agentById(a.id)
+  const task=a.op==='task'&&taskById(a.id)
+  const blockers=task&&a.kind==='blocked'?task.deps.map(taskById).filter(t=>t&&!good(t.status)):[]
+  const reason=agent?attentionText(agent):a.op==='stage'&&a.kind!=='overdue'?stageById(a.id)?.detail:
+    blockers.length?'未完成依赖 '+blockers.map(t=>t.name).join('、'):task&&isBlocked(a)?task.result:''
+  return [truncateText(reason||'',92),step[a.kind]||'打开详情核对'].filter(Boolean).join(' · ')
+}
+const partialModule=k=>Boolean(data.modules?.[k]&&(!data.modules[k].ok||data.modules[k].partial))
 function hero(){
-  const total=data.tasks.length, done=countDone(data.tasks), n=pct(done,total)
-  const open=data.tasks.filter(t=>busy(t.status)).length
-  const actions=pending().filter(a=>a.tone==='warn').length
-  const current=data.stages.find(s=>busy(s.state)||need(s.state))||data.stages.find(s=>!s.accepted&&!['closed','canceled','cancelled'].includes(s.state))
-  const uniqueAgentCount=dedupedAgents().size
-  const ring='<div class="ring"><svg viewBox="0 0 80 80" aria-hidden="true"><circle cx="40" cy="40" r="34"/><circle cx="40" cy="40" r="34" pathLength="100" stroke-dasharray="'+n+' 100"/></svg><b>'+(total?n+'<small>%</small>':'—')+'</b></div>'
-  const headline=total?done+' <span>/ '+total+'</span>':'暂无任务'
-  return '<section class="hero"><div class="hero-top">'+ring+'<div><span class="caption">任务完成率</span><div class="score">'+headline+'</div><div class="summary">'+
-    open+' 进行中 <i></i> '+actions+' 需处理</div></div><div class="hero-art" aria-hidden="true"></div></div>'+
-    (current?btn('stage',current.id,icon('stage')+'<span>'+esc(current.name)+'</span>'+icon('right'),'current'):'')+
-    '<div class="metrics">'+metric(data.tasks.length,'任务','goto','task')+metric(uniqueAgentCount,'项目会话','goto','agent')+
-    metric(data.trees.length,data.project.kind==='git'?'工作树':'工作区','goto','tree')+
-    metric(data.stages.length,'里程碑','goto','stage')+'</div></section>'
+  const all=pending(), urgent=all.filter(a=>a.tone==='warn')
+  const decisions=urgent.filter(isDecision).length
+  const blocked=urgent.filter(isBlocked).length
+  const other=urgent.length-blocked-decisions
+  const incomplete=['orchestration','bots','agents','worktrees','git'].some(partialModule)
+  const summary=decisions?decisions+' 项待你拍板':incomplete?'部分状态待核实':'暂无待拍板事项'
+  const first=urgent.sort((a,b)=>Number(isDecision(b))-Number(isDecision(a))||Number(isBlocked(b))-Number(isBlocked(a))).slice(0,3)
+  return '<section class="focus-box"><div class="focus-band"><div><small>'+esc(data.project.name)+'</small>'+
+    '<h2>'+summary+'</h2></div>'+btn('goto','todo','待办 '+all.length+icon('right'),'focus-go')+'</div>'+
+    (first.length?'<div class="priority-list">'+first.map(todoRow).join('')+'</div>':'')+
+    '<div class="focus-foot">'+word([blocked?blocked+' 项阻塞或异常':incomplete?'仅统计已读记录':other?'':'暂无阻塞记录',other?other+' 项待跟进':'',
+      all.length>urgent.length?(all.length-urgent.length)+' 条工作树提醒':'',incomplete?'数据不全':''])+'</div></section>'
+}
+function progressSummary(){
+  const total=data.tasks.length, done=countDone(data.tasks)
+  const accepted=data.stages.filter(s=>s.editable&&s.accepted).length
+  const partial=partialModule('orchestration')
+  const text=total?done+' / '+total+' · '+pct(done,total)+'%':partial?'读取不完整':'暂无任务'
+  return '<section class="dispatch-summary"><div class="progress-key"><strong>派发任务完成率</strong><b>'+text+'</b></div>'+
+    (total?'<progress value="'+done+'" max="'+total+'" aria-label="派发任务完成率"></progress>':'')+
+    '<small>'+(partial?'仅部分记录 · ':'')+'按本项目任务去重 · '+unassigned().length+' 未归组 · '+data.dispatchCount+' 次派发</small>'+
+    '<div class="separate-status"><span>里程碑验收　'+(accepted?accepted+' 项已标记':'无明确记录')+'</span><span>发布　未接入</span></div>'+
+    '<div class="metrics">'+metric(partial&&!total?'—':total,'派发任务','goto','task')+metric(partialModule('agents')&&!data.agents.length?'—':dedupedAgents().size,'项目会话','goto','agent')+
+    metric(partialModule('worktrees')&&!data.trees.length?'—':data.trees.length,data.project.kind==='git'?'工作树':'工作区','goto','tree')+metric(partialModule('bots')&&!data.stages.length?'—':data.stages.length,'里程碑','goto','stage')+'</div></section>'
 }
 
 function taskRow(t){
-  return btn('task',t.id,'<span class="status-dot '+color(t.status)+'"></span><span class="fill"><b>'+esc(t.name)+'</b><small>'+
-    word([t.spaceName,t.attempts.length>1?t.attempts.length+' 次派发':'',t.historical?'历史工作区':'',t.agentLinkInferred?'按标题推断关联':''])+'</small></span>'+badge(t.status),'row')
+  const source=word([t.spaceName,t.attempts.length>1?t.attempts.length+' 次派发':'',t.historical?'历史工作区':'',t.agentLinkInferred?'按标题推断关联':''])
+  return btn('task',t.id,'<span class="record-head"><b>'+esc(t.name)+'</b>'+badge(t.status)+'</span>'+
+    timeline(t)+(source?'<small class="record-meta">'+source+'</small>':''),'row dated')
 }
+const stageDone=s=>s.accepted||good(s.state)||s.state==='closed'
 function stageRow(s,editing=false){
-  const stageTasks=s.tasks.map(taskById).filter(Boolean)
-  const n=stageTasks.length,done=countDone(stageTasks), state=s.editable&&s.accepted?'accepted':s.state
-  const stats=n?done+'/'+n+' 任务':'未关联任务'
-  const bar=n?'<progress value="'+done+'" max="'+n+'" aria-label="完成任务数"></progress>':''
-  const move = editing?'<div class="moves">'+small('up',s.id,'up','上移')+small('down',s.id,'down','下移')+'</div>':''
-  return '<div class="milestone">'+btn('stage',s.id,'<span class="pin '+color(state)+'">'+icon(s.accepted?'check':'stage')+'</span>'+
-    '<span class="fill"><b>'+esc(s.name)+'</b><small>'+word([s.origin,stats,s.due?'截止 '+s.due:''])+'</small>'+bar+'</span>'+
-    badge(state),'row')+move+'</div>'
+  const tasks=s.tasks.map(taskById).filter(Boolean)
+  const n=tasks.length,done=countDone(tasks)
+  const stats=n?done+'/'+n+' 任务完成':'未关联派发任务'
+  const bar=n?'<progress value="'+done+'" max="'+n+'" aria-label="已完成 '+done+' 项"></progress>':''
+  const moves=editing?'<div class="moves">'+small('up',s.id,'up','上移')+small('down',s.id,'down','下移')+'</div>':''
+  return '<div class="milestone">'+btn('stage',s.id,'<span class="record-head"><b>'+esc(s.name)+'</b>'+
+    badge(s.editable&&s.accepted?'accepted':s.state)+'</span>'+timeline(s)+
+    '<small class="record-meta">'+word([s.origin,stats])+'</small>'+bar,'row dated')+moves+'</div>'
+}
+function stageList(editing=false){
+  const rows=data.stages
+  if(!rows.length)return ''
+  if(editing&&sortStages)return rows.map(s=>stageRow(s,true)).join('')
+  const complete=rows.filter(stageDone)
+  const current=rows.filter(s=>!stageDone(s))
+  return current.map(s=>stageRow(s)).join('')+
+    (complete.length?'<details class="completed-group" data-fold="completed"'+((foldState.get('completed')??(complete.length<=3))?' open':'')+'>'+
+      '<summary>已完成及已关闭 · '+complete.length+'</summary>'+complete.map(s=>stageRow(s)).join('')+'</details>':'')
 }
 function agentRow(a,opts={}){
   const owner=agentOwner(a)
@@ -408,24 +509,47 @@ function treeRow(w){
     '</small></span><span class="badge '+(g?.localAhead?'neutral':g&&!w.main&&!g.divergenceUnavailable?'ok':'neutral')+'">'+esc(last||'未知')+'</span>'+icon('right'),'row')
 }
 function todoRow(a){
-  return btn(a.op,a.id,'<span class="badge '+a.tone+'"><span class="cue" aria-hidden="true">'+(a.tone==='warn'?'▲':'○')+'</span>'+esc(a.label)+'</span><span class="fill">'+esc(a.summary)+'</span>'+icon('right'),'row')
+  const record=a.op==='stage'?stageById(a.id):a.op==='task'&&a.kind!=='decision'?taskById(a.id):null
+  const next=a.tone==='warn'?'<small>'+esc(actionNote(a))+'</small>':''
+  return btn(a.op,a.id,'<span class="badge '+a.tone+'"><span class="cue" aria-hidden="true">'+(a.tone==='warn'?'▲':'○')+'</span>'+esc(a.label)+'</span><span class="fill">'+esc(a.summary)+(record?timeline(record):'')+next+'</span>'+icon('right'),'row todo-row')
 }
-
+function deliverySummary(){
+  const entries=[
+    ...data.stages.filter(s=>s.outcome&&stageDone(s)).map(s=>({row:s,op:'stage',source:s.origin,result:s.outcome})),
+    ...data.tasks.filter(t=>good(t.status)&&t.result).map(t=>{
+      const owner=(data.items||[]).find(i=>t.ownerIds?.includes(i.id))
+      return {row:t,op:'task',source:owner?owner.owner+' #'+owner.number+' · 任务结果':'派发任务结果',result:t.result}
+    })
+  ].sort((a,b)=>lastEvent(b.row)-lastEvent(a.row))
+  const cards=entries.slice(0,3).map(({row,op,source,result})=>
+    btn(op,row.id,'<small class="result-source">'+esc(source)+'</small><b>'+esc(row.name)+'</b>'+timeline(row)+
+      '<span class="outcome">'+esc(truncateText(result,140))+'</span>','result-card')).join('')
+  return '<section>'+title('近期交付记录')+(cards||hint('暂无可核对的完成结论。'))+
+    hint('仅展示可追溯到本项目的记录。任务完成不代表已验收或发布。')+'</section>'
+}
+const stackedHome=window.matchMedia?.('(max-width:679px)')
+stackedHome?.addEventListener('change',()=>{if(data&&page==='home')render()})
 function home(){
-  const sorted=[...data.tasks].reverse().sort((a,b)=>Number(good(a.status))-Number(good(b.status)))
-  const pendingList=pending(), urgent=pendingList.filter(x=>x.tone==='warn')
+  const sorted=[...data.tasks].sort((a,b)=>lastEvent(b)-lastEvent(a))
   const more=(tab,label='全部')=>btn('goto',tab,label+icon('right'))
-  const stats=usageSummary()
   const botFail=data.modules?.bots&&!data.modules.bots.ok
   const orchFail=data.modules?.orchestration&&!data.modules.orchestration.ok
-  return hero()+'<div class="columns"><div><section>'+title('里程碑',more('stage','整理'))+
-    (data.stages.map(s=>stageRow(s)).join('')||(botFail?empty('机器人事项暂不可读，可新建本地里程碑','alert'):btn('new','','＋ 新建本地里程碑','callout')))+
-    (unassigned().length?btn('unassigned','','未归组任务 · '+unassigned().length+icon('right'),'callout'):'')+'</section>'+
-    '<section>'+title('协作概况',more('agent'))+stats+'</section></div><div><section>'+
-    title('近期任务',more('task'))+(sorted.slice(0,4).map(taskRow).join('')||empty(orchFail?'编排任务读取失败，请点击重试':'暂无与项目关联的派发',orchFail?'alert':'task'))+
-    '</section><section>'+title('关注事项',more('todo',pendingList.length+' 项'))+
-    (urgent.length||data.warnings.length?'':hint('当前没有待决策或阻塞的事项。'))+
-    (pendingList.slice(0,3).map(todoRow).join('')||empty('暂无提醒'))+'</section></div></div>'
+  const stages='<section>'+title('里程碑',more('stage','整理'))+
+    (stageList()||(botFail?empty('机器人事项暂不可读，可新建本地里程碑','alert'):btn('new','','＋ 新建本地里程碑','callout')))+
+    (unassigned().length?btn('unassigned','','未归组任务 · '+unassigned().length+icon('right'),'callout'):'')+'</section>'
+  const tasks='<section>'+title('近期任务',more('task'))+
+    (sorted.slice(0,4).map(taskRow).join('')||empty(orchFail?'编排任务读取失败，请点击重试':'暂无与项目关联的派发',orchFail?'alert':'task'))+'</section>'
+  const team='<section>'+title('协作概况',more('agent'))+agentSummary()+usageSummary()+'</section>'
+  if(stackedHome?.matches)return hero()+stages+tasks+progressSummary()+deliverySummary()+team
+  return hero()+'<div class="columns"><div>'+stages+progressSummary()+team+'</div><div>'+tasks+deliverySummary()+'</div></div>'
+}
+function agentSummary(){
+  const all=[...dedupedAgents().values()]
+  if(!all.length&&partialModule('agents'))return hint('会话数据不可用，无法确认运行数量。')
+  const ended=all.filter(a=>good(a.state)||['failed','stopped','interrupted','cancelled','canceled'].includes(a.state)).length
+  const live=all.filter(isLiveAgent).length
+  return '<div class="agent-summary"><strong>'+live+' 运行中</strong><span>'+ended+' 已结束</span><span>'+all.length+' 个会话</span></div>'+
+    hint('按本项目可确认的会话统计。群聊须有唯一项目关联，不能确认归属的会话不计入。')
 }
 function historyScopeNotes(){
   const notes=[]
@@ -437,22 +561,23 @@ function historyScopeNotes(){
   return notes.length?(' '+notes.join(' ')):''
 }
 function usageSummary(){
+  if(!data.usage.length&&partialModule('history'))return hint('历史用量未获取。'+historyScopeNotes())
   const records=data.usage.filter(s=>s.tokens!=null)
   const tokens=records.length?records.reduce((n,s)=>n+s.tokens,0):null
   const all=data.usage.reduce((n,s)=>n+s.count,0)
   const truncNote=historyScopeNotes()
   const uniqueAgents=[...dedupedAgents().values()]
-  return '<div class="stats">'+
+  return '<details class="history-note" data-fold="history"'+(foldState.get('history')?' open':'')+'><summary>历史用量与覆盖范围</summary><div class="stats">'+
     '<div><strong>'+uniqueAgents.filter(a=>a.parent).length+'</strong><small>子会话</small></div>'+
     '<div><strong>'+data.dispatchCount+'</strong><small>派发次数</small></div>'+
     '<div><strong title="'+num(tokens)+'">'+compact(tokens)+'</strong><small>历史 Token</small></div></div>'+
-    hint('共读取 '+all+' 个历史会话，'+records.reduce((n,s)=>n+s.recorded,0)+' 个有 Token 记录（未记录记为 —，不估算费用）。'+truncNote)
+    hint('共读取 '+all+' 个历史会话，'+records.reduce((n,s)=>n+s.recorded,0)+' 个有 Token 记录（未记录记为 —，不估算费用）。'+truncNote)+hint('每个工作区最多 100 个历史会话，不含 Antigravity 对话、子会话转录及 SSH 工作区。')+'</details>'
 }
 function stagePage(){
-  return '<section>'+title('项目里程碑',btn('new','',icon('plus')+'新建','primary'))+
+  return '<section>'+title('项目里程碑','<span>'+btn('sort-stages','',sortStages?'完成排序':'排序')+btn('new','',icon('plus')+'新建','primary')+'</span>')+
     hint('事项按关联派发自动归组。可上下排序，或新建本地分组调整任务归属。')+
     (data.layoutCorrupt?'<div class="warning">'+icon('alert')+'<span>本地分组记录已损坏，当前已回退为自动归属。重新保存分组即可恢复。</span></div>':'')+
-    (data.stages.map(s=>stageRow(s,true)).join('')||empty('尚未设置里程碑','stage'))+
+    (stageList(true)||empty('尚未设置里程碑','stage'))+
     btn('unassigned','','未归组任务 · '+unassigned().length+icon('right'),'callout')+'</section>'+
     hint('本地分组优先，移出后恢复自动归属。验收与任务完成率分别记录。')+
     '<section>'+title('通过 MCP 共享本地分组',btn('share','',data.shared?'关闭共享':'开启共享',data.shared?'secondary':'primary'))+
@@ -521,7 +646,7 @@ function collectContextAgents(allMap,matched,matchedIds){
 
 function renderEmptyAgents(totalUnique,hasFilters){
   if(totalUnique===0){
-    return '<section data-empty-kind="no-data">'+empty('当前项目暂无登记的智能体会话','agent')+'</section>'
+    return '<section data-empty-kind="no-data">'+empty(partialModule('agents')?'会话数据不可用':'当前项目暂无登记的智能体会话','agent')+'</section>'
   }
   return '<section data-empty-kind="no-match">'+empty('没有匹配的智能体会话','search',hasFilters?btn('agent-clear-filters','','清除筛选','secondary'):'')+'</section>'
 }
@@ -565,7 +690,7 @@ function renderAgentCards(res){
   return '<section>'+title('平铺卡片视图','<small>'+res.matched.length+' 个命中会话</small>')+'<div class="agent-cards">'+cards+'</div></section>'
 }
 
-function renderAgentTree(res){
+function renderAgentTree(res,vertical=false){
   if(!res.matched.length) return renderEmptyAgents(res.totalUnique,res.hasFilters)
   const {combined,contextIds}=collectContextAgents(res.allMap,res.matched,res.matchedIds)
   const uniqueMap=new Map(combined.map(a=>[a.id,a]))
@@ -595,15 +720,18 @@ function renderAgentTree(res){
       missingParent:opts.missingParent||Boolean(a.parent&&!res.allMap.has(a.parent)&&!parentIds.has(a.parent)),
       cyclic:opts.cyclic||selfLoop
     }
+    const jobs=vertical&&!rowOpts.auxiliary?jobsFor(a):[]
+    const node=agentRow(a,rowOpts)+jobs.map(job=>btn('task',job.id,
+      '<small>'+(job.agentLinkInferred?'按标题推断':'关联任务')+'</small>'+esc(job.name),'attached-job')).join('')
     if(!kids.length){
-      return agentRow(a,rowOpts)+(selfLoop?'<div class="cycle-ref" data-cycle-truncated="true">↻ 自环回边已截断：'+esc(a.name)+'</div>':'')
+      return node+(selfLoop?'<div class="cycle-ref" data-cycle-truncated="true">↻ 自环回边已截断：'+esc(a.name)+'</div>':'')
     }
     const kidHtml=kids.map(k=>{
       if(nextAnc.has(k.id)) return '<div class="cycle-ref" data-cycle-truncated="true">↻ 检测到父子循环（回边已截断）：'+esc(k.name)+'</div>'
       return branch(k,nextAnc,depth+1)
     }).filter(Boolean).join('')
     const subCls=depth>=2?'sub capped':'sub'
-    return agentRow(a,rowOpts)+(kidHtml?'<div class="'+subCls+'" data-depth="'+(depth+1)+'">'+kidHtml+'</div>':'')
+    return node+(kidHtml?'<div class="'+subCls+'" data-depth="'+(depth+1)+'">'+kidHtml+'</div>':'')
   }
 
   let html=''
@@ -951,10 +1079,21 @@ function renderRelationshipGraph(res){
     '<div id="graphTip" class="graph-tip" role="status">'+esc(selectedTip)+'</div></div>'
 }
 
+const narrowGraph=window.matchMedia?.('(max-width:560px)')
+narrowGraph?.addEventListener('change',()=>{
+  fullGraph=false
+  if(data&&page==='agent'&&agentView==='graph')updateAgentBody()
+})
 function renderAgentViewContent(res){
   if(agentView==='graph'){
     if(!res.matched.length) return renderEmptyAgents(res.totalUnique,res.hasFilters)
-    return '<section>'+title('协作关系图','<small>方向：父 → 子（协调方 → 主会话 → 子会话 → 关联任务）</small>')+renderRelationshipGraph(res)+'</section>'
+    const toggle=narrowGraph?.matches?btn('full-graph','',fullGraph?'切回纵向关系':'查看完整关系图','secondary'):''
+    if(toggle&&!fullGraph){
+      graphNodeLookup=new Map()
+      currentGraphState=null
+      return '<div class="vertical-graph">'+title('纵向关系',toggle)+renderAgentTree(res,true)+'</div>'
+    }
+    return '<section>'+toggle+title('协作关系图','<small>方向：父 → 子（协调方 → 主会话 → 子会话 → 关联任务）</small>')+renderRelationshipGraph(res)+'</section>'
   }
   if(agentView==='cards') return renderAgentCards(res)
   return renderAgentTree(res)
@@ -969,7 +1108,7 @@ function agents(){
     btn('agent-view','graph','关系图',agentView==='graph'?'chosen':'')+
     btn('agent-view','cards','卡片',agentView==='cards'?'chosen':'')+
   '</div>'
-  return '<div class="agent-filter-bar">'+title('智能体协作',toggle)+usageSummary()+
+  return '<div class="agent-filter-bar">'+title('智能体协作',toggle)+agentSummary()+
     '<div class="find">'+icon('search')+'<input type="search" id="agentQuery" aria-label="搜索智能体" placeholder="搜索会话、提供方、模型、工具、任务、工作区" value="'+esc(agentQuery)+'"></div>'+
     '<div class="chips">'+Object.entries(filterChoices).map(([k,v])=>btn('agent-filter',k,v,k===agentFilter?'chip chosen':'chip')).join('')+
       (res.hasFilters?btn('agent-clear-filters','','清除筛选','link'):'')+'</div>'+
@@ -981,7 +1120,7 @@ function agents(){
       '<small id="agentCount">'+res.matched.length+' / '+res.totalUnique+' 个会话</small>'+
     '</div></div>'+
     '<div id="agentBody">'+renderAgentViewContent(res)+'</div>'+
-    '<section>'+title('工作区用量')+data.usage.map(u=>btn('tree',u.id,'<span class="fill">'+esc(treeById(u.id)?.name)+
+    '<section>'+title('工作区用量')+usageSummary()+data.usage.map(u=>btn('tree',u.id,'<span class="fill">'+esc(treeById(u.id)?.name)+
       '<small>'+u.count+' 个历史会话 · '+num(u.messages)+' 条消息</small></span><b>'+num(u.tokens)+' Token</b>','row')).join('')+
     hint('每个工作区最多读取最近 100 个历史会话。没有记录时显示 —，不估算费用。'+historyScopeNotes())+'</section>'
 }
@@ -1047,7 +1186,7 @@ function searchPage(){
   const tasks=page==='task'
   const choices=tasks?{all:'全部',live:'进行中',warn:'需处理',ok:'已完成',free:'未归组'}:
     {all:'全部',dirty:'有改动',ahead:'未合并',idle:'闲置'}
-  return '<section>'+title(tasks?'编排任务':data.project.kind==='git'?'工作树与分支':'本地工作区','<small id="amount"></small>')+
+  return '<section>'+title(tasks?'派发任务':data.project.kind==='git'?'工作树与分支':'本地工作区','<small id="amount"></small>')+
     '<div class="find">'+icon('search')+'<input type="search" id="query" aria-label="搜索" placeholder="'+
     (tasks?'搜索任务、编号、里程碑、工作区':'搜索名称、分支、路径')+'" value="'+esc(query)+'"></div>'+
     '<div class="chips">'+Object.entries(choices).filter(([k])=>tasks||data.project.kind==='git'||['all','idle'].includes(k))
@@ -1133,25 +1272,30 @@ const description=text=>text?'<p class="note">'+esc(text)+'</p>':''
 const related=tasks=>tasks.map(taskRow).join('')||empty('未关联任务','task')
 function stageInfo(s){
   const stageTasks=s.tasks.map(taskById).filter(Boolean)
-  return title(s.origin,badge(s.editable&&s.accepted?'accepted':s.state))+description(s.detail)+
-    (s.due?hint('截止日期 '+s.due):'')+(s.editable?btn('edit',s.id,icon('edit')+'编辑本地里程碑','primary'):'')+
+  return title(s.origin,badge(s.editable&&s.accepted?'accepted':s.state))+eventDetails(s)+
+    (s.outcome?title('事项结论')+description(s.outcome):'')+description(s.detail)+
+    hint(s.editable?(s.accepted?'本地已标记验收':'本地尚未验收'):'事项状态单独记录，验收和发布需另行核对。')+(s.editable?btn('edit',s.id,icon('edit')+'编辑本地里程碑','primary'):'')+
     title('关联任务','<small>'+countDone(stageTasks)+' / '+stageTasks.length+' 已完成</small>')+related(stageTasks)
 }
 function taskInfo(t){
   const s=stageFor(t.id), a=agentById(t.agentId), w=treeById(t.space)
   const deps=t.deps.map(taskById).filter(Boolean), after=data.tasks.filter(job=>job.deps.includes(t.id))
   const linkHint=a?(t.agentLinkInferred?'（按标题推断）':'（ID 关联）'):''
-  return '<dl>'+line('任务状态',badge(t.status))+field('编排',t.runName)+
+  const sources=(t.ownerIds||[]).map(stageById).filter(o=>o&&o.id!==s?.id)
+  return title('任务结论',badge(t.status))+
+    (t.result?description(t.result)+(t.resultTruncated?hint('仅展示前 500 个字符，请在原派发记录核对全文。'):''):hint('暂无结果记录。'))+
+    hint('结果仅反映该次派发。当前版本和发布状态需另行核实。')+eventDetails(t)+
+    (sources.length?title('关联事项')+sources.map(o=>btn('stage',o.id,esc(o.origin+' · '+o.name))).join(''):'')+
+    '<dl>'+line('任务状态',badge(t.status))+field('编排',t.runName)+
     line('里程碑',s?btn('stage',s.id,esc(s.name)):'未归组')+
     field('协调方',t.coordinator)+line('执行会话',a?btn('agent',a.id,esc(a.name))+' <small style="display:inline">'+esc(linkHint)+'</small>':'未关联')+
-    line('工作区',w?btn('tree',w.id,esc(w.name)):esc(t.spaceName)+'（历史）')+
-    field('创建',shortDate(t.created))+field('结束',shortDate(t.finished))+field('任务 ID',t.id)+'</dl>'+
+    line('工作区',w?btn('tree',w.id,esc(w.name)):t.spaceName?esc(t.spaceName)+'（历史）':'未记录')+
+    field('任务 ID',t.id)+'</dl>'+
     data.gates.filter(g=>g.task===t.id).map(g=>description('决策 · '+(labels[g.state]||g.state)+' · '+g.title)).join('')+
     (deps.length?title('依赖任务')+related(deps):'')+(after.length?title('后续任务')+related(after):'')+
     title('派发记录','<small>'+t.attempts.length+' 次</small>')+
     t.attempts.map(d=>'<div class="row">'+badge(d.state)+'<span class="fill">'+
-      word([d.agent,d.model||'模型未记录',d.liveness?labels[d.liveness]||d.liveness:'',treeById(d.space)?.name||d.space.split(/[\\/]/).pop()])+'<small>'+esc(d.id)+'</small></span></div>').join('')+
-    (t.result?title('结果摘要')+description(t.result):'')
+      word([d.agent,d.model||'模型未记录',d.liveness?labels[d.liveness]||d.liveness:'',treeById(d.space)?.name||d.space.split(/[\\/]/).pop()])+'<small>'+esc(d.id)+'</small></span></div>').join('')
 }
 function agentInfo(a){
   const owner=agentOwner(a)
@@ -1338,6 +1482,8 @@ async function handle(button,triggerEl=null){
   if(op==='reload-conflict'){closeDetail(true);return loadBoard(false)}
   if(!data)return
   if(op==='goto')return go(id)
+  if(op==='sort-stages'){sortStages=!sortStages;return render()}
+  if(op==='full-graph'){fullGraph=!fullGraph;return updateAgentBody()}
   if(op==='unassigned')return go('task','free')
   if(op==='share')return save(null,true)
   if(op==='filter'){
@@ -1374,6 +1520,7 @@ async function handle(button,triggerEl=null){
     return updateAgentBody()
   }
   if(op==='agent-view'){
+    fullGraph=false
     agentView=['tree','graph','cards'].includes(id)?id:'tree'
     for(const b of view.querySelectorAll('.view-toggle button'))b.classList.toggle('chosen',b===button)
     return updateAgentBody()
@@ -1427,6 +1574,8 @@ function resetProjectState(nextId){
   agentQuery=''
   selectedGraphKey=''
   selectedAgentId=''
+  foldState.clear()
+  fullGraph=sortStages=false
   pinnedAgentIds.clear()
   graphShowAll=false
   graphNodeLookup=new Map()
@@ -1613,9 +1762,12 @@ if(typeof ResizeObserver==='function'){
 el('refresh').innerHTML=icon('refresh')
 el('mark').innerHTML=icon('home')
 el('chevron').innerHTML=icon('down')
+document.addEventListener('visibilitychange',refreshCalendar)
+view.addEventListener('toggle',e=>{if(e.target.dataset.fold)foldState.set(e.target.dataset.fold,e.target.open)},true)
 project.options[0].value=''
 render()
 loadBoard(true)
 setInterval(()=>{
+  refreshCalendar()
   if(!document.hidden&&!refreshing&&!saving&&data)loadBoard(false,true)
 },30000)

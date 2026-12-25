@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import assert from 'node:assert/strict'
 import { JSDOM } from 'jsdom'
 import { makeStages, readLayout } from '../src/core.ts'
+import { calendarFixture } from './fixtures/calendar.mjs'
 import { alerts } from '../src/alerts.ts'
 import { makeCyclicAgentsFixture, makeDegradedSnapshot, makeLargeGraphAgents } from './fixtures/degraded-states.mjs'
 import {groupFixture} from './fixtures/group-chat.ts'
@@ -92,6 +93,7 @@ try{
   assert.equal(local.name,'验收')
   assert.equal(local.tasks[0],'t')
   assert.ok(select('.milestone b').textContent.includes('验收'))
+  click(op('sort-stages'))
   click(op('down',local.id))
   await settle()
   assert.equal(select('.milestone b').textContent,'自动分组')
@@ -681,6 +683,63 @@ try{
   click(op('goto','agent'))
   assert.doesNotMatch(select('#agentBody').textContent,/群聊关联/)
   console.log('通过 · 关联群聊的三视图、运行中/需关注筛选、父子链接、头像、结束刷新与切项目')
+  const NativeDate=window.Date
+  let instant=new NativeDate(2026,2,8,23,59,58).getTime()
+  window.Date=class extends NativeDate{
+    constructor(...args){super(...(args.length?args:[instant]))}
+    static now(){return instant}
+  }
+  const demo=calendarFixture(new NativeDate(instant))
+  // UTC SQL + offset-bearing ISO may describe different local days, independent of host time zone.
+  const overnight=demo.tasks.find(t=>t.id==='overnight')
+  overnight.created=new NativeDate(overnight.created).toISOString().slice(0,19).replace('T',' ')
+  demo.tasks.unshift({...overnight,id:'bad',created:'2026-02-31 12:00:00',finished:'',ownerIds:[]})
+  demo.stages=makeStages(demo.items,demo.tasks,demo.layout)
+  demo.alerts=alerts(demo,demo.stages)
+  boardOverride={...demo,project}
+  projects=[project,second]
+  click('#refresh')
+  await settle()
+  click('nav '+op('goto','home'))
+  const inView=(kind,id)=>select('#view .dated'+op(kind,id))
+  const when=(kind,id)=>inView(kind,id).querySelector('.event-line').textContent
+  assert.ok(select('.focus-box').textContent.includes('1 项待你拍板'))
+  assert.ok(select('.focus-box').textContent.includes('确认本轮验收范围'))
+  assert.ok(select('.dispatch-summary').textContent.includes('发布'))
+  assert.equal(when('stage','closed'),'昨天 16:20 创建·今天 09:10 完成')
+  assert.equal(when('task','overnight'),'昨天 16:20 创建·今天 09:10 完成')
+  assert.equal(when('stage','active'),'昨天 14:31 创建·今天 10:05 更新')
+  assert.equal(when('stage','legacy'),'创建时间未记录·昨天 18:10 更新')
+  assert.equal(when('stage','local-due'),'2025/12/18 09:15 创建')
+  assert.equal(inView('stage','local-due').querySelector('.due-line').textContent,'截止 2026-03-09')
+  assert.doesNotMatch(inView('stage','closed').textContent,/已验收/)
+  click(inView('stage','closed'))
+  assert.match(select('#sheet').textContent,/2026\/03\/07 16:20:00/)
+  assert.match(select('#sheet').textContent,/2026\/03\/08 09:10:00/)
+  click('#sheet '+op('close'))
+  click(inView('task','overnight'))
+  const resultText=select('#sheet').textContent
+  assert.ok(resultText.indexOf('示例结论')>=0&&resultText.indexOf('示例结论')<resultText.indexOf('任务 ID'))
+  assert.ok(select('#sheet '+op('stage','closed')))
+  click('#sheet '+op('close'))
+  click('nav '+op('goto','stage'))
+  const fold=select('details.completed-group')
+  click(fold.querySelector('summary'))
+  await new Promise(r=>setTimeout(r,0))
+  click('#refresh')
+  await settle()
+  assert.equal(select('details.completed-group').open,false)
+  click('nav '+op('goto','task'))
+  assert.equal(when('task','overnight'),'昨天 16:20 创建·今天 09:10 完成')
+  assert.equal(when('task','same'),'今天 09:15 创建·09:35 完成')
+  assert.equal(when('task','unknown'),'创建时间未记录·昨天 18:10 更新')
+  assert.equal(when('task','bad'),'创建时间未记录·完成时间未记录')
+  assert.match(when('task','previous'),/2025\/12\/18/)
+  instant=new NativeDate(2026,2,9,0,0,3).getTime()
+  doc.dispatchEvent(new window.Event('visibilitychange'))
+  assert.equal(when('task','overnight'),'03/07 16:20 创建·昨天 09:10 完成')
+  window.Date=NativeDate
+  console.log('通过 · 本地自然日、跨午夜、跨年、缺时间、结果优先、完成折叠与截止日')
 }finally{
   window.close()
 }

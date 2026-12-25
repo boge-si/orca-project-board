@@ -4,6 +4,7 @@ import {
   dedupeAgents,
   isAttentionStatus,
   isCompletedStatus,
+  parseTimestampMs,
   makeStages,
   selectWinningTask,
   type Layout,
@@ -183,13 +184,16 @@ export function present(
     case 'list_milestones':
       return rows(stages.map(s=>({id:id(s.id),name:label(s.name),state:label(s.state),
         source:s.editable?'local':'automatic',accepted:s.accepted,due:s.due||null,
+        createdAt:isoOrNull(s.created),updatedAt:isoOrNull(s.updated),
+        closedAt:isoOrNull('finished' in s?s.finished:null),acceptedAt:isoOrNull('acceptedAt' in s?s.acceptedAt:null),
         tasks:s.tasks.length,completed:s.tasks.filter(t=>done.has(t)).length})))
     case 'list_tasks':{
       const membership=new Map(stages.flatMap(s=>s.tasks.map(t=>[t,id(s.id)] as const)))
       return rows(b.tasks.map(t=>({id:id(t.id),title:label(t.name),state:label(t.status),dependencies:t.deps.map(id),
         milestoneId:membership.get(t.id)??null,agentId:t.agentId?id(t.agentId):null,
         agentLinkInferred:Boolean(t.agentLinkInferred),worktreeId:id(t.space),
-        historical:t.historical,dispatches:t.attempts.length})))
+        createdAt:isoOrNull(parseTimestampMs(t.created)),updatedAt:isoOrNull(parseTimestampMs(t.updated)),
+        completedAt:isoOrNull(parseTimestampMs(t.finished)),historical:t.historical,dispatches:t.attempts.length})))
     }
     case 'list_agents':{
       const knownAgentIds=new Set(agents.map(a=>a.id))

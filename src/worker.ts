@@ -8,6 +8,7 @@ import {
   keyPath,
   makeStages,
   readLayout,
+  stampGroups,
   usageFor,
   type Layout,
   type ModuleMap,
@@ -209,7 +210,7 @@ export async function saveOrganizedLayout(
     const nextLayout:Layout={
       schemaVersion:LAYOUT_SCHEMA_VERSION,
       revision:currentRevision+1,
-      groups:parsed.groups,
+      groups:stampGroups(existing.layout.groups,parsed.groups,Date.now()),
       order:parsed.order
     }
     await storage.set(storageKey(projectId),nextLayout)
