@@ -29,8 +29,8 @@ import {
   readGit,
   resolveOrcaCli
 } from './reader.ts'
-import {sanitizeAlertKind} from './alerts.ts'
-import {history, readStoredLayout, saveOrganizedLayout, setProjectSharing} from './worker.ts'
+import {alerts,sanitizeAlertKind} from './alerts.ts'
+import {changeLink, storedLinks, history, readStoredLayout, saveOrganizedLayout, setProjectSharing} from './worker.ts'
 import {groupFixture} from '../tests/fixtures/group-chat.ts'
 
 function fixture():Inputs {
@@ -816,4 +816,120 @@ test('本地分组保存记录创建和验收，编辑、重排和旧记录不�
   const fourth=await saveOrganizedLayout(storage,'fixture',{groups:[next],order:[]},6)
   assert.equal(fourth.layout.groups[0].acceptedAt,undefined)
   assert.equal(fourth.layout.groups[0].created,created.created)
+})
+
+function sourceFixture(){
+  const {root,home,project}=groupFixture()
+  root.orcaSessionId='bot-group-member-aaaa1111-not-public'
+  const other='bot-group-member-bbbb1111-not-public'
+  const bots=[{id:'bot-a',name:'成员甲'},{id:'bot-b',name:'成员乙'}]
+  const worktrees=[home]
+  const row={uid:'private-uid',number:204,title:'核查示例',status:'in_progress',updatedAt:100,
+    owner:{botId:bots[0].id},chat:{id:root.orcaSessionId,title:'private'},description:'private'}
+  const cliFn=async(...args:string[])=>{
+    const [cmd,sub]=args, selector=args[args.indexOf('--bot')+1]
+    if(cmd==='worktree')return {worktrees}
+    if(sub==='list')return cmd==='bot'?{bots}:{agents:[]}
+    if(sub==='chats')return {chats:[{id:selector===bots[0].id?root.orcaSessionId:other,title:'private',
+      lastActivityAt:300,lastAsked:'private',lastSaid:'private'}]}
+    if(sub==='item')return {items:selector===bots[0].name?[row,row,
+      {...row,uid:'',number:205,title:'无标识'},
+      {...row,uid:'other-repo',number:206,title:'外部项目',links:[{kind:'dispatch',ref:'foreign'}]},
+      {...row,uid:'other-url',number:208,title:'外部链接',links:[{kind:'url',ref:'https://example.invalid/o/r'}]}]:
+      [{...row,number:207,uid:'other',owner:{botId:bots[1].id},chat:{id:other,title:'private'},title:'无关项目'}]}
+    return {workers:[],runs:[]}
+  }
+  const read=(keys:string[]=[],lookup?:string,id=project.id)=>collect({...project,id,kind:'folder'},{cliFn,links:{keys,lookup}})
+  return {read,root,home,row,other,project,bots,worktrees,cliFn}
+}
+
+test('按项目、UID、Bot ID 与成员会话隔离，手动项去重且不读取标题作为归属',async()=>{
+  const {read,home,row,project,bots,worktrees,cliFn}=sourceFixture()
+  const find=await read([],'204')
+  assert.equal(find.choices.length,2)
+  const [item,member]=find.choices
+  assert.match(item.key,/^item-/)
+  assert.equal(member.count,1)
+  assert.notEqual(member.key,(await read([],'207')).choices[1].key)
+  for(const n of ['205','206','208'])assert.deepEqual((await read([],n)).choices,[])
+  assert.equal((await read([item.key])).agents.length,0)
+  const keys=[member.key,item.key,member.key]
+  const linked=await read(keys)
+  assert.equal(linked.links.length,2)
+  assert.deepEqual(linked.items.map(i=>i.number),[204])
+  assert.equal(linked.tasks.length,0)
+  assert.equal(linked.agents.length,3)
+  assert.ok(linked.agents[0].job.includes('#204'))
+  assert.equal(linked.agents[1].parent,linked.agents[0].id)
+  assert.doesNotMatch(JSON.stringify(linked),/private|not-public|无关项目|外部项目|外部链接|无标识/)
+  assert.deepEqual(JSON.parse(JSON.stringify(linked)),linked)
+  assert.equal((await read(keys,undefined,'another')).items.length,0)
+  assert.equal((await read(keys,undefined,'another')).agents.length,0)
+  const mcp=await collect({...project,kind:'folder'},{cliFn})
+  assert.equal(mcp.items.length+mcp.agents.length+mcp.links.length,0)
+  bots[0].name='改名'
+  assert.equal((await read([item.key])).items[0].owner,'改名')
+  row.uid='replaced'
+  assert.equal((await read([item.key])).items.length,0)
+  home.agents=[]
+  const history=await read(keys)
+  assert.equal(history.agents.length,1)
+  assert.equal(history.agents[0].historyOnly,true)
+  assert.equal(history.agents[0].state,'unknown')
+  worktrees.push({repoId:'other',worktreeId:'other::tree',botOwner:{originChatSessionId:row.chat.id,botId:'bot-a'}})
+  const conflict=await read(keys)
+  assert.equal(conflict.items.length+conflict.agents.length,0)
+  assert.ok(conflict.warnings.some(s=>s.includes('暂不可核实')))
+})
+
+test('手动关联反查候选，修订号冲突拒绝，撤销无需重新读取失效源且不改变共享分组',async()=>{
+  const {read,project}=sourceFixture()
+  const values=new Map<string,any>()
+  const storage={async get(k:string){return values.get(k)},async set(k:string,v:any){values.set(k,v)},async delete(k:string){values.delete(k)}}
+  const discover=async(lookup:string)=>(await read([],lookup)).choices
+  const [item,member]=await discover('204')
+  const add={id:project.id,key:item.key,remove:false,lookup:'204',revision:0}
+  await assert.rejects(changeLink(storage,project,{...add,id:'other'},discover),/参数/)
+  await assert.rejects(changeLink(storage,project,{...add,lookup:'207'},discover),/来源/)
+  await assert.rejects(changeLink(storage,project,{...add,lookup:'204foo'},discover),/编号/)
+  const save=await Promise.allSettled([changeLink(storage,project,add,discover),changeLink(storage,project,{...add,key:member.key},discover)])
+  assert.equal(save[0].status,'fulfilled')
+  assert.equal(save[1].status,'rejected')
+  assert.deepEqual(await storedLinks(storage,project.id),{revision:1,keys:[item.key]})
+  assert.deepEqual(await storedLinks(storage,'other'),{revision:0,keys:[]})
+  assert.deepEqual([...values.keys()],['sources-'+project.id])
+  await assert.rejects(changeLink(storage,project,{...add,revision:1},discover),/重复/)
+  const remove={...add,remove:true,revision:1}
+  await assert.rejects(changeLink({...storage,async set(){throw Error('failed')}},project,remove),/failed/)
+  assert.equal((await storedLinks(storage,project.id)).revision,1)
+  await changeLink(storage,project,remove,async()=>{throw Error('unavailable')})
+  assert.deepEqual(await storedLinks(storage,project.id),{revision:2,keys:[]})
+  values.set('sources-'+project.id,{revision:2,keys:['bad']})
+  await assert.rejects(changeLink(storage,project,{...add,revision:2},discover),/保留/)
+  assert.deepEqual(values.get('sources-'+project.id).keys,['bad'])
+})
+
+test('里程碑只按生效截止日提醒，实际完成与验收时间分开，保留本地关联排序',async()=>{
+  const values=new Map<string,any>()
+  const storage={async get(k:string){return values.get(k)},async set(k:string,v:any){values.set(k,v)},async delete(k:string){values.delete(k)}}
+  const group={id:'local-plan',name:'验收',originalDue:'2000-01-01',due:'2099-01-02',accepted:false,tasks:[]}
+  const save=(g:typeof group&{completed?:boolean},revision:number)=>saveOrganizedLayout(storage,'proj',{groups:[g],order:['link-item-private',g.id]},revision)
+  const initial=await save(group,0)
+  assert.deepEqual(initial.layout.order,['link-item-private',group.id])
+  const board={trees:[],agents:[],tasks:[],gates:[]}
+  const due=(layout:typeof initial.layout)=>alerts(board,makeStages([],[],layout)).filter(a=>a.kind==='overdue')
+  assert.equal(due(initial.layout).length,0)
+  const late={...group,due:group.originalDue}
+  const second=await save(late,1)
+  assert.equal(due(second.layout).length,1)
+  const done=await save({...late,completed:true},2)
+  assert.equal(due(done.layout).length,0)
+  assert.ok(done.layout.groups[0].finished)
+  assert.equal(done.layout.groups[0].acceptedAt,undefined)
+  const accepted=await save({...late,completed:true,accepted:true},3)
+  assert.ok(accepted.layout.groups[0].acceptedAt)
+  assert.equal(accepted.layout.groups[0].finished,done.layout.groups[0].finished)
+  const legacy=await save({...late,accepted:true},4)
+  assert.equal(legacy.layout.groups[0].finished,undefined)
+  assert.equal(due(legacy.layout).length,0)
 })

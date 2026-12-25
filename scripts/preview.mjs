@@ -33,11 +33,15 @@ async function readDates(name){
 const snapshot=selected?await readDates(selected):null
 const boot=await build({
   stdin:{contents:`
+    import {demoSources} from './tests/fixtures/links.mjs'
     import {calendarFixture} from './tests/fixtures/calendar.mjs'
     import {makeStages,stampGroups,readLayout} from './src/core.ts'
     import {alerts} from './src/alerts.ts'
     const local=${JSON.stringify(snapshot)}
     const sample=calendarFixture()
+    const sources=demoSources(sample)
+    const blank={...sample,project:{id:'blank',name:'模拟空项目 · 隔离检查',kind:'folder'},trees:[],agents:[],bots:[],tasks:[],items:[],
+      usage:[],gates:[],links:[],linkRevision:null,layout:{groups:[],order:[],revision:0},dispatchCount:0}
     const theme=matchMedia('(prefers-color-scheme: dark)')
     const applyTheme=()=>document.documentElement.classList.toggle('dark',theme.matches)
     applyTheme()
@@ -46,15 +50,18 @@ const boot=await build({
     window.orca={
       storage:{async set(k,v){store.set(k,v)},async get(k){return store.get(k)}},
       plugin:{async request(op,args){
-        if(op==='projects')return {projects:local?[sample.project,local.project]:[sample.project],focused:'demo'}
+        if(op==='projects')return {projects:local?[sample.project,local.project,blank.project]:[sample.project,blank.project],focused:'demo'}
         if(op==='avatar')return null
-        const row=args.id==='demo'?sample:local
+        const row=args.id==='demo'?sample:args.id==='blank'?blank:local
         if(!row)throw Error('项目不存在')
         if(op==='board'){
-          const stages=makeStages(row.items,row.tasks,row.layout)
-          return structuredClone({...row,stages,alerts:alerts(row,stages)})
+          const snapshot=row===sample?sources.read():row
+          const stages=makeStages(snapshot.items,snapshot.tasks,snapshot.layout)
+          return structuredClone({...snapshot,stages,alerts:alerts(snapshot,stages)})
         }
-        if(row===local)throw Error('本机日期快照只读，请切换到模拟项目')
+        if(row!==sample)throw Error('此对照项目只读，请切换到模拟项目')
+        if(op==='findLinks')return {choices:sources.options(args.lookup)}
+        if(op==='link')return sources.change(args)
         if(op==='organize'){
           const layout=readLayout(args.layout)
           const revision=row.layout.revision+1
@@ -70,7 +77,7 @@ const boot=await build({
 const script=source=>'<script>'+source.replace(/<\/script/gi,'<\\/script')+'</script>'
 const html=read('panel.html').replace('<link rel="stylesheet" href="board.css">',()=>'<style>'+read('board.css')+
   '.demo-label{font-size:11px;letter-spacing:.03em;padding-top:6px;color:var(--warn);text-align:center}</style>')
-  .replace('<header>','<header><div class="demo-label">离线预览 · 数据不写回 Orca</div>')
+  .replace('<header>','<header><div class="demo-label">离线模拟 · 关联示例 #207 · 不写回 Orca</div>')
   .replace('<script src="panel.js" defer></script>',()=>script(boot.outputFiles[0].text)+script(read('panel.js')))
 mkdirSync(dest,{recursive:true})
 writeFileSync(join(dest,'index.html'),html)

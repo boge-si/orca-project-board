@@ -96,7 +96,7 @@ test('no files by default, sharing is per project, disabling drops the file',asy
   try{
     assert.equal(await sharedLayout('p'),null)
     assert.deepEqual(readdirSync(dir),[])
-    await publishLayout('p',layout)
+    await publishLayout('p',{...layout,order:['link-item-private',...layout.order]})
     assert.deepEqual(await sharedLayout('p'),layout)
     // Shared file stores only layout + optional version fields
     const hash=createHash('sha256').update('p').digest('hex')+'.json'

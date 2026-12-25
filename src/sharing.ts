@@ -91,6 +91,8 @@ export async function publishLayout(id:string,layout:Layout|null,hooks?:PublishH
   const target=file(id)
   if(!layout) return rm(target,{force:true})
   const normalized=readLayout(layout)
+  // The private source index is panel-only, including references used for local sorting.
+  normalized.order=normalized.order.filter(id=>!id.startsWith('link-'))
   await mkdir(location(),{recursive:true,mode:0o700})
   const tmp=`${target}.${process.pid}.${randomBytes(8).toString('hex')}.tmp`
   const doRename=hooks?.renameFn??rename

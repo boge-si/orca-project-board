@@ -187,7 +187,7 @@ function observedChildren(row:Row,parent:Agent):Agent[]{
 
 // Resolve the whole local snapshot before narrowing to one repository. An empty owner
 // marks a conflicting or incomplete association, even if more matching trees follow.
-function groupChats(worktrees:Row[],projectId:string,complete:boolean,installationId:string){
+function groupChats(worktrees:Row[],projectId:string,complete:boolean,installationId:string,manual=new Map<string,Member>()){
   const owners=new Map<string,string>()
   const sources=new Map<string,{row:Row;workspace:string}>()
   const aliases=new Map<string,string>()
@@ -216,19 +216,30 @@ function groupChats(worktrees:Row[],projectId:string,complete:boolean,installati
     }
   }
   const agents:Agent[]=[]
+  for(const [session,member] of manual){
+    if(!owners.has(session))owners.set(session,member.botId)
+    if(!sources.has(session))agents.push({id:observedId(session),source:'group-chat',parent:'',name:'主会话 '+observedId(session).slice(-6),
+      provider:'',session:'',workspace:'',job:'',state:'unknown',updated:member.updated,botId:member.botId,historyOnly:true})
+  }
   for(const [session,{row,workspace}] of sources){
     const owner=owners.get(session), explicit=botIdentity(row).botId
     if(!workspace&&(!owner||(explicit&&owner!==explicit))) continue
-    if(!activeOrWaiting(row)) continue
+    const linked=manual.get(session)
+    const live=activeOrWaiting(row)
+    if(!linked&&!live)continue
+    const historyOnly=!!linked&&(linked.closed||(!live&&!!timestamp(row.updatedAt)))
+    const state=live&&!historyOnly?row.state:'unknown'
     const id=observedId(session), botId=explicit||owner
     aliases.set(session,id)
     if(text(row.paneKey)) aliases.set(text(row.paneKey),id)
     const started=timestamp(row.stateStartedAt)||timestamp(row.mainAgent?.stateStartedAt)
     // Session titles, messages, tool input, child descriptions and folder paths stay out of the snapshot.
     const root:Agent={id,source:'group-chat',parent:'',name:'主会话 '+id.slice(-6),
-      provider:publicToken(row.agentType),session:'',workspace,job:'',state:row.state,updated:timestamp(row.updatedAt),
-      ...(botId?{botId}:{}),...(started?{stateStartedAt:started}:{})}
-    agents.push(root,...observedChildren(row,root))
+      provider:publicToken(row.agentType),session:'',workspace,job:'',state,updated:timestamp(row.updatedAt)||linked?.updated||0,
+      ...(historyOnly?{historyOnly:true}:{}),
+      ...(botId?{botId}:{}),...(started&&!historyOnly?{stateStartedAt:started}:{})}
+    agents.push(root)
+    if(live&&!historyOnly)agents.push(...observedChildren(row,root))
   }
   return {agents,aliases}
 }
@@ -391,10 +402,106 @@ export async function fetchRunList(cliFn:(...args:string[])=>Promise<Row>=cli,ma
   )
 }
 
-async function botItems(bot:string,cliFn:(...args:string[])=>Promise<Row>=cli){
-  return paginate<Item>(
-    cursor=>cliFn('bot','item','list','--all','--bot',bot,'--limit','100',...(cursor?['--cursor',cursor]:[])),
-    data=>rows(data.items).map(i=>item(i,bot))
+export type LinkRequest={keys:string[];lookup?:string}
+export type LinkOption={key:string;label:string;updated:number;count:number}
+type ItemSource={entry:Item;bot:string;uid:string;session:string;unscoped:boolean}
+type Member={session:string;botId:string;updated:number;closed:boolean}
+
+// A member session identifies one bot in one chat, never the whole room. No title or message is used.
+async function memberIndex(bots:BotInfo[],cliFn:typeof cli,warnings:string[]){
+  const index=new Map<string,Member|null>()
+  await parallel(bots.filter(b=>b.id),async bot=>{
+    try{
+      const data=await cliFn('bot','chats','--bot',bot.id,'--all')
+      for(const c of rows(data.chats)){
+        const session=text(c.id)
+        if(!groupSession(session)) continue
+        const prev=index.get(session)
+        if(prev===null||(prev&&prev.botId!==bot.id)){index.set(session,null);continue}
+        index.set(session,{session,botId:bot.id,updated:timestamp(c.lastActivityAt),closed:c.closed===true})
+      }
+    }catch{warnings.push('部分群成员清单无法核实')}
+  },2)
+  return index
+}
+
+function resolveLinks(project:Project,request:LinkRequest,sources:ItemSource[],members:Map<string,Member|null>,
+  bots:BotInfo[],trees:Row[],complete:boolean,automatic:ReturnType<typeof linkBoard>['items']){
+  if(!request.lookup&&!request.keys.length)return {choices:[] as LinkOption[],links:[] as LinkOption[],items:[],
+    selectedMembers:new Map<string,Member>(),work:new Map<string,string[]>(),missing:false}
+  const options=new Map<string,LinkOption>(), selected=new Set(request.keys)
+  const added=new Map<string,ItemSource>()
+  const selectedMembers=new Map<string,Member>()
+  const auto=new Set(automatic.map(i=>i.id))
+  const lookup=request.lookup
+  const memberKeys=new Map<string,string>()
+  const matches=new Set<string>()
+  // A known workspace association overrides a manual choice. Never guess across repositories.
+  const excluded=new Set<string>()
+  for(const w of trees){
+    const origin=text(w.botOwner?.originChatSessionId)
+    const local=w.repoId===project.id
+    if(origin&&(!local||(members.has(origin)&&members.get(origin)?.botId!==w.botOwner.botId)))excluded.add(origin)
+    for(const row of list(w.agents)){
+      const session=text(row.orcaSessionId), owner=botIdentity(row).botId
+      if(!session)continue
+      if((!local&&!(w.botHome===true&&w.workspaceKind==='folder-workspace'))||
+        (owner&&members.has(session)&&members.get(session)?.botId!==owner))excluded.add(session)
+    }
+  }
+  for(const [session,member] of members){
+    if(!member||!complete||excluded.has(session))continue
+    const bot=bots.find(b=>b.id===member.botId)
+    if(!bot)continue
+    const key=observedId(project.id,bot.id,session).replace('observed-','member-')
+    memberKeys.set(session,key)
+    options.set(key,{key,label:bot.name+' · 成员 '+session.slice('bot-group-member-'.length).slice(0,8),
+      updated:member.updated,count:0})
+    if(selected.has(key))selectedMembers.set(session,member)
+    if(lookup==='members')matches.add(key)
+  }
+  const seen=new Set<string>()
+  for(const source of sources){
+    const {entry,bot,uid,session}=source
+    if(!uid||!bot||!Number.isSafeInteger(entry.number)||entry.number<1)continue
+    const key=observedId(project.id,bot,uid).replace('observed-','item-')
+    if(seen.has(key))continue
+    seen.add(key)
+    const byNumber=String(entry.number)===lookup
+    const member=members.get(session)?.botId===bot?memberKeys.get(session):null
+    if(auto.has(entry.id)){
+      if(selected.has(key))options.set(key,{key,label:entry.owner+' · 事项 #'+entry.number+'（已自动关联）',updated:entry.updated||entry.created,count:1})
+      if(byNumber&&member)matches.add(member)
+      continue
+    }
+    // Only orphan items are candidates. A dispatch or repository link may belong to another project.
+    if(!source.unscoped||excluded.has(session)||!complete)continue
+    options.set(key,{key,label:entry.owner+' · 事项 #'+entry.number,updated:entry.updated||entry.created,count:1})
+    if(member)options.get(member)!.count++
+    if(byNumber){
+      matches.add(key)
+      if(member)matches.add(member)
+    }
+    if(selected.has(key)||(member&&selected.has(member)))added.set('link-'+key,source)
+  }
+  const choices=[...matches].map(k=>options.get(k)!)
+  const links=[...selected].map(key=>options.get(key)||{key,label:'来源待核实 · '+key.slice(-6),updated:0,count:0})
+  const items=[...added].map(([id,{entry}])=>({id,number:entry.number,owner:entry.owner,title:entry.title,
+    state:entry.state,created:entry.created,updated:entry.updated||0,finished:entry.finished||0,
+    outcome:entry.outcome||'',detail:'',tasks:[] as string[]}))
+  const work=new Map<string,string[]>()
+  for(const {entry,session,bot} of added.values()){
+    if(selectedMembers.get(session)?.botId!==bot||!isActiveStatus(entry.state))continue
+    work.set(session,[...(work.get(session)||[]),'#'+entry.number+' '+entry.title])
+  }
+  return {items,selectedMembers,links,choices,work,missing:[...selected].some(k=>!options.has(k))}
+}
+
+async function botItems(bot:BotInfo,cliFn:(...args:string[])=>Promise<Row>=cli){
+  return paginate<ItemSource>(
+    cursor=>cliFn('bot','item','list','--all','--bot',bot.name,'--limit','100',...(cursor?['--cursor',cursor]:[])),
+    data=>rows(data.items).map(i=>({entry:item(i,bot.name),bot:bot.id,session:text(i.chat?.id),
+      uid:bot.id&&i.owner?.botId===bot.id?text(i.uid):'',unscoped:i.links==null||(Array.isArray(i.links)&&i.links.every((l:Row)=>l?.kind==='file'))}))
   )
 }
 
@@ -424,6 +531,7 @@ export async function readGit(
   const status=await git('status','--porcelain=v2','--branch','-z','--untracked-files=normal')
   const records=status.split('\0')
   const dirtyFiles:string[]=[]
+  const head=records.find(s=>/^# branch\.oid [\da-f]{40,64}$/.test(s))?.split(' ').pop()
   let upstream='',ahead=null,behind=null,localAhead:number|null=null,localBehind:number|null=null
   let divergenceUnavailable=false
   for(let i=0;i<records.length;i++){
@@ -453,7 +561,7 @@ export async function readGit(
     }
   }
   return {
-    base,ahead,behind,upstream,localAhead,localBehind,changes:dirtyFiles.length,
+    ...(head?{head}:{}),base,ahead,behind,upstream,localAhead,localBehind,changes:dirtyFiles.length,
     dirtyFiles:dirtyFiles.slice(0,12),
     ...(divergenceUnavailable?{divergenceUnavailable:true}:{})
   }
@@ -475,6 +583,7 @@ export async function collect(
   deps:{
     cliFn?:(...args:string[])=>Promise<Row>
     gitFn?:(w:Space,base:string)=>Promise<GitInfo>
+    links?:LinkRequest
   }={}
 ){
   const cliFn=deps.cliFn??cli
@@ -510,10 +619,11 @@ export async function collect(
   if(!botsSlot.ok&&botsSlot.error) warnings.push(botsSlot.error)
 
   const local=worktrees.filter(w=>!w.hostId||w.hostId==='local')
-  const chats=groupChats(local,project.id,!incomplete,text(state.installationId))
+  const request=deps.links??{keys:[]}
+  const members=request.lookup||request.keys.some(k=>k.startsWith('member-'))
+    ?await memberIndex(botsSlot.value,cliFn,warnings):new Map<string,Member|null>()
   const spaces=local.filter(w=>w.repoId===project.id).map(space)
     .sort((a,b)=>Number(b.main)-Number(a.main)||a.name.localeCompare(b.name))
-  for(const w of spaces) for(const a of w.agents) a.parent=chats.aliases.get(a.parent)||a.parent
   const dispatch=workersSlot.value.items.filter(d=>belongsTo(d.space,project,spaces))
   const runIds=[...new Set(dispatch.map(d=>d.run))]
   const runs=new Map<string,string>(runsSlot.value.items.map(r=>[r.id,r.objective]))
@@ -549,7 +659,7 @@ export async function collect(
       return {...rest,git}
     }),
     parallel(botsSlot.value,async bot=>{
-      const slot=await captureSlot(bot.name+' 事项',()=>botItems(bot.name,cliFn),{items:[] as Item[],incomplete:false})
+      const slot=await captureSlot(bot.name+' 事项',()=>botItems(bot,cliFn),{items:[] as ItemSource[],incomplete:false})
       if(slot.ok){
         botItemOk++
         if(slot.value.incomplete) botItemsIncomplete=true
@@ -557,7 +667,7 @@ export async function collect(
       }
       botItemFailed++
       if(slot.error) warnings.push(slot.error)
-      return [] as Item[]
+      return [] as ItemSource[]
     },2),
     parallel(runIds,async id=>{
       const [taskSlot,gateSlot]=await Promise.all([
@@ -602,8 +712,20 @@ export async function collect(
       : {ok:true,partial:gitPartial,updatedAt:now()}
   }
 
-  const linked=linkBoard({project,spaces,people,peopleMeta,bots:botsSlot.value,assignments:dispatch,runs,items:itemBatches.flat(),
-    tasks:batches.flatMap(b=>b.tasks),gates:batches.flatMap(b=>b.gates)})
+  const sources=itemBatches.flat()
+  const input={project,spaces,people,peopleMeta,bots:botsSlot.value,assignments:dispatch,runs,items:sources.map(s=>s.entry),
+    tasks:batches.flatMap(b=>b.tasks),gates:batches.flatMap(b=>b.gates)}
+  const linked=linkBoard(input)
+  const resolved=resolveLinks(project,request,sources,members,botsSlot.value,local,!incomplete,linked.items)
+  const chats=groupChats(local,project.id,!incomplete,text(state.installationId),resolved.selectedMembers)
+  for(const a of linked.agents)a.parent=chats.aliases.get(a.parent)||a.parent
+  linked.parents=linked.parents.filter(p=>!chats.aliases.has(p.id))
+  linked.items.push(...resolved.items)
+  for(const [session,titles] of resolved.work){
+    const root=chats.agents.find(a=>a.id===observedId(session))
+    if(root&&!root.historyOnly&&root.state!=='unknown')root.job='会话中进行的事项 · '+titles.join('、').slice(0,180)
+  }
+  if(resolved.missing)warnings.push('部分手动关联暂不可核实，请检查关联来源')
   // Group chats are project observations only. Never feed them into dispatch matching.
   linked.agents.push(...chats.agents)
   const uniqueWarnings=[...new Set(warnings)]
@@ -611,6 +733,7 @@ export async function collect(
   const degraded=uniqueWarnings.length>0||Object.values(modules).some(m=>m&&(!m.ok||m.partial))
   return {
     ...linked,
+    links:resolved.links,choices:resolved.choices,
     trees,
     warnings:uniqueWarnings,
     modules,

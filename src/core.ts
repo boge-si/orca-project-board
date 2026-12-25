@@ -10,6 +10,7 @@ export type Agent = {
   id:string; parent:string; name:string; provider:string; state:string
   session:string; workspace:string; updated:number; job:string
   source?:'group-chat'
+  historyOnly?:boolean
   botId?:string
   address?:string
   dispatchId?:string
@@ -42,6 +43,7 @@ export type Space = {
 export type GitInfo = {
   changes:number; ahead:number|null; behind:number|null; upstream:string; base:string
   localAhead:number|null; localBehind:number|null; dirtyFiles:string[]
+  head?:string
   divergenceUnavailable?:boolean
 }
 export type Assignment = {
@@ -66,7 +68,7 @@ export type Item = {
   urls:string[]; created:number; updated?:number; finished?:number; outcome?:string; detail:string
 }
 export type Gate = { task:string; title:string; state:string }
-export type Group = { created?:number; updated?:number; acceptedAt?:number; id:string; name:string; due:string; accepted:boolean; tasks:string[] }
+export type Group = { originalDue?:string; finished?:number; completed?:boolean; created?:number; updated?:number; acceptedAt?:number; id:string; name:string; due:string; accepted:boolean; tasks:string[] }
 export type Layout = { schemaVersion?:number; revision?:number; groups:Group[]; order:string[] }
 export type Session = { sessionId:string; agent:string; workspaceId:string|null; totalTokens:number; messageCount:number }
 export type ModuleName = 'worktrees'|'agents'|'orchestration'|'bots'|'git'|'history'|'sharing'
@@ -274,8 +276,8 @@ export function usageFor(spaces:Pick<Space,'id'>[], rows:Session[]) {
 }
 
 function storedTimes(g:Group){
-  const times:Pick<Group,'created'|'updated'|'acceptedAt'>={}
-  for(const key of ['created','updated','acceptedAt'] as const){
+  const times:Pick<Group,'created'|'updated'|'acceptedAt'|'finished'>={}
+  for(const key of ['created','updated','acceptedAt','finished'] as const){
     const n=g[key]
     if(n && Number.isSafeInteger(n) && n>0 && n<=8640000000000000) times[key]=n
   }
@@ -285,14 +287,16 @@ function storedTimes(g:Group){
 // Creation belongs to the stored group. Reordering or editing a sibling must not reset it.
 export function stampGroups(before:Group[],groups:Group[],now:number):Group[]{
   const previous=new Map(before.map(g=>[g.id,g]))
-  return groups.map(({id,name,due,accepted,tasks})=>{
+  return groups.map(({id,name,due,originalDue,completed,accepted,tasks})=>{
     const old=previous.get(id)
-    const changed=old && (old.name!==name || old.due!==due || old.accepted!==accepted ||
+    const changed=old && (old.name!==name || old.due!==due || old.originalDue!==originalDue || !!old.completed!==!!completed || old.accepted!==accepted ||
       old.tasks.length!==tasks.length || tasks.some((task,i)=>old.tasks[i]!==task))
     const created=old?old.created:now
     const updated=changed?now:old?.updated
     const acceptedAt=accepted?(old?.accepted?old.acceptedAt:now):0
-    return {id,name,due,accepted,tasks,...(created?{created}:{}),...(updated?{updated}:{}),...(acceptedAt?{acceptedAt}:{})}
+    const finished=completed?(old?.completed?old.finished:now):0
+    return {id,name,due,accepted,tasks,...(originalDue?{originalDue}:{}),...(completed?{completed:true}:{}),
+      ...(finished?{finished}:{}),...(created?{created}:{}),...(updated?{updated}:{}),...(acceptedAt?{acceptedAt}:{})}
   })
 }
 
@@ -321,7 +325,13 @@ export function readLayout(input:unknown):Layout {
     }
   }
   const out:Layout={
-    groups:(groups as Group[]).map(g=>({id:g.id,name:g.name.trim(),accepted:g.accepted,due:calendarDay(g.due),tasks:[...g.tasks],...storedTimes(g)})),
+    groups:(groups as Group[]).map(g=>{
+      const due=calendarDay(g.due), originalDue=calendarDay(g.originalDue)
+      const times=storedTimes(g)
+      if(g.completed!==true)delete times.finished
+      return {id:g.id,name:g.name.trim(),accepted:g.accepted,due,tasks:[...g.tasks],...times,
+        ...(originalDue&&due>originalDue?{originalDue}:{}),...(g.completed===true?{completed:true}:{})}
+    }),
     order:[...new Set(order as string[])]
   }
   if(schemaVersion!==undefined) out.schemaVersion=schemaVersion as number
@@ -334,7 +344,7 @@ export function makeStages(items:ReturnType<typeof linkBoard>['items'],tasks:Ret
   const auto=items.map(i=>({id:i.id,name:i.title,origin:i.owner+' #'+i.number,
     state:i.state,accepted:false,due:'',editable:false,detail:i.detail,created:i.created||0,
     ...(i.updated?{updated:i.updated}:{}),...(i.finished?{finished:i.finished}:{}),...(i.outcome?{outcome:i.outcome}:{})}))
-  const groups=layout.groups.map(g=>({...g,due:calendarDay(g.due),origin:'本地',state:g.accepted?'done':'local',editable:true,detail:''}))
+  const groups=layout.groups.map(g=>({...g,due:calendarDay(g.due),origin:'本地',state:g.accepted||g.completed?'done':'local',editable:true,detail:''}))
   const stages=[...auto,...groups].map(g=>{
     const ids=tasks.filter(t=>(local.get(t.id) || t.ownerIds.at(-1))===g.id).map(t=>t.id)
     return {...g,tasks:ids}

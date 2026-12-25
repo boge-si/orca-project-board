@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import assert from 'node:assert/strict'
 import { JSDOM } from 'jsdom'
 import { makeStages, readLayout } from '../src/core.ts'
+import {demoSources} from './fixtures/links.mjs'
 import { calendarFixture } from './fixtures/calendar.mjs'
 import { alerts } from '../src/alerts.ts'
 import { makeCyclicAgentsFixture, makeDegradedSnapshot, makeLargeGraphAgents } from './fixtures/degraded-states.mjs'
@@ -129,12 +130,12 @@ try{
   assert.ok(select('#view').textContent.includes('待答复'))
   click(op('goto','task'))
   click(op('filter','free'))
-  assert.equal(select('#amount').textContent,'0 条')
+  assert.equal(select('#amount').textContent,'命中 0 / 1 项')
   click(op('filter','live'))
-  assert.equal(select('#amount').textContent,'1 条')
+  assert.equal(select('#amount').textContent,'命中 1 / 1 项')
   select('#query').value='找不到'
   select('#query').dispatchEvent(new window.Event('input',{bubbles:true}))
-  assert.equal(select('#amount').textContent,'0 条')
+  assert.equal(select('#amount').textContent,'命中 0 / 1 项')
   console.log('通过 · 六个视图、筛选和搜索')
   failing=true
   switchTo('b')
@@ -196,7 +197,7 @@ try{
   select('#query').value='/api/v1/users'
   select('#query').dispatchEvent(new window.Event('input',{bubbles:true}))
   select('#query').focus()
-  assert.equal(select('#amount').textContent,'1 条')
+  assert.equal(select('#amount').textContent,'命中 1 / 2 项')
   click('#refresh')
   await settle()
   assert.equal(select('#query').value,'/api/v1/users')
@@ -716,13 +717,13 @@ try{
   click('nav '+op('goto','home'))
   const inView=(kind,id)=>select('#view .dated'+op(kind,id))
   const when=(kind,id)=>inView(kind,id).querySelector('.event-line').textContent
-  assert.equal(select('.focus-band h2').textContent,'全部待办 4')
-  assert.equal(select('.focus-split').textContent,'其中待拍板 1、其余待跟进 3')
+  assert.equal(select('.focus-band h2').textContent,'全部待办 3')
+  assert.equal(select('.focus-split').textContent,'其中待拍板 1、其余待跟进 2')
   click('.focus-go')
-  assert.equal(selectAll('.todo-row').length,4)
+  assert.equal(selectAll('.todo-row').length,3)
   assert.equal(selectAll('.todo-row'+op('task','work')).length,1)
   assert.match(select('.todo-row'+op('task','work')).textContent,/整理验收记录/)
-  assert.match(select('.todo-row'+op('tree','demo-main')).textContent,/未提交修改.*独有提交/)
+  assert.equal(select('.todo-row'+op('tree','demo-main')),null)
   click('nav '+op('goto','home'))
   assert.ok(select('.focus-box').textContent.includes('确认本轮验收范围'))
   assert.ok(select('.dispatch-summary').textContent.includes('发布'))
@@ -796,6 +797,106 @@ try{
   instant=new NativeDate(2026,2,9,0,0,3).getTime()
   doc.dispatchEvent(new window.Event('visibilitychange'))
   assert.match(select('.rel-graph').textContent,/更新 昨天 10:10/)
+  instant=original
+  click('nav '+op('goto','task'))
+  const setValue=(id,value,evt='change')=>{
+    select('#'+id).value=value
+    select('#'+id).dispatchEvent(new window.Event(evt,{bubbles:true}))
+  }
+  const shown=()=>selectAll('#rows [data-op=task]').map(b=>b.dataset.id).sort()
+  setValue('query','今天','input')
+  assert.deepEqual(shown(),['same','unlocal','work'])
+  setValue('basis','finished')
+  assert.deepEqual(shown(),['overnight','same'])
+  setValue('query','今天 跨日','input')
+  assert.equal(shown().length,0)
+  setValue('query','今天 归属','input')
+  assert.deepEqual(shown(),['overnight'])
+  click(op('filter','live'))
+  assert.equal(shown().length,0)
+  click(op('clear-search'))
+  assert.equal(select('#basis').value,'created')
+  setValue('range','yesterday')
+  assert.deepEqual(shown(),['overnight'])
+  setValue('range','week')
+  assert.deepEqual(shown(),['overnight','same','unlocal','work'])
+  setValue('range','custom')
+  setValue('date-start','2026-03-08')
+  setValue('date-end','2026-03-07')
+  assert.match(select('#date-note').textContent,/晚于/)
+  assert.equal(shown().length,0)
+  setValue('date-start','2026-03-07')
+  assert.deepEqual(shown(),['overnight'])
+  setValue('date-end','2026-03-08')
+  assert.deepEqual(shown(),['overnight','same','unlocal','work'])
+  setValue('range','today')
+  instant=+new NativeDate(2026,2,9,0,0,1)
+  doc.dispatchEvent(new window.Event('visibilitychange'))
+  assert.deepEqual(shown(),[])
+  setValue('query','昨天','input')
+  setValue('range','all')
+  assert.deepEqual(shown(),['same','unlocal','work'])
+  console.log('通过 · 创建和完成日期、今天昨天搜索、本地近七日、跨日重算、状态交集、自定义、清空')
+
+  instant=original
+  const sample=calendarFixture(new NativeDate(original))
+  const adapter=demoSources(sample)
+  let delayedLookup
+  const previousApi=window.orca.plugin.request
+  window.orca.plugin.request=async(method,body)=>{
+    if(method==='findLinks'){
+      if(body.lookup==='301')return new Promise(resolve=>{delayedLookup=resolve})
+      return {choices:adapter.options(body.lookup)}
+    }
+    if(method==='link'){assert.equal(body.id,'a');return adapter.change(body)}
+    if(method==='board'&&body.id==='a'){
+      const row=adapter.read(),stages=makeStages(row.items,row.tasks,row.layout)
+      return {...row,project,stages,alerts:alerts(row,stages)}
+    }
+    return previousApi(method,body)
+  }
+  click('#refresh')
+  await settle()
+  click('nav '+op('goto','home'))
+  assert.match(select('.version-notes').textContent,/领先上游 3/)
+  assert.doesNotMatch(select('.focus-box').textContent,/领先上游/)
+  assert.match(inView('stage','local-shifted').textContent,/已延期.*距截止 2 天/)
+  click('.quick-grid '+op('overview','delivered'))
+  assert.match(select('#sheet').textContent,/智能体协作视图/)
+  click('#sheet '+op('close'))
+  click(op('links'))
+  setValue('item-number','301','input')
+  click(op('lookup','item'))
+  switchTo('b')
+  await settle()
+  delayedLookup({choices:[{label:'过期结果',key:'item-7'}]})
+  await settle()
+  assert.equal(select('#sheet').open,false)
+  assert.doesNotMatch(doc.body.textContent,/过期结果/)
+  switchTo('a')
+  await settle()
+  click(op('links'))
+  setValue('item-number','207','input')
+  click(op('lookup','item'))
+  await settle()
+  click(op('add-link'))
+  await settle()
+  assert.match(select('#view').textContent,/补录示例/)
+  click(op('links'))
+  click(op('remove-link'))
+  assert.match(select('#sheet').textContent,/不删除原群聊或原事项/)
+  assert.equal(adapter.read().links.length,1)
+  click(op('confirm-remove-link'))
+  await settle()
+  assert.doesNotMatch(select('#view').textContent,/补录示例/)
+  click('nav '+op('goto','task'))
+  click(inView('task','long'))
+  assert.match(select('.body .audit-note').textContent,/34acf92.*bc42fe91.*版本不同.*待复核/)
+  assert.equal(select('.body .original').open,false)
+  assert.equal(select('.body em'),null)
+  assert.match(select('.body .original').textContent,/<em>/)
+  click(op('close'))
+  console.log('通过 · 技术提示分流、顺延、项目交付、来源查询迟到、关联及二次解绑、巡检差异和纯文本原文')
   window.Date=NativeDate
   console.log('通过 · 日期合法性、时区偏移、截止语义、待办去重、会话节点与详情状态')
   console.log('通过 · 本地自然日、跨午夜、跨年、缺时间、结果优先、完成折叠与截止日')

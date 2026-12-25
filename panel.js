@@ -93,7 +93,7 @@ function updateTime(value,detail=false){
 }
 function dueLabel(day,now=new Date()){
   const diff=day-localDay(now)
-  return diff<0?'已逾期':diff===0?'今天截止':diff===86400000?'明天截止':''
+  return diff<0?'已逾期':diff===0?'今天截止':diff===86400000?'明天截止':'距截止 '+(diff/86400000)+' 天'
 }
 function deadline(row,detail=false,showCue=true){
   const due=calendarDay(row.due)
@@ -102,7 +102,10 @@ function deadline(row,detail=false,showCue=true){
   // Use the calendar components directly for local-day comparisons, not an instant in the user's zone.
   const day=Date.parse(due+'T00:00:00Z')
   const cue=active?'<span class="due-badge" data-due="'+day+'">'+dueLabel(day)+'</span>':''
-  return detail?line('截止日期',due+cue):'<span class="deadline"><span class="due-line">截止 '+due+'</span>'+cue+'</span>'
+  const original=calendarDay(row.originalDue)
+  const prior=original&&original<due?'已延期 · 原定 '+original+' → ':''
+  if(detail)return (prior?field('原计划',original):'')+line(prior?'已延期至':'计划截止','<time>'+due+'</time>'+cue)
+  return '<span class="deadline"><span class="due-line">'+prior+'截止 <time>'+due+'</time></span>'+cue+'</span>'
 }
 function eventsFor(row){
   const state=row.status||row.state
@@ -127,15 +130,22 @@ function timeline(row,showCue=true){
   return '<span class="event-line">'+stamps.join('<span aria-hidden="true">·</span>')+'</span>'+
     deadline(row,false,showCue)
 }
-function eventDetails(row){
-  return '<dl class="event-detail">'+eventsFor(row).map(([action,d])=>field(action+'时间',d?fullTime(d):'未记录')).join('')+
-    deadline(row,true)+'</dl>'
+function eventDetails(row,stage=false){
+  const events=eventsFor(row)
+  const rows=events.map(([action,d])=>field(stage&&action==='完成'?'实际完成':action+'时间',d?fullTime(d):'未记录'))
+  if(stage){
+    rows.push(deadline(row,true)||field('计划截止','未记录'))
+    if(!events.some(([action])=>action==='完成'))rows.push(field('实际完成','未记录'))
+    if(!events.some(([action])=>action==='验收'))rows.push(field('验收',row.accepted?'已验收，时间未记录':awaiting(row)?'待验收':'未记录'))
+  }
+  return '<dl class="event-detail">'+rows.join('')+'</dl>'
 }
 function lastEvent(row){
   return Math.max(...eventsFor(row).map(([,d])=>d?d.getTime():0))
 }
 function refreshCalendar(){
   const now=new Date()
+  if(page==='task'&&data&&el('rows')&&(dates.range!=='all'||/今天|昨天/.test(query)))updateRows()
   for(const span of document.querySelectorAll('[data-day]')){
     const label=dayLabel(new Date(+span.dataset.day),now)
     if(label!==span.textContent)span.textContent=label
@@ -428,6 +438,7 @@ function pending(){
   const priority=a=>isDecision(a)?0:isBlocked(a)?1:a.tone==='warn'?2:3
   const rows=new Map()
   for(const a of [...(data?.alerts||[])].sort((a,b)=>priority(a)-priority(b))){
+    if(a.op==='tree'&&a.tone==='neutral')continue
     const key=a.op+':'+a.id
     const label=kinds[a.kind]||labels[a.kind]||a.kind
     const first=rows.get(key)
@@ -456,14 +467,65 @@ function actionNote(a){
   return [truncateText(reason||'',92),step[a.kind]||'打开详情核对'].filter(Boolean).join(' · ')
 }
 const partialModule=k=>Boolean(data.modules?.[k]&&(!data.modules[k].ok||data.modules[k].partial))
+function overviewRows(){
+  const today=localDay(new Date())
+  const onDay=value=>{const d=eventDate(value);return d&&localDay(d)===today}
+  const delivered=data.stages.filter(s=>stageDone(s)&&(onDay(s.finished)||(s.accepted&&onDay(s.acceptedAt)))).sort((a,b)=>lastEvent(b)-lastEvent(a))
+  const running=[...dedupedAgents().values()].filter(isLiveAgent)
+  const active=data.stages.filter(s=>busy(s.state)&&!stageDone(s))
+  const tasks=data.tasks.filter(t=>busy(t.status))
+  return {delivered,running,active,tasks,review:data.stages.filter(awaiting)}
+}
+function overviewList(id){
+  const {delivered,running,active,tasks,review}=overviewRows()
+  if(id==='review')return hint('完成后待核对的记录。自动事项没有验收字段，不能据此判断项目验收结果。')+
+    (review.map(s=>stageRow(s)).join('')||empty('暂无待核对记录'))
+  if(id==='delivered')return hint('按今天实际完成、关闭或验收的事项与本地里程碑去重，不计单次派发。')+
+    (delivered.map(s=>stageRow(s)).join('')||empty('今天暂无已记录交付'))
+  return title('运行中会话 · '+running.length)+(running.map(a=>agentRow(a,{compact:true})).join('')||hint('未观测到运行中会话。'))+
+    title('进行中事项 · '+active.length)+active.map(s=>stageRow(s)).join('')+
+    title('进行中派发 · '+tasks.length)+tasks.map(taskRow).join('')
+}
+const linkButton=()=>btn('links','','管理关联'+((data.links||[]).length?' · '+data.links.length:''),'secondary')
+function workToday(){
+  const {delivered,running,active,tasks}=overviewRows()
+  const work=active.slice(0,2).map(s=>stageRow(s)).join('')+
+    running.slice(0,2).map(a=>agentRow(a,{compact:true})).join('')
+  return '<div class="columns"><section>'+title('运行中',btn('overview','running','查看全部'+icon('right')))+
+    hint(running.length+' 个会话 · '+active.length+' 项事项 · '+tasks.length+' 条派发')+
+    (work||tasks.slice(0,2).map(taskRow).join('')||hint('暂无已确认的进行中记录。'))+'</section>'+
+    '<section>'+title('今日项目交付',linkButton())+
+    (delivered.slice(0,3).map(s=>stageRow(s)).join('')||hint('暂无今天完成、关闭或验收的项目记录。'))+
+    (delivered.length>3?btn('overview','delivered','全部 '+delivered.length+' 项'+icon('right')):'')+
+    hint('仅统计已关联的事项与本地里程碑。群内工作可能未关联，可用事项编号补充。')+'</section></div>'
+}
+function versionHints(){
+  const rows=data.trees.flatMap(w=>{
+    const g=w.git
+    if(!g)return []
+    const notes=[g.ahead?'领先上游 '+g.ahead+' 个提交':'',g.localAhead?'分支独有 '+g.localAhead+' 个提交':'',
+      g.changes?g.changes+' 项未提交修改':'',!w.main&&w.state==='inactive'&&w.updated&&Date.now()-w.updated>86400000?'闲置超 24 小时':''].filter(Boolean)
+    return notes.length?[btn('tree',w.id,'<span class="fill">'+esc(w.name)+'<small>'+word(notes)+'</small></span>'+icon('right'),'row')]:[]
+  })
+  return rows.length?'<section class="version-notes">'+title('版本提示')+hint('按本机跟踪记录比较，不计入待办。')+rows.join('')+'</section>':''
+}
+function sharingFacts(){
+  const file={ok:'已核实',error:'缺失或异常',disabled:'未检查',unknown:'未检测'}[data.shareFile]||'未检测'
+  return '<div class="separate-status"><span>本机共享 · '+(data.shared?'允许':'关闭')+'</span><span>共享文件 · '+file+
+    '</span><span>外部工具连接 · 未检测</span><span>版本发布 · 未核实</span></div>'
+}
 function hero(){
+  const {delivered,running,review}=overviewRows()
   const all=pending(), decisions=all.filter(isDecision).length
   const incomplete=['orchestration','bots','agents','worktrees','git'].some(partialModule)
   const first=all.filter(a=>a.tone==='warn').slice(0,3)
-  return '<section class="focus-box"><div class="focus-band"><div><small>'+esc(data.project.name)+'</small>'+
+  return '<section class="focus-box"><div class="quick-grid">'+
+    metric(all.length,'待办与风险','goto','todo')+metric(delivered.length,'今日成果','overview','delivered')+
+    metric(running.length,'运行中会话','overview','running')+metric(review.length,'待验收','overview','review')+
+    '</div><div class="focus-band"><div><small>'+esc(data.project.name)+'</small>'+
     '<h2>全部待办 '+all.length+'</h2></div>'+btn('goto','todo','查看全部'+icon('right'),'focus-go')+
     '<div class="focus-split">其中待拍板 '+decisions+'、其余待跟进 '+(all.length-decisions)+'</div></div>'+
-    (first.length?'<div class="priority-list">'+first.map(todoRow).join('')+'</div>':'')+
+    (first.length?'<div class="priority-list">'+first.map(todoRow).join('')+'</div>':hint(incomplete?'部分记录未能读取，风险待核实。':'已读记录中暂无需要决定的事项或风险。'))+
     (incomplete?'<div class="focus-foot">数据不全，仅统计已读记录</div>':'')+'</section>'
 }
 function progressSummary(){
@@ -474,16 +536,32 @@ function progressSummary(){
   return '<section class="dispatch-summary"><div class="progress-key"><strong>派发任务完成率</strong><b>'+text+'</b></div>'+
     (total?'<progress value="'+done+'" max="'+total+'" aria-label="派发任务完成率"></progress>':'')+
     '<small>'+(partial?'仅部分记录 · ':'')+'按本项目任务去重 · '+unassigned().length+' 未归组 · '+data.dispatchCount+' 次派发</small>'+
-    '<div class="separate-status"><span>里程碑验收　'+(accepted?accepted+' 项已标记':'无明确记录')+'</span><span>发布　未接入</span></div>'+
+    '<div class="separate-status"><span>里程碑验收　'+(accepted?accepted+' 项已标记':'无明确记录')+'</span><span>派发完成不等于验收或发布</span></div>'+sharingFacts()+
     '<div class="metrics">'+metric(partial&&!total?'—':total,'派发任务','goto','task')+metric(partialModule('agents')&&!data.agents.length?'—':dedupedAgents().size,'项目会话','goto','agent')+
     metric(partialModule('worktrees')&&!data.trees.length?'—':data.trees.length,data.project.kind==='git'?'工作树':'工作区','goto','tree')+metric(partialModule('bots')&&!data.stages.length?'—':data.stages.length,'里程碑','goto','stage')+'</div></section>'
 }
 
+function auditContext(t){
+  if(!/(?:巡检|审计|审查|复核|\baudit\b|\breview\b)/i.test(t.name+' '+t.result))return ''
+  const evidence=[...String(t.result||'').matchAll(/(?:\bHEAD\b|检查版本|巡检版本|检查提交|被审提交)\s*[:：=]?\s*[`"']?([\da-f]{7,40})\b/gi)]
+  const versions=new Set(evidence.map(m=>m[1].toLowerCase()))
+  const head=data.trees.find(w=>w.main)?.git?.head
+  const checked=versions.size===1?[...versions][0]:''
+  const prefix=checked?'检查版本 '+checked.slice(0,10):'检查版本未知'
+  return prefix+(head?' · 当前主干 '+head.slice(0,8):' · 主干版本未知')+
+    (head&&checked&&!head.startsWith(checked)?' · 版本不同':'')+' · 仅为当时记录，当前状态待复核'
+}
+function conclusion(raw){
+  return truncateText(String(raw||'').replace(/^[#>*\s-]+/gm,'').replace(/\*\*|`/g,'').replace(/<\/?[a-z][^>]*>/gi,'').trim(),180)
+}
 function taskRow(t){
+  const audit=auditContext(t)
   const source=word([t.spaceName,t.attempts.length>1?t.attempts.length+' 次派发':'',t.historical?'历史工作区':'',t.agentLinkInferred?'按标题推断关联':''])
   return btn('task',t.id,'<span class="record-head"><b>'+esc(t.name)+'</b>'+badge(t.status)+'</span>'+
-    timeline(t)+(source?'<small class="record-meta">'+source+'</small>':''),'row dated')
+    timeline(t)+(audit?'<small class="audit-note">'+esc(audit)+'</small>':'')+(source?'<small class="record-meta">'+source+'</small>':''),'row dated')
 }
+const awaiting=s=>!s.accepted&&(s.editable?s.completed:good(s.state))
+const stageLabel=s=>s.accepted?badge('accepted'):awaiting(s)?'<span class="badge live">已完成 · 待验收</span>':badge(s.state==='local'?'planned':s.state)
 const stageDone=s=>s.accepted||good(s.state)||s.state==='closed'
 function stageRow(s,editing=false){
   const tasks=s.tasks.map(taskById).filter(Boolean)
@@ -492,7 +570,7 @@ function stageRow(s,editing=false){
   const bar=n?'<progress value="'+done+'" max="'+n+'" aria-label="已完成 '+done+' 项"></progress>':''
   const moves=editing?'<div class="moves">'+small('up',s.id,'up','上移')+small('down',s.id,'down','下移')+'</div>':''
   return '<div class="milestone">'+btn('stage',s.id,'<span class="record-head"><b>'+esc(s.name)+'</b>'+
-    badge(s.editable&&s.accepted?'accepted':s.state)+'</span>'+timeline(s)+
+    stageLabel(s)+'</span>'+timeline(s)+
     '<small class="record-meta">'+word([s.origin,stats])+'</small>'+bar,'row dated')+moves+'</div>'
 }
 function stageList(editing=false){
@@ -505,11 +583,15 @@ function stageList(editing=false){
     (complete.length?'<details class="completed-group" data-fold="completed"'+((foldState.get('completed')??(complete.length<=3))?' open':'')+'>'+
       '<summary>已完成及已关闭 · '+complete.length+'</summary>'+complete.map(s=>stageRow(s)).join('')+'</details>':'')
 }
+function memberPill(a,job){
+  if(a.historyOnly)return '<span class="pill">历史会话 · 当前状态未知</span>'
+  return a.source==='group-chat'&&a.job&&!job?'<span class="pill">'+esc(truncateText(a.job,50))+'</span>':''
+}
 function agentRow(a,opts={}){
   const owner=agentOwner(a)
   const tree=treeById(a.workspace), jobs=jobsFor(a), tel=cohesiveTelemetry(a), primaryJob=tel.job, stage=primaryJob?stageFor(primaryJob.id):null
   const model=tel.model, dur=elapsed(a.stateStartedAt), reason=attentionText(a), liveInfo=describeLiveness(a)
-  const pills=[]
+  const pills=[memberPill(a,primaryJob)].filter(Boolean)
   if(opts.auxiliary) pills.push('<span class="pill">上下文（非命中）</span>')
   if(opts.missingParent) pills.push('<span class="pill warn">父节点缺失</span>')
   if(opts.cyclic) pills.push('<span class="pill warn">循环已截断</span>')
@@ -558,8 +640,8 @@ function deliverySummary(){
   ].sort((a,b)=>lastEvent(b.row)-lastEvent(a.row))
   const cards=entries.slice(0,3).map(({row,op,source,result})=>
     btn(op,row.id,'<small class="result-source">'+esc(source)+'</small><b>'+esc(row.name)+'</b>'+timeline(row)+
-      '<span class="outcome">'+esc(truncateText(result,140))+'</span>','result-card')).join('')
-  return '<section>'+title('近期交付记录')+(cards||hint('暂无可核对的完成结论。'))+
+      '<span class="outcome">'+esc((op==='task'&&auditContext(row))||truncateText(conclusion(result),140))+'</span>','result-card')).join('')
+  return '<section>'+title('近期事项与任务结论')+(cards||hint('暂无可核对的完成结论。'))+
     hint('仅展示可追溯到本项目的记录。任务完成不代表已验收或发布。')+'</section>'
 }
 const stackedHome=window.matchMedia?.('(max-width:679px)')
@@ -575,16 +657,18 @@ function home(){
   const tasks='<section>'+title('近期任务',more('task'))+
     (sorted.slice(0,4).map(taskRow).join('')||empty(orchFail?'编排任务读取失败，请点击重试':'暂无与项目关联的派发',orchFail?'alert':'task'))+'</section>'
   const team='<section>'+title('协作概况',more('agent'))+agentSummary()+usageSummary()+'</section>'
-  if(stackedHome?.matches)return hero()+stages+tasks+progressSummary()+deliverySummary()+team
-  return hero()+'<div class="columns"><div>'+stages+progressSummary()+team+'</div><div>'+tasks+deliverySummary()+'</div></div>'
+  const intro=hero()+workToday()+progressSummary()
+  if(stackedHome?.matches)return intro+stages+tasks+deliverySummary()+team+versionHints()
+  return intro+'<div class="columns"><div>'+stages+team+'</div><div>'+tasks+deliverySummary()+versionHints()+'</div></div>'
 }
 function agentSummary(){
   const all=[...dedupedAgents().values()]
   if(!all.length&&partialModule('agents'))return hint('会话数据不可用，无法确认运行数量。')
   const ended=all.filter(a=>good(a.state)||['failed','stopped','interrupted','cancelled','canceled'].includes(a.state)).length
   const live=all.filter(isLiveAgent).length
-  return '<div class="agent-summary"><strong>'+live+' 运行中</strong><span>'+ended+' 已结束</span><span>'+all.length+' 个会话</span></div>'+
-    hint('按本项目可确认的会话统计。群聊须有唯一项目关联，不能确认归属的会话不计入。')
+  const history=all.filter(a=>a.historyOnly).length
+  return '<div class="agent-summary"><strong>'+live+' 运行中</strong><span>'+ended+' 已结束</span>'+(history?'<span>'+history+' 历史</span>':'')+'<span>'+all.length+' 个会话</span></div>'+
+    hint('按本项目可确认的会话统计。群聊需逐个成员关联，未观测到运行不代表离线。')
 }
 function historyScopeNotes(){
   const notes=[]
@@ -610,13 +694,14 @@ function usageSummary(){
 }
 function stagePage(){
   return '<section>'+title('项目里程碑','<span>'+btn('sort-stages','',sortStages?'完成排序':'调整排序','secondary')+btn('new','',icon('plus')+'新建','primary')+'</span>')+
-    hint('事项按关联派发自动归组。可上下排序，或新建本地分组调整任务归属。')+
+    linkButton()+hint('事项按派发或手动关联显示。计划和验收在本地里程碑维护，不回写原事项。')+
     (data.layoutCorrupt?'<div class="warning">'+icon('alert')+'<span>本地分组记录已损坏，当前已回退为自动归属。重新保存分组即可恢复。</span></div>':'')+
     (stageList(true)||empty('尚未设置里程碑','stage'))+
     btn('unassigned','','未归组任务 · '+unassigned().length+icon('right'),'callout')+'</section>'+
     hint('本地分组优先，移出后恢复自动归属。验收与任务完成率分别记录。')+
     '<section>'+title('通过 MCP 共享本地分组',btn('share','',data.shared?'关闭共享':'开启共享',data.shared?'secondary':'primary'))+
-    hint(data.shared?'已开启。本机 MCP 客户端可读取本项目的分组、截止日和验收状态。关闭后删除共享副本。':
+    sharingFacts()+hint('手动关联不共享，不会安装外部工具。')+
+    hint(data.shared?'已允许读取本地分组、截止日和验收状态。关闭后删除共享副本。':
       '已关闭。MCP 只显示自动里程碑。开启后，分组、任务归属、截止日和验收状态将供本机 MCP 客户端读取。')+'</section>'
 }
 
@@ -649,7 +734,7 @@ function filterAgentsResult(){
       const tel=cohesiveTelemetry(a)
       const liveInfo=describeLiveness(a)
       const group=a.source==='group-chat'?agentOwner(a):null
-      const hay=[a.name,a.id,a.provider,group?.role,group?.bot?.name,tel.model,a.toolName,tel.stage,tel.liveness,liveInfo.text,attentionText(a),
+      const hay=[a.name,a.id,a.provider,a.job,a.historyOnly?'历史会话':'',group?.role,group?.bot?.name,tel.model,a.toolName,tel.stage,tel.liveness,liveInfo.text,attentionText(a),
         treeById(a.workspace)?.name,...jobs.map(j=>j.name),...jobs.map(j=>stageFor(j.id)?.name)].filter(Boolean).join(' ').toLowerCase()
       if(!hay.includes(q)) return false
     }
@@ -707,6 +792,7 @@ function renderAgentCards(res){
     const pinned=pinnedAgentIds.has(a.id), selected=selectedAgentId===a.id
     const focusKey='card-agent:'+a.id
     const pills=[
+      memberPill(a,primaryJob),
       '<span class="pill '+liveInfo.tone+'">连接: '+esc(liveInfo.text)+'</span>',
       a.toolName?'<span class="pill live">工具 '+esc(a.toolName)+'</span>':(tel.stage?'<span class="pill">阶段 '+esc(labels[tel.stage]||tel.stage)+'</span>':''),
       dur?'<span class="pill">停留 '+esc(dur)+'</span>':'',
@@ -898,6 +984,7 @@ function buildRelationshipGraph(res){
     const tipParts=[
       safeName,
       groupChat?'群聊关联':'',
+      a.historyOnly?'历史会话':groupChat&&a.job?redactGraphText(a.job):'',
       sessionBot?'所属机器人: '+redactGraphText(sessionBot.name):'',
       isAux?'非命中上下文祖先':'',
       '工作状态: '+safeGraphStateText(a.state),
@@ -913,7 +1000,7 @@ function buildRelationshipGraph(res){
     addNode({
       opaqueKey:agentOKey,logicalKey,op:'agent',id:a.id,col,orphan:isOrphan,missingParent,auxiliary:isAux,
       title:safeName,bot:sessionBot,updated:eventDate(a.updated),
-      sub:groupChat?word(['群聊关联',redactGraphText(sessionBot?.name),redactGraphText(a.provider)]):
+      sub:groupChat?word([a.historyOnly?'历史会话':'群聊关联',redactGraphText(sessionBot?.name),redactGraphText(a.provider)]):
         word([redactGraphText(a.provider),safeTool?'工具:'+safeTool:safeLiveText,dur]),
       state:a.state,
       tone:agentTone(a),
@@ -1154,7 +1241,7 @@ function agents(){
     btn('agent-view','graph','关系图',agentView==='graph'?'chosen':'')+
     btn('agent-view','cards','卡片',agentView==='cards'?'chosen':'')+
   '</div>'
-  return '<div class="agent-filter-bar">'+title('智能体协作',toggle)+agentSummary()+
+  return '<div class="source-bar">'+linkButton()+'<small>群成员按会话逐一关联</small></div><div class="agent-filter-bar">'+title('智能体协作',toggle)+agentSummary()+
     '<div class="find">'+icon('search')+'<input type="search" id="agentQuery" aria-label="搜索智能体" placeholder="'+agentSearchHint()+'" value="'+esc(agentQuery)+'"></div>'+
     '<div class="chips">'+Object.entries(filterChoices).map(([k,v])=>btn('agent-filter',k,v,k===agentFilter?'chip chosen':'chip')).join('')+
       (res.hasFilters?btn('agent-clear-filters','','清除筛选','link'):'')+'</div>'+
@@ -1166,7 +1253,7 @@ function agents(){
       '<small id="agentCount">'+res.matched.length+' / '+res.totalUnique+' 个会话</small>'+
     '</div></div>'+
     '<div id="agentBody">'+renderAgentViewContent(res)+'</div>'+
-    '<section>'+title('工作区用量')+usageSummary()+data.usage.map(u=>btn('tree',u.id,'<span class="fill">'+esc(treeById(u.id)?.name)+
+    '<section>'+title('工作区用量')+usageSummary()+data.usage.filter(u=>u.count||u.messages||u.tokens).map(u=>btn('tree',u.id,'<span class="fill">'+esc(treeById(u.id)?.name)+
       '<small>'+u.count+' 个历史会话 · '+num(u.messages)+' 条消息</small></span><b>'+num(u.tokens)+' Token</b>','row')).join('')+
     hint('每个工作区最多读取最近 100 个历史会话。没有记录时显示 —，不估算费用。'+historyScopeNotes())+'</section>'
 }
@@ -1226,9 +1313,48 @@ function todo(){
   return '<section>'+title('全部待办 '+rows.length)+hint('同一对象只计一次，需要你做决定的归入待拍板。')+
     title('待拍板','<small>'+decisions.length+' 项</small>')+(decisions.map(todoRow).join('')||empty('暂无待拍板事项'))+
     '</section><section>'+title('其余待跟进','<small>'+rest.length+' 项</small>')+(rest.map(todoRow).join('')||empty('暂无其他待办'))+
-    '</section>'+hint('上游比较使用本机已有的跟踪记录。分支仅作提示，看板不会停止任务或删除工作树。')
+    '</section>'+versionHints()+hint('上游比较使用本机已有的跟踪记录。分支仅作提示，看板不会停止任务或删除工作树。')
 }
 
+const resetDates=()=>({basis:'created',range:'all',start:'',end:''})
+let dates=resetDates()
+function dateControls(){
+  const options=(values,key)=>Object.entries(values).map(([id,text])=>
+    '<option value="'+id+'"'+(dates[key]===id?' selected':'')+'>'+text+'</option>').join('')
+  const day=(key,label)=>'<label>'+label+'<input aria-label="'+label+'" data-date="'+key+'" id="date-'+key+'" type="date" value="'+esc(dates[key])+'"></label>'
+  return '<div class="date-tools"><select id="basis" data-date="basis" aria-label="日期依据">'+
+    options({created:'按创建日',finished:'按完成日'},'basis')+'</select>'+
+    '<select id="range" data-date="range" aria-label="日期范围">'+
+    options({all:'全部日期',today:'今天',yesterday:'昨天',week:'近七天',custom:'自定义'},'range')+'</select>'+
+    btn('clear-search','','清除筛选','secondary')+'</div>'+
+    '<div id="custom-days"'+(dates.range==='custom'?'':' hidden')+'>'+day('start','开始日期')+day('end','结束日期')+'</div>'+
+    '<small id="date-note" role="status"></small>'
+}
+function taskMatcher(){
+  const today=localDay(new Date()), span=86400000
+  const parts=query.trim().toLowerCase().split(/\s+/)
+  const days=parts.filter(w=>w==='今天'||w==='昨天')
+  const words=parts.filter(w=>w!=='今天'&&w!=='昨天')
+  const {range,basis,start,end}=dates
+  const custom=range==='custom'
+  const error=!custom?'':!calendarDay(start)||!calendarDay(end)?'请选择开始和结束日期':
+    start>end?'开始日期晚于结束日期，请重新选择':''
+  el('date-note').textContent=error||(days.length?'日期关键词按'+(basis==='created'?'创建':'完成')+'日匹配':'')
+  const from=custom?Date.parse(start+'T00:00:00Z'):today-(range==='week'?6:range==='yesterday'?1:0)*span
+  const to=custom?Date.parse(end+'T00:00:00Z'):range==='yesterday'?today-span:today
+  return t=>{
+    if(error)return false
+    if(range!=='all'||days.length){
+      const date=eventDate(t[basis])
+      if(!date||(basis==='finished'&&!good(t.status)))return false
+      const day=localDay(date)
+      if(range!=='all'&&(day<from||day>to))return false
+      if(days.length&&!days.some(d=>day===today-(d==='昨天'?span:0)))return false
+    }
+    const text=[t.name,t.id,t.spaceName,t.coordinator,t.runName,stageFor(t.id)?.name,...t.attempts.map(d=>d.id)].join(' ').toLowerCase()
+    return words.every(w=>text.includes(w))
+  }
+}
 function searchPage(){
   const tasks=page==='task'
   const choices=tasks?{all:'全部',live:'进行中',warn:'需处理',ok:'已完成',free:'未归组'}:
@@ -1238,19 +1364,20 @@ function searchPage(){
     (tasks?'搜索任务、编号、里程碑、工作区':'搜索名称、分支、路径')+'" value="'+esc(query)+'"></div>'+
     '<div class="chips">'+Object.entries(choices).filter(([k])=>tasks||data.project.kind==='git'||['all','idle'].includes(k))
       .map(([k,v])=>btn('filter',k,v,k===filter?'chip chosen':'chip')).join('')+'</div>'+
-    '<div id="rows"></div></section>'+hint(tasks?'仅统计派发到本项目的编排任务。多次派发的任务只计一次。':
+    (tasks?dateControls():'')+'<div id="rows"></div></section>'+hint(tasks?'仅统计派发到本项目的编排任务。多次派发的任务只计一次。':
       '合并状态按当前主工作树的本地分支判断。点开工作树可查看改动和会话。')
 }
 function updateRows(){
   const matches=values=>values.join(' ').toLowerCase().includes(query.toLowerCase().trim())
+  const test=page==='task'&&taskMatcher()
   const rows=page==='task'?[...data.tasks].reverse().filter(t=>
     (filter==='all'||filter===color(t.status)||filter==='free'&&!stageFor(t.id))&&
-    matches([t.name,t.id,t.spaceName,t.coordinator,t.runName,stageFor(t.id)?.name,...t.attempts.map(d=>d.id)])).map(taskRow):
+    test(t)).map(taskRow):
     data.trees.filter(w=>(filter==='all'||filter==='dirty'&&w.git?.changes||filter==='ahead'&&w.git?.localAhead||
       filter==='idle'&&w.state==='inactive')&&matches([w.name,w.path,w.branch])).map(treeRow)
-  const hasFilter=Boolean(query.trim()||filter!=='all')
-  el('rows').innerHTML=rows.join('')||empty(hasFilter?'没有匹配的记录':'当前项目暂无记录','search',hasFilter?btn('clear-search','','清除筛选','secondary'):'')
-  el('amount').textContent=rows.length+' 条'
+  const hasFilter=Boolean(query.trim()||filter!=='all'||dates.range!=='all')
+  el('rows').innerHTML=rows.join('')||empty(hasFilter?'没有匹配的记录':'当前项目暂无记录','search',hasFilter&&page!=='task'?btn('clear-search','','清除筛选','secondary'):'')
+  el('amount').textContent=page==='task'?'命中 '+rows.length+' / '+data.tasks.length+' 项':rows.length+' 条'
 }
 function degradedModulesStrip(){
   if(!data?.modules) return ''
@@ -1280,7 +1407,7 @@ function captureFocus(){
   if(active.id==='query'||active.id==='agentQuery'){
     return {id:active.id,start:active.selectionStart,end:active.selectionEnd}
   }
-  if(active.id==='agentProvider'||active.id==='agentTree') return {id:active.id}
+  if(active.id==='agentProvider'||active.id==='agentTree'||active.dataset.date) return {id:active.id}
   return null
 }
 function restoreFocus(saved){
@@ -1306,6 +1433,7 @@ function render(){
   restoreFocus(savedFocus)
 }
 function go(tab,selected='all'){
+  dates=resetDates()
   page=tab
   filter=selected
   query=''
@@ -1319,9 +1447,9 @@ const description=text=>text?'<p class="note">'+esc(text)+'</p>':''
 const related=tasks=>tasks.map(taskRow).join('')||empty('未关联任务','task')
 function stageInfo(s){
   const stageTasks=s.tasks.map(taskById).filter(Boolean)
-  return title(s.origin,badge(s.editable&&s.accepted?'accepted':s.state))+eventDetails(s)+
+  return title(s.origin,stageLabel(s))+eventDetails(s,true)+
     (s.outcome?title('事项结论')+description(s.outcome):'')+description(s.detail)+
-    (s.editable?s.accepted?'':hint('本地尚未验收'):hint('事项状态单独记录，验收和发布需另行核对。'))+(s.editable?btn('edit',s.id,icon('edit')+'编辑本地里程碑','primary'):'')+
+    (s.editable?'':hint('事项状态单独记录，验收和发布需另行核对。'))+(s.editable?btn('edit',s.id,icon('edit')+'编辑本地里程碑','primary'):'')+
     title('关联任务','<small>'+countDone(stageTasks)+' / '+stageTasks.length+' 已完成</small>')+related(stageTasks)
 }
 function taskInfo(t){
@@ -1329,20 +1457,24 @@ function taskInfo(t){
   const deps=t.deps.map(taskById).filter(Boolean), after=data.tasks.filter(job=>job.deps.includes(t.id))
   const linkHint=a?(t.agentLinkInferred?'（按标题推断）':'（ID 关联）'):''
   const sources=(t.ownerIds||[]).map(stageById).filter(o=>o&&o.id!==s?.id)
+  const audit=auditContext(t)
   return title('任务结论',badge(t.status))+
-    (t.result?description(t.result)+(t.resultTruncated?hint('仅展示前 500 个字符，请在原派发记录核对全文。'):''):hint('暂无结果记录。'))+
+    (audit?'<p class="audit-note">'+esc(audit)+'</p>':'')+
+    (t.result?description(conclusion(t.result))+'<details class="original"><summary>查看结果原文'+(t.resultTruncated?'（节选）':'')+'</summary>'+
+      description(t.result)+(t.resultTruncated?hint('仅展示前 500 个字符，请在原派发记录核对全文。'):'')+'</details>':hint('暂无结果记录。'))+
     hint('结果仅反映该次派发。当前版本和发布状态需另行核实。')+eventDetails(t)+
     (sources.length?title('关联事项')+sources.map(o=>btn('stage',o.id,esc(o.origin+' · '+o.name))).join(''):'')+
-    '<dl>'+field('编排',t.runName)+
+    '<dl>'+
     line('里程碑',s?btn('stage',s.id,esc(s.name)):'未归组')+
     field('协调方',t.coordinator)+line('执行会话',a?btn('agent',a.id,esc(a.name))+' <small style="display:inline">'+esc(linkHint)+'</small>':'未关联')+
     line('工作区',w?btn('tree',w.id,esc(w.name)):t.spaceName?esc(t.spaceName)+'（历史）':'未记录')+
-    field('任务 ID',t.id)+'</dl>'+
+    '</dl>'+
     data.gates.filter(g=>g.task===t.id).map(g=>description('决策 · '+(labels[g.state]||g.state)+' · '+g.title)).join('')+
     (deps.length?title('依赖任务')+related(deps):'')+(after.length?title('后续任务')+related(after):'')+
-    title('派发记录','<small>'+t.attempts.length+' 次</small>')+
+    '<details class="original"><summary>技术编号与派发记录 · '+t.attempts.length+' 次</summary><dl>'+
+    field('编排',t.runName)+field('任务 ID',t.id)+'</dl>'+
     t.attempts.map(d=>'<div class="row">'+(t.attempts.length===1&&d.state===t.status?'':badge(d.state))+'<span class="fill">'+
-      word([d.agent,d.model||'模型未记录',d.liveness?labels[d.liveness]||d.liveness:'',treeById(d.space)?.name||d.space.split(/[\\/]/).pop()])+'<small>'+esc(d.id)+'</small></span></div>').join('')
+      word([d.agent,d.model||'模型未记录',d.liveness?labels[d.liveness]||d.liveness:'',treeById(d.space)?.name||d.space.split(/[\\/]/).pop()])+'<small>'+esc(d.id)+'</small></span></div>').join('')+'</details>'
 }
 function agentInfo(a){
   const owner=agentOwner(a)
@@ -1351,6 +1483,8 @@ function agentInfo(a){
   const tel=cohesiveTelemetry(a), model=tel.model||'未记录', dur=elapsed(a.stateStartedAt), reason=attentionText(a), liveInfo=describeLiveness(a)
   return '<dl>'+line('工作状态',badge(a.state))+
     (a.source==='group-chat'?line('来源',word(['群聊关联',owner.bot?.name])):owner.bot?field(owner.role,owner.bot.name):'')+
+    (a.historyOnly?field('记录类型','历史会话 · 当前状态未知'):'')+
+    field('当前工作',tel.job?.name||a.job||'未记录')+
     field('连接/活跃观测',liveInfo.text+(liveInfo.detail?'（'+liveInfo.detail+'）':''))+
     field('智能体',a.provider)+
     field('模型',model)+
@@ -1387,12 +1521,51 @@ function treeInfo(w){
     (g?.dirtyFiles.length?title('未提交路径','<small>前 '+g.dirtyFiles.length+' 项'+(folded?'，其余 '+folded+' 项已折叠':'')+'</small>')+description(g.dirtyFiles.join('\n')):'')+
     (people.length?title('智能体')+people.map(a=>agentRow(a,{compact:true})).join(''):'')+title('关联任务')+related(tasks)
 }
+function linkManager(){
+  if(data.linkRevision==null)return hint('关联存储暂不可用，请刷新重试。')
+  return hint('只影响「'+data.project.name+'」本机看板。不改原记录，不展示聊天正文，不向 MCP 共享手动关联。')+
+    title('已手动关联 · '+data.links.length)+
+    (data.links.map(o=>linkOption(o,true)).join('')||hint('尚未手动关联来源，已有自动关联仍然保留。'))+
+    title('添加来源')+
+    hint('按事项编号查找，可单独关联该事项或选择对应的群成员会话。同一群的每个 Bot 都有独立会话，需逐一关联。')+
+    '<div class="link-search"><input id="item-number" inputmode="numeric" placeholder="事项编号" aria-label="事项编号">'+
+    btn('lookup','item','查找','primary')+btn('lookup','members','列出群成员','secondary')+'</div>'+
+    hint('关联成员会展示该会话、可观测的子会话及未归属事项，包括后续新增。若同一会话涉及多个项目，请按事项逐条关联。')+
+    '<div id="link-results" role="status"></div>'
+}
+function linkOption(o,linked){
+  const member=o.key.startsWith('member-')
+  const text=member?'整个成员会话 · '+o.count+' 项':'仅该事项'
+  const already=data.links.some(x=>x.key===o.key)
+  const action=linked?btn('remove-link',o.key,'解绑','secondary'):already?'<small>已关联</small>':btn('add-link',o.key,member?'关联成员':'关联事项','secondary')
+  return '<div class="link-option"><div><b>'+esc(o.label)+'</b><small>'+text+(o.updated?' · 更新 '+updateTime(o.updated):'')+'</small></div>'+action+'</div>'
+}
+async function findLinks(mode){
+  const box=el('link-results'), projectId=activeProjectId
+  const lookup=mode==='members'?mode:el('item-number').value.trim().replace(/^#/,'')
+  const token=String(Number(box.dataset.seq||0)+1)
+  box.dataset.seq=token
+  box.dataset.lookup=lookup
+  if(!/^(members|[1-9]\d{0,14})$/.test(lookup)){box.textContent='请输入有效的事项编号';return}
+  box.textContent='正在核对来源…'
+  try{
+    const result=await api('findLinks',{id:projectId,lookup})
+    if(!sheet.open||box!==el('link-results')||projectId!==activeProjectId||token!==box.dataset.seq)return
+    box.innerHTML=(result.partial?hint('部分数据不可用，以下仅为已确认的来源。'):'')+
+      (result.choices.map(o=>linkOption(o,false)).join('')||hint('未找到可补充的来源。已自动归属、缺少稳定标识或存在其他项目关联的记录不会列出。'))
+  }catch{
+    if(token===box.dataset.seq)box.textContent='无法查询候选来源，请重试。'
+  }
+}
 function editor(id){
   const group=data.layout.groups.find(s=>s.id===id)
   const taskList=data.tasks.map(t=>'<label class="pick"><input name="task" type="checkbox" value="'+esc(t.id)+'" '+
     (group?.tasks.includes(t.id)?'checked':'')+'><span>'+esc(t.name)+'<small>'+esc(stageFor(t.id)?.name||'未归组')+'</small></span></label>').join('')
   return '<label class="form">名称<input id="name" maxlength="70" required placeholder="例如 联调验收" value="'+esc(group?.name)+'"></label>'+
-    '<label class="form">截止日期（可选）<input id="due" type="date" value="'+esc(group?.due)+'"></label>'+
+    '<label class="form">原计划截止日（可选）<input id="due" type="date" value="'+esc(group?.originalDue||group?.due)+'"></label>'+
+    '<label class="form">已确认延期至（可选）<input id="extension" type="date" value="'+esc(group?.originalDue?group.due:'')+'"></label>'+
+    hint('仅填写已确认的新截止日。保存后按新日期提醒，清空延期则恢复原计划。')+
+    '<label class="pick"><input id="completed" type="checkbox" '+(group?.completed?'checked':'')+'>已完成（首次勾选保存时记时）</label>'+
     '<label class="pick"><input id="accepted" type="checkbox" '+(group?.accepted?'checked':'')+'>已验收</label>'+
     title('选择任务')+hint('选中的任务会移入本组。取消勾选后恢复自动归属。')+
     '<div class="choices">'+(taskList||empty('可以先创建空里程碑','stage'))+'</div>'+
@@ -1419,7 +1592,13 @@ function openDetail(op,id,back=false,triggerEl=null,presetFocusSelector=null){
   if(!back) modalTrail.push({op,id})
   const info={stage:[stageById,stageInfo],task:[taskById,taskInfo],tree:[treeById,treeInfo],agent:[agentById,agentInfo],coordinator:[parentById,coordinatorInfo]}
   let heading,body,avatar=''
-  if(op==='edit'||op==='new'){
+  if(op==='overview'){
+    heading={running:'运行中',review:'待验收',delivered:'今日成果'}[id]
+    body=overviewList(id)
+  }else if(op==='links'){
+    heading='管理本项目关联'
+    body=linkManager()
+  }else if(op==='edit'||op==='new'){
     heading=id?'编辑本地里程碑':'新建本地里程碑'
     body=editor(id)
     dirtyEdit=false
@@ -1477,11 +1656,13 @@ function edited(id){
   const selected=Array.from(sheet.querySelectorAll('input[name=task]:checked'),box=>box.value)
   const hidden=data.layout.groups.find(g=>g.id===id)?.tasks.filter(t=>!taskById(t))||[]
   const groups=data.layout.groups.filter(g=>g.id!==id).map(g=>({...g,tasks:g.tasks.filter(t=>!selected.includes(t))}))
-  groups.push({id:groupId,name:el('name').value.trim(),due:el('due').value,accepted:el('accepted').checked,tasks:[...selected,...hidden]})
+  const original=el('due').value, extension=el('extension').value
+  groups.push({id:groupId,name:el('name').value.trim(),due:extension||original,...(extension?{originalDue:original}:{}),
+    completed:el('completed').checked,accepted:el('accepted').checked,tasks:[...selected,...hidden]})
   return {groups,order:id?order():[groupId,...order()]}
 }
 let saving=false
-async function save(layout,share=false){
+async function save(layout,share=false,link=null){
   if(saving||!data)return
   // Bind mutation strictly to the active visible project so stale responses can never cause cross-project actions.
   const targetId=data.project?.id
@@ -1492,13 +1673,24 @@ async function save(layout,share=false){
   el('refresh').disabled=true
   sheet.setAttribute('aria-busy','true')
   try{
-    if(share)await api('share',{id:targetId,enabled:!data.shared})
+    if(link)await api('link',{...link,id:targetId,revision:data.linkRevision})
+    else if(share)await api('share',{id:targetId,enabled:!data.shared})
     else await api('organize',{id:targetId,layout,expectedRevision:data.layout?.revision??0})
     dirtyEdit=false
+    if(targetId!==activeProjectId)return
     closeDetail(true)
+    if(link){
+      data=null
+      view.innerHTML=empty('正在刷新项目关联…','refresh')
+    }
     await loadBoard(false)
   }catch(err){
+    if(targetId!==activeProjectId)return
     const msg=String(err?.message||'')
+    if(link&&sheet.open){
+      el('saveError').innerHTML=esc(msg||'未能保存关联，请重试。')+' '+btn('reload-conflict','','刷新')
+      return
+    }
     const isConflict=err?.code==='conflict'||/其他窗口|冲突/.test(msg)
     if(sheet.open){
       el('saveError').innerHTML=isConflict
@@ -1534,18 +1726,21 @@ async function handle(button,triggerEl=null){
   if(op==='full-graph'){fullGraph=!fullGraph;return updateAgentBody()}
   if(op==='unassigned')return go('task','free')
   if(op==='share')return save(null,true)
+  if(op==='lookup')return findLinks(id)
+  if(op==='add-link')return save(null,false,{key:id,remove:false,lookup:el('link-results').dataset.lookup})
+  if(op==='remove-link'){
+    button.dataset.op='confirm-remove-link'
+    button.textContent='确认解除'
+    button.insertAdjacentHTML('beforebegin',hint('仅解除此关联，不删除原群聊或原事项。其他关联仍生效。'))
+    return
+  }
+  if(op==='confirm-remove-link')return save(null,false,{key:id,remove:true})
   if(op==='filter'){
     filter=id
     for(const chip of document.querySelectorAll('.chip'))chip.classList.toggle('chosen',chip===button)
     return updateRows()
   }
-  if(op==='clear-search'){
-    filter='all'
-    query=''
-    if(el('query')) el('query').value=''
-    for(const chip of document.querySelectorAll('.chip')) chip.classList.toggle('chosen',chip.dataset.id==='all')
-    return updateRows()
-  }
+  if(op==='clear-search')return go(page)
   if(op==='agent-filter'){
     agentFilter=id
     for(const chip of view.querySelectorAll('.chip'))chip.classList.toggle('chosen',chip===button)
@@ -1592,7 +1787,9 @@ async function handle(button,triggerEl=null){
   if(op==='back')return back()
   if(op==='save'){
     if(!el('name').value.trim()){el('name').value='';el('name').reportValidity();return}
-    if(!el('due').reportValidity())return
+    const due=el('due'), extension=el('extension')
+    extension.setCustomValidity(extension.value&&(!due.value||extension.value<=due.value)?'延期日期必须晚于原计划截止日':'')
+    if(!due.reportValidity()||!extension.reportValidity())return
     return save(edited(id))
   }
   if(op==='delete'){
@@ -1614,6 +1811,7 @@ function resetProjectState(nextId){
   alertText=''
   pendingRefresh=false
   page='home'
+  dates=resetDates()
   filter='all'
   query=''
   agentFilter='all'
@@ -1683,7 +1881,7 @@ async function loadBoard(reload=false,background=false){
     const next=await api('board',{id})
     if(token!==seq)return
     if(next.project?.id&&next.project.id!==id) return
-    const typing=document.activeElement===el('query')||document.activeElement===el('agentQuery')
+    const typing=document.activeElement===el('query')||document.activeElement===el('agentQuery')||document.activeElement?.dataset.date
     if(sheet.open||(background&&typing)){
       pendingRefresh=true
       el('stamp').textContent=data?time(data.updated)+' 待更新':''
@@ -1782,19 +1980,32 @@ document.addEventListener('focusin',event=>{
   }
 })
 document.addEventListener('focusout',event=>{
-  if(event.target&&(event.target.id==='query'||event.target.id==='agentQuery')){
+  if(event.target&&(event.target.id==='query'||event.target.id==='agentQuery'||event.target.dataset?.date)){
     setTimeout(flushPendingRefresh,0)
   }
 })
 document.addEventListener('input',event=>{
+  if(event.target.id==='item-number'){
+    const results=el('link-results')
+    results.dataset.seq=String(Number(results.dataset.seq||0)+1)
+    results.textContent=''
+    return
+  }
   if(event.target.id==='query'){query=event.target.value;updateRows();return}
   if(event.target.id==='agentQuery'){agentQuery=event.target.value;updateAgentBody();return}
   if(sheet.open&&sheet.contains(event.target)) dirtyEdit=true
 })
 document.addEventListener('change',event=>{
+  const key=event.target.dataset?.date
+  if(key&&Object.hasOwn(dates,key)){
+    dates[key]=event.target.value
+    el('custom-days').hidden=dates.range!=='custom'
+    updateRows()
+    return
+  }
   if(event.target.id==='agentProvider'){agentProvider=event.target.value;updateAgentBody();return}
   if(event.target.id==='agentTree'){agentTree=event.target.value;updateAgentBody();return}
-  if(sheet.open&&sheet.contains(event.target)) dirtyEdit=true
+  if(sheet.open&&sheet.contains(event.target)&&event.target.id!=='item-number') dirtyEdit=true
 })
 sheet.addEventListener('cancel',event=>{
   if(saving){event.preventDefault();return}

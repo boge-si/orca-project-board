@@ -295,6 +295,7 @@ dialog[aria-busy=true] {cursor:progress;pointer-events:none;opacity:.8}
 .dated progress {margin-top:2px}
 .event-detail {border-block:1px solid var(--line);padding:5px 0;margin:10px 0}
 .event-detail dd {font-variant-numeric:tabular-nums}
+.event-detail time,.deadline time {white-space:nowrap}
 .completed-group,.history-note {border-top:1px solid var(--line);margin-top:6px}
 summary {cursor:pointer;font-weight:600;color:var(--secondary);font-size:12px;line-height:1.6;padding:8px 0}
 summary:focus-visible {outline:2px solid var(--accent);outline-offset:2px}
@@ -319,4 +320,37 @@ summary:focus-visible {outline:2px solid var(--accent);outline-offset:2px}
   .todo-row .fill {min-width:0}
   .event-line {gap:1px 4px}
   .agent-controls select {min-width:0}
+}
+
+.quick-grid {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:1px;background:var(--line)}
+.quick-grid .metric {background:var(--surface);border:0;padding:11px 5px;flex-direction:row;gap:9px}
+.quick-grid .metric:hover,.quick-grid .metric:focus-visible {background:var(--soft);outline-offset:-3px}
+.quick-grid .metric strong {font-size:21px;color:var(--accent)}
+.quick-grid .metric:first-child strong {color:var(--warn)}
+.quick-grid .metric span {font-size:12px;color:var(--fg)}
+.focus-box>.hint {padding-inline:var(--inside)}
+.columns+.dispatch-summary,.columns+section {margin-top:12px}
+.columns>section {align-self:start}
+.source-bar,.date-tools,.link-search,.link-option {display:flex;flex-wrap:wrap;align-items:center;gap:7px;margin-block:10px}
+.link-option {justify-content:space-between;padding-block:8px;border-bottom:1px solid var(--line)}
+.link-option>div {flex:1 1 120px}
+.link-option .hint {order:2;flex-basis:100%;color:var(--warn)}
+.date-tools select,.link-search input,#custom-days input {background:var(--bg);border:1px solid var(--line);border-radius:7px;padding:6px;font-size:12px}
+.date-tools select,.link-search input {flex:1 1 82px}
+#custom-days:not([hidden]) {display:flex;gap:8px;flex-wrap:wrap}
+#custom-days label {flex:1 1 132px;min-width:0;color:var(--secondary);font-size:12px}
+#custom-days input {display:block;width:100%;color:var(--fg);margin-block:5px}
+#date-note {color:var(--warn)}
+#link-results {color:var(--secondary)}
+#link-results b {color:var(--fg)}
+.original {margin-block:9px;border:1px solid var(--line);border-radius:9px;padding:8px 10px}
+.original summary {color:var(--accent);cursor:pointer;font-weight:600}
+.audit-note {display:block;padding:6px 8px;background:color-mix(in srgb,var(--warn) 9%,var(--surface));color:var(--warn);border-radius:6px;margin-block:4px;font-weight:500}
+@media (min-width:680px){.columns>section+section {margin-top:0}}
+@media (max-width:519px) {
+  .quick-grid {grid-template-columns:repeat(2,minmax(0,1fr))}
+  .quick-grid .metric {padding-block:6px}
+  .quick-grid .metric strong {font-size:18px}
+  .record-head .badge {max-width:8em;white-space:normal}
+  .deadline .due-line {white-space:normal}
 }
