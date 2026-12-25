@@ -1064,7 +1064,7 @@ function buildRelationshipGraph(res){
     const owner=agentOwner(a),sessionBot=owner.bot
     const tipParts=[
       safeName,
-      groupChat?'群聊关联':'',
+      groupChat&&!sessionBot?'群聊关联':'',
       a.historyOnly?'历史会话':groupChat&&a.job?redactGraphText(a.job):'',
       sessionBot?owner.role+': '+redactGraphText(sessionBot.name):'',
       isAux?'非命中上下文祖先':'',
