@@ -302,7 +302,7 @@ export function resolveSources(input:Input){
       const room=rooms.get(seat.room)
       for(const k of [key,seat.key,room?.key]){
         const option=k&&selected.has(k)?options.get(k):undefined
-        if(option)(option.records??=[]).push('#'+entry.number+' '+entry.title)
+        if(option)(option.records??=[]).push(entry.title)
       }
     }
     const scopes=[...full.get(session)||[]]

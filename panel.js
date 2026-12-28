@@ -1838,7 +1838,7 @@ function optionInfo(o){
   ].filter(Boolean).join(' · ')
   return '<b>'+esc(o.label)+'</b><small>'+esc(summary)+(o.updated?' · 更新 '+updateTime(o.updated):'')+'</small>'+
     (o.roster?'<small>'+esc(o.roster.join('，'))+'</small>':'')+
-    (o.records?.length?'<small>'+esc(o.records.join('、'))+'</small>':'')
+    (o.records?.length?'<small>已覆盖 · '+esc(o.records.join('、'))+'</small>':'')
 }
 function linkOption(o,mode){
   const room=o.key.startsWith('room-'),member=o.key.startsWith('member-')
