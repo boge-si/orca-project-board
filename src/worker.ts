@@ -302,6 +302,7 @@ type Links={revision:number;keys:string[];hidden?:string[]}
 const validKey=(k:unknown):k is string=>typeof k==='string'&&/^(item|member|room)-[a-f0-9]{24}$/.test(k)
 const validAuto=(k:unknown):k is string=>typeof k==='string'&&k.startsWith('auto-')&&validKey(k.slice(5))
 function lookupKey(value:unknown){
+  if(value==='group')return value
   if(typeof value!=='string'||!/^(members|[1-9]\d{0,14})$/.test(value))throw Error('请输入有效的事项编号')
   return value
 }
@@ -333,17 +334,25 @@ export async function sourceRequest(storage:OrcaWorkerApi['storage'],project:Pro
   return {...await storedLinks(storage,project.id),peers,others,othersPartial,lookup}
 }
 
-type LinkEdit={id?:unknown;key?:unknown;keys?:unknown;remove?:unknown;revision?:unknown;lookup?:unknown}
+type LinkEdit={id?:unknown;key?:unknown;keys?:unknown;remove?:unknown;revision?:unknown;lookup?:unknown;groupName?:unknown}
+function groupQuery(edit:LinkEdit){
+  if(edit.lookup!=='group')return
+  if(typeof edit.groupName!=='string'||!edit.groupName.trim())throw Error('请输入完整群名')
+  return edit.groupName
+}
 function editKeys(edit:LinkEdit){
-  if(validAuto(edit.key)&&edit.keys===undefined)return [edit.key]
-  if(validKey(edit.key)&&edit.keys===undefined)return [edit.key]
-  if(!edit.remove&&edit.key===undefined&&edit.lookup==='members'&&Array.isArray(edit.keys)&&edit.keys.length&&
-    edit.keys.every(k=>validKey(k)&&k.startsWith('member-')))return [...new Set<string>(edit.keys)]
+  if(edit.lookup!=='group'&&edit.keys===undefined&&(validKey(edit.key)||validAuto(edit.key)))return [edit.key]
+  if(!edit.remove&&edit.key===undefined&&(edit.lookup==='members'||edit.lookup==='group')&&
+    Array.isArray(edit.keys)&&edit.keys.length&&edit.keys.every(k=>validKey(k)&&k.startsWith('member-')))
+    return [...new Set<string>(edit.keys)]
   throw Error('关联参数错误')
 }
 
 export async function changeLink(storage:OrcaWorkerApi['storage'],p:Project,edit:LinkEdit,
-  discover:(lookup:string)=>Promise<LinkOption[]>=async lookup=>(await collect(p,{links:{keys:[],lookup}})).choices){
+  discover:(lookup:string,groupName?:string)=>Promise<LinkOption[]>=async(lookup,groupName)=>{
+    const result=await collect(p,{links:await sourceRequest(storage,p,[p],lookup),lookupOnly:true,groupName})
+    return checkedChoices(result)
+  }){
   if(edit.id!==p.id||typeof edit.remove!=='boolean')throw Error('关联参数错误')
   const batch=editKeys(edit)
   // A source can be considered in two projects at once. Recheck all choices under one lock, then write once.
@@ -361,7 +370,8 @@ export async function changeLink(storage:OrcaWorkerApi['storage'],p:Project,edit
       if(!keys.delete(key))throw Error('关联已移除，请刷新')
     }else{
       if(batch.some(k=>keys.has(k)))throw Error('已关联，无需重复添加')
-      const choices=new Set((await discover(lookupKey(edit.lookup))).map(o=>o.key))
+      const found=await discover(lookupKey(edit.lookup),groupQuery(edit))
+      const choices=new Set(found.filter(o=>!o.disabled).map(o=>o.key))
       if(batch.some(k=>!choices.has(k)))throw Error('来源已变化或不属于本项目，本次全部未保存，请重新核实')
       for(const k of batch)keys.add(k)
     }
@@ -370,6 +380,12 @@ export async function changeLink(storage:OrcaWorkerApi['storage'],p:Project,edit
     await storage.set(linksKey(p.id),next)
     return {revision:next.revision,count:batch.length}
   })
+}
+
+export function checkedChoices(result:Pick<Snapshot,'choices'|'choicesPartial'|'ambiguous'>){
+  if(result.choicesPartial)throw Error('来源读取不完整，本次全部未保存，请刷新后重试')
+  if(result.ambiguous)throw Error('群会话无法唯一区分，本次全部未保存，请按事项编号核对')
+  return result.choices
 }
 
 export default function activate(orca:OrcaWorkerApi){
@@ -398,17 +414,15 @@ export default function activate(orca:OrcaWorkerApi){
     const req=(raw||{}) as LinkEdit
     const p=await known(req.id)
     const links=await sourceRequest(orca.storage,p,projects,lookupKey(req.lookup))
-    const {choices,choicesPartial}=await collect(p,{links,lookupOnly:true})
-    return {id:p.id,choices,partial:choicesPartial}
+    const {choices,choicesPartial,ambiguous}=await collect(p,{links,lookupOnly:true,groupName:groupQuery(req)})
+    return {id:p.id,choices,partial:choicesPartial,ambiguous}
   })
   orca.panels.handle('link',async raw=>{
     const req=(raw||{}) as LinkEdit
     const p=await known(req.id)
-    return changeLink(orca.storage,p,req,async lookup=>{
+    return changeLink(orca.storage,p,req,async(lookup,groupName)=>{
       const links=await sourceRequest(orca.storage,p,projects,lookup)
-      const result=await collect(p,{links,lookupOnly:true})
-      if(result.choicesPartial)throw Error('来源读取不完整，本次全部未保存，请刷新后重试')
-      return result.choices
+      return checkedChoices(await collect(p,{links,lookupOnly:true,groupName}))
     })
   })
   orca.panels.handle('board',async(raw,context?:PanelRequestContext)=>{

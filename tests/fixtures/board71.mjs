@@ -2,7 +2,7 @@
 import {collect} from '../../src/reader.ts'
 import {makeStages} from '../../src/core.ts'
 import {alerts} from '../../src/alerts.ts'
-import {changeLink, storedLinks, saveOrganizedLayout, readStoredLayout} from '../../src/worker.ts'
+import {changeLink, checkedChoices, storedLinks, saveOrganizedLayout, readStoredLayout} from '../../src/worker.ts'
 
 export function fixture({room=false, size=6, id='paper', count=16, unlinked=5, tasks=49, completed=45}={}){
   const project={id,name:room?'模拟 · 联合设计':'模拟 · 发布协作',remote:'github.com/example/'+id,path:'/sample/'+id,kind:'folder'}
@@ -12,6 +12,7 @@ export function fixture({room=false, size=6, id='paper', count=16, unlinked=5, t
     const i=bots.length
     bots.push({id:id+'-b'+i,name:name||['统筹','前端','数据','交互','质量','文档'][i]||'成员 '+i,agent:'codex'})
     chats.push({id:'bot-group-member-'+id+i,title:'DO_NOT_USE',lastAsked:'PRIVATE',lastActivityAt:at,
+      ...(chats.length!==i?{botIndex:i}:{}),
       ...(room?{groupId:'room-'+id}:{})})
   }
   for(let i=0;i<size;i++)join()
@@ -37,7 +38,7 @@ export function fixture({room=false, size=6, id='paper', count=16, unlinked=5, t
     if(cmd==='project')return {projects:state.projects||[]}
     if(cmd==='agent')return {agents:[]}
     if(cmd==='bot'&&sub==='list')return {bots}
-    if(sub==='chats')return {chats:chats.filter((c,i)=>bots[i].id===bot&&!c.absent)}
+    if(sub==='chats')return {chats:chats.filter((c,i)=>bots[c.botIndex??i].id===bot&&!c.absent)}
     if(sub==='item')return {items:items.filter(i=>i.owner.botId===bot)}
     if(sub==='worker-list')return {workers}
     if(sub==='task-list')return {tasks:workers.map((w,i)=>({id:w.taskId,run_id:w.runId,dispatch_id:w.dispatchId,
@@ -57,12 +58,52 @@ export function fixture({room=false, size=6, id='paper', count=16, unlinked=5, t
     const stages=makeStages(b.items,b.tasks,layout)
     return {...b,project,usage:[],layout,stages,alerts:alerts(b,stages),shared:false,linkRevision:prefs.revision}
   }
-  async function find(lookup){
+  async function discover(lookup,groupName){
     const prefs=await storedLinks(storage,id)
-    const b=await read(prefs.keys,lookup,prefs)
-    return {id,choices:b.choices,partial:b.choicesPartial}
+    return collect(project,{cliFn,links:{...prefs,lookup},groupName,lookupOnly:true})
+  }
+  async function find(lookup,groupName){
+    const b=await discover(lookup,groupName)
+    return {id,choices:b.choices,partial:b.choicesPartial,ambiguous:b.ambiguous}
   }
   const edit=async change=>changeLink(storage,project,{id,revision:(await storedLinks(storage,id)).revision,...change},
-    async lookup=>(await find(lookup)).choices)
+    async(lookup,groupName)=>checkedChoices(await discover(lookup,groupName)))
   return {project,state,tree,root,bots,chats,items,join,add,workers,cliFn,storage,map,board,edit,read,find,organize}
+}
+
+export function previewFixture(options){
+  const f=fixture(options)
+  const {project,tree,state,bots,chats,items,workers}=f
+  if(project.id==='practice'){
+    project.name='模拟 · 同一 Bot 两个群'
+    delete tree.botOwner
+    for(const [i,bot] of bots.entries()){
+      chats[i].title='春季排期组'
+      chats.push({...chats[i],botIndex:i,id:'bot-group-member-autumn-'+bot.id,title:'秋季排期组'})
+    }
+    f.arrive=()=>{
+      if(items.length)return
+      for(const [i,c] of chats.entries()){
+        const row=f.add(c.botIndex??i)
+        row.chat.id=c.id
+        row.title=(c.botIndex==null?'春季工作':'秋季工作')+' · '+row.number
+      }
+    }
+  }else if(project.id==='ambiguous'){
+    project.name='模拟 · 重名与缺名'
+    delete tree.botOwner
+    chats[0].title='重名演练组'
+    chats.push({...chats[0],botIndex:0,id:'bot-group-member-duplicate'})
+    delete chats[1].title
+  }else if(project.id==='blank'){
+    project.name='模拟 · 全空首装'
+    state.worktrees=[]
+    for(const c of chats)c.title='入门练习组'
+  }else if(project.id==='mixed'){
+    project.name='模拟 · 混用项目冲突'
+    workers.push({dispatchId:'foreign',taskId:'other-task',runId:'r',resource:{worktreeId:'other::gone'}})
+    items[2].links=[{kind:'dispatch',ref:'foreign'}]
+    items[4].links=[{kind:'dispatch',ref:'foreign'},{kind:'dispatch',ref:'d1'}]
+  }
+  return f
 }

@@ -429,8 +429,15 @@ function treeEvidence(w:Row,installationId:string):TreeEvidence{
     sessions,itemUids:list(w.linkedItems).map(i=>text(i.uid)).filter(Boolean)}
 }
 
-// Retain identifiers and timestamps only. Legacy chat titles do not identify a room.
-async function memberIndex(bots:BotInfo[],cliFn:typeof cli,warnings:string[]){
+// During an explicit review only, reduce the public title to a comparison result at the boundary.
+function compareTitle(c:Row,query:string|undefined,previous?:Member['titleMatch']):Member['titleMatch']{
+  if(query===undefined)return
+  const title=c.title
+  const match=typeof title!=='string'||!title.trim()?'missing':title===query?'yes':'no'
+  return previous&&previous!==match?'missing':match
+}
+
+async function memberIndex(bots:BotInfo[],cliFn:typeof cli,warnings:string[],query?:string){
   const index=new Map<string,Member|null>()
   await parallel(bots.filter(b=>b.id),async bot=>{
     try{
@@ -448,7 +455,7 @@ async function memberIndex(bots:BotInfo[],cliFn:typeof cli,warnings:string[]){
           continue
         }
         const updated=timestamp(c.lastActivityAt)
-        index.set(session,{session,botId:bot.id,room,updated:Math.max(updated,prev?.updated||0),
+        index.set(session,{session,botId:bot.id,room,titleMatch:compareTitle(c,query,prev?.titleMatch),updated:Math.max(updated,prev?.updated||0),
           closed:c.closed===true||!!prev?.closed,projects:[...projectIds(c),...prev?.projects||[]],
           roomProjects:[text(c.groupProjectId),...projectIds(c.group||{}),...prev?.roomProjects||[]].filter(Boolean)})
       }
@@ -552,6 +559,7 @@ export async function collect(
     gitFn?:(w:Space,base:string)=>Promise<GitInfo>
     links?:LinkRequest
     lookupOnly?:boolean
+    groupName?:string
     onBotHomes?:(homes:string[])=>void
   }={}
 ){
@@ -609,7 +617,8 @@ export async function collect(
   const request=deps.links
   const memberWarnings:string[]=[]
   if(request?.othersPartial)memberWarnings.push('其他项目的部分关联暂不可核实，已暂停新增')
-  const members=request?await memberIndex(botsSlot.value,cliFn,memberWarnings):new Map<string,Member|null>()
+  const query=request?.lookup==='group'?deps.groupName:request?.lookup==='members'?'':undefined
+  const members=request?await memberIndex(botsSlot.value,cliFn,memberWarnings,query):new Map<string,Member|null>()
   if([...members.values()].includes(null))memberWarnings.push('部分成员归属冲突，已隐藏')
   warnings.push(...memberWarnings)
   const spaces=local.filter(w=>w.repoId===project.id).map(space)
@@ -738,7 +747,7 @@ export async function collect(
   return {
     ...linked,
     links:resolved.links,choices:resolved.choices,itemSources:resolved.itemSources,agentSources:resolved.agentSources,
-    choicesPartial,autoLinks:resolved.autoLinks,hiddenLinks:resolved.hiddenLinks,coverage:resolved.coverage,
+    choicesPartial,ambiguous:resolved.ambiguous,autoLinks:resolved.autoLinks,hiddenLinks:resolved.hiddenLinks,coverage:resolved.coverage,
     trees,
     warnings:uniqueWarnings,
     modules,

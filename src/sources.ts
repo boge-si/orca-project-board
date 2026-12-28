@@ -11,7 +11,7 @@ export type LinkRequest={
 }
 export type LinkOption={
   key:string;label:string;updated:number;count:number
-  scope?:string; examples?:number[]; size?:number; unavailable?:boolean; roster?:string[]
+  scope?:string; examples?:number[]; size?:number; unavailable?:boolean; roster?:string[]; disabled?:boolean
 }
 export type ItemSource={
   entry:Item;bot:string;uid:string;session:string;unscoped:boolean;projects:string[]
@@ -19,6 +19,7 @@ export type ItemSource={
 export type Member={
   session:string;botId:string;updated:number;closed:boolean
   room:string; projects:string[]; roomProjects:string[]; evidenceOnly?:boolean
+  titleMatch?:'yes'|'no'|'missing'
 }
 export type TreeEvidence={
   id:string; project:string; home:boolean
@@ -154,6 +155,30 @@ function option(key:string,label:string,scope:string,seats:Seat[]):LinkOption{
     examples:examples.slice(0,4).map(r=>r.entry.number)}
 }
 
+// Use the complete roster, including closed, linked and out-of-project seats.
+// Filtering the displayed choices must never resolve an ambiguous identity.
+function reviewRoster(members:Map<string,Member|null>,lookup?:string){
+  const byBot=new Map<string,Member[]>(),rooms=new Set<string>(),blocked=new Set<string>()
+  let ambiguous=false
+  if(lookup!=='members'&&lookup!=='group')return {blocked,ambiguous}
+  for(const m of members.values()){
+    if(!m)continue
+    if(!byBot.has(m.botId))byBot.set(m.botId,[])
+    byBot.get(m.botId)!.push(m)
+    if(m.titleMatch==='yes')rooms.add(m.room)
+  }
+  for(const [bot,rows] of byBot){
+    const missing=rows.some(m=>m.titleMatch==='missing')
+    if(lookup==='members'){
+      if(rows.length>1||missing)blocked.add(bot)
+    }else{
+      const matches=rows.filter(m=>m.titleMatch==='yes').length
+      if(matches>1||(matches&&missing))ambiguous=true
+    }
+  }
+  return {blocked,ambiguous:ambiguous||rooms.size>1}
+}
+
 export function resolveSources(input:Input){
   const {project,request,partial,complete}=input
   const records=classifyItems(input)
@@ -163,6 +188,7 @@ export function resolveSources(input:Input){
   const autoLinks:LinkOption[]=[], suppressed=new Map<string,LinkOption>()
   const selected=new Set(request?.keys),hidden=new Set(request?.hidden)
   const lookup=request?.lookup
+  const review=reviewRoster(input.members,lookup)
   const conflicts=records.filter(r=>r.conflict).length
   const {seats,rooms,excluded}=sessionIndex(input,records)
   const full=new Map<string,Set<string>>(), participants=new Set<string>()
@@ -185,6 +211,7 @@ export function resolveSources(input:Input){
     const o=option(room.key,'群 '+observedId(id).slice(-6),'整群 · 含后续新成员与未归属事项',room.seats)
     o.size=room.seats.filter(s=>!s.closed).length
     o.roster=room.seats.map(s=>s.label)
+    if(room.seats.some(s=>review.blocked.has(s.botId)))o.disabled=true
     options.set(o.key,o)
     const inferred=room.projects.has(project.id)&&auto({...o,key:'auto-'+o.key,scope:'群项目标识 · 含新增成员和未归属事项'})
     if(inferred||selected.has(o.key)){
@@ -207,7 +234,10 @@ export function resolveSources(input:Input){
     if(selected.has(o.key))include(seat,true,'手动确认成员')
     if(!full.has(seat.session)){
       pending++
-      if(lookup==='members'||byNumber.has(seat.session))choices.add(o.key)
+      if(selectedMembers.has(seat.session))o.scope='主子会话已自动显示 · 勾选只补充历史及后续未归属事项'
+      if(review.blocked.has(seat.botId))o.disabled=true
+      const matched=lookup==='group'&&seat.titleMatch==='yes'&&!review.ambiguous
+      if(matched||lookup==='members'||byNumber.has(seat.session))choices.add(o.key)
     }
   }
   for(const r of records){
@@ -255,6 +285,6 @@ export function resolveSources(input:Input){
   const agentSources=Object.fromEntries([...memberSources].map(([id,labels])=>[observedId(id),[...labels].join('、')]))
   return {automatic,additions,selectedMembers,work,links,itemSources,agentSources,choices:[...choices].map(k=>options.get(k)!)
       .sort((a,b)=>Number(b.key.startsWith('item-'))-Number(a.key.startsWith('item-'))),
-    autoLinks,hiddenLinks:[...hidden].map(k=>suppressed.get(k)||missing(k)),coverage,
+    autoLinks,hiddenLinks:[...hidden].map(k=>suppressed.get(k)||missing(k)),coverage,ambiguous:review.ambiguous,
     missing:links.some(l=>l.unavailable)}
 }

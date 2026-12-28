@@ -4,11 +4,13 @@ import {execFileSync} from 'node:child_process'
 import {mkdirSync,readFileSync,writeFileSync} from 'node:fs'
 import {resolve,join} from 'node:path'
 import {createHash} from 'node:crypto'
-import {fixture} from '../tests/fixtures/board71.mjs'
+import {previewFixture} from '../tests/fixtures/board71.mjs'
 
 const dest=resolve(process.argv[2]||'dist/preview71')
 const commit=execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim()
-const sampleOptions=[{}, {id:'studio',room:true,size:4,count:9,unlinked:3,tasks:8,completed:4}]
+const empty={size:2,count:0,unlinked:0,tasks:0,completed:0}
+const sampleOptions=[{}, {id:'studio',room:true,size:4,count:9,unlinked:3,tasks:8,completed:4},
+  {id:'practice',...empty},{id:'ambiguous',...empty},{id:'blank',...empty},{id:'mixed',room:true,size:3,count:5,unlinked:4,tasks:4,completed:1}]
 // Node's synchronous SHA-256 is unavailable in a browser. Precompute the synthetic inputs only.
 const digests={}
 function digest(...parts){
@@ -16,9 +18,11 @@ function digest(...parts){
   return digests[value]=createHash('sha256').update(value).digest('hex')
 }
 for(const options of sampleOptions){
-  const {project,bots,chats,items,root}=fixture(options)
+  const sample=previewFixture(options)
+  sample.arrive?.()
+  const {project,bots,chats,items,root}=sample
   for(const [i,c] of chats.entries()){
-    digest(project.id,bots[i].id,c.id)
+    digest(project.id,bots[c.botIndex??i].id,c.id)
     const id='observed-'+digest(c.id).slice(0,24)
     for(const child of root.children)digest(id,child.id)
     if(c.groupId){
@@ -43,8 +47,16 @@ const offline={
   'node:zlib':'export const crc32=unavailable'
 }
 const adapter=await build({stdin:{contents:`
-  import {fixture} from './tests/fixtures/board71.mjs'
-  const samples=${JSON.stringify(sampleOptions)}.map(fixture)
+  import {previewFixture} from './tests/fixtures/board71.mjs'
+  const samples=${JSON.stringify(sampleOptions)}.map(previewFixture)
+  const practice=samples.find(s=>s.arrive)
+  const arrive=document.getElementById('demo-arrive')
+  arrive.onclick=()=>{
+    practice.arrive()
+    arrive.disabled=true
+    arrive.textContent='两群各新增 2 项'
+    document.getElementById('refresh').click()
+  }
   const projects=samples.map(s=>s.project)
   const theme=matchMedia('(prefers-color-scheme: dark)')
   const paint=()=>document.documentElement.classList.toggle('dark',theme.matches)
@@ -56,8 +68,13 @@ const adapter=await build({stdin:{contents:`
       if(op==='projects')return {projects,focused:projects[0].id}
       if(op==='avatar')return null
       const s=samples.find(s=>s.project.id===args.id)
-      if(op==='board')return structuredClone(await s.board())
-      if(op==='findLinks')return s.find(args.lookup)
+      if(op==='board'){
+        document.getElementById('demo-practice').hidden=s!==practice
+        document.getElementById('demo-mixed').hidden=s.project.id!=='mixed'
+        document.getElementById('demo-ambiguous').hidden=s.project.id!=='ambiguous'
+        return structuredClone(await s.board())
+      }
+      if(op==='findLinks')return s.find(args.lookup,args.groupName)
       if(op==='link')return s.edit(args)
       if(op==='organize')return s.organize(args)
       throw Error('离线模拟未连接共享服务')
@@ -76,6 +93,9 @@ const inline=code=>'<script>'+code.replaceAll('</script','<\\/script')+'</script
 const page=read('panel.html')
   .replace('<link rel="stylesheet" href="board.css">',()=>'<style>'+read('board.css')+'</style>')
   .replace('<header>','<header><small style="color:var(--warn);padding-top:6px;text-align:center">离线模拟 · 刷新页面复原 · '+commit.slice(0,10)+'</small>')
+  .replace('<nav id="nav"','<div id="demo-practice" hidden><small>测试群名「春季排期组」「秋季排期组」</small><button id="demo-arrive" class="secondary">模拟两群新增</button></div>'+
+    '<div id="demo-ambiguous" hidden><small>测试群名「重名演练组」，另一个成员缺少标题。</small></div>'+
+    '<div id="demo-mixed" hidden><small>测试编号 102 可单独关联，103 属于其他项目，105 有冲突。</small></div><nav id="nav"')
   .replace('<script src="panel.js" defer></script>',()=>inline(adapter.outputFiles[0].text)+inline(read('panel.js')))
 mkdirSync(dest,{recursive:true})
 writeFileSync(join(dest,'index.html'),page)

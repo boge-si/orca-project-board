@@ -579,7 +579,7 @@ function sourceSummary(){
     c.members?'仅统计能确认归属的记录，运行状态以实时观测为准。':'暂无已确认的群成员，可按事项编号查找。'
   const cta=count?btn('links','pending','待核对'+(c.pending?' · '+c.pending+' 个会话':''),'primary'):''
   return '<section class="source-summary"><div class="fill"><b>'+icon('agent')+'群成员会话 '+c.members+
-    '</b><span>跟进新事项 '+c.followed+'</span><small>'+esc(message)+'</small></div>'+
+    '</b> <span>跟进新事项 '+c.followed+'</span><small>'+esc(message)+'</small></div>'+
     '<div class="source-actions">'+cta+linkButton()+'</div></section>'
 }
 function workToday(){
@@ -772,7 +772,7 @@ function agentSummary(){
   const live=all.filter(isLiveAgent).length
   const history=all.filter(a=>a.historyOnly).length
   return '<div class="agent-summary"><strong>'+live+' 运行中</strong><span>'+ended+' 已结束</span>'+(history?'<span>'+history+' 历史</span>':'')+'<span>'+all.length+' 个会话</span></div>'+
-    hint('运行数包含可观测的主子会话。仅有历史记录时，当前状态未知。')
+    hint('运行数仅统计可观测的主子会话，历史会话单列。')
 }
 function historyScopeNotes(){
   const notes=[]
@@ -830,7 +830,8 @@ function filterAgentsResult(){
     if(agentFilter==='live'&&!isLiveAgent(a)) return false
     if(agentFilter==='idle'&&!isIdleAgent(a)) return false
     if(agentFilter==='failed'&&!isFailedAgent(a)) return false
-    if(agentFilter==='unknown'&&!isUnknownState(a.state)) return false
+    if(agentFilter==='history'&&!a.historyOnly) return false
+    if(agentFilter==='unknown'&&(a.historyOnly||!isUnknownState(a.state))) return false
     if(agentProvider&&a.provider!==agentProvider) return false
     if(agentTree&&a.workspace!==agentTree) return false
     if(q){
@@ -1341,7 +1342,7 @@ shortSearch?.addEventListener('change',()=>{
 function agents(){
   const res=filterAgentsResult()
   const providers=[...new Set([...res.allMap.values()].map(a=>a.provider).filter(Boolean))].sort()
-  const filterChoices={all:'全部',attention:'需关注',live:'运行中',idle:'空闲',failed:'失败/中断',unknown:'未知'}
+  const filterChoices={all:'全部',attention:'需关注',live:'运行中',idle:'空闲',failed:'失败/中断',history:'历史会话',unknown:'未上报'}
   const toggle='<div class="view-toggle" role="group" aria-label="智能体视图切换">'+
     btn('agent-view','tree','层级',agentView==='tree'?'chosen':'')+
     btn('agent-view','graph','关系图',agentView==='graph'?'chosen':'')+
@@ -1631,16 +1632,21 @@ function linkManager(){
   if(data.linkRevision==null)return hint('关联存储暂不可用，请刷新重试。')
   const c=data.coverage
   const warning=c?.mixed?'发现多项目来源，已暂停相应整群和成员范围。请按编号只选本项目事项。':''
-  return hint('仅影响「'+data.project.name+'」本机看板。手动关联不进入共享或 MCP。')+
+  return '<div class="link-scroll">'+hint('仅本机「'+data.project.name+'」，不进入共享或 MCP。')+
     (warning?'<div class="audit-note">'+esc(warning)+'</div>':'')+
     (c?.conflicts?hint('有 '+c.conflicts+' 条事项归属冲突，已排除。'):'')+
+    (c?'<div class="group-lookup"><div class="link-search"><input id="group-name" type="text" autocomplete="off" spellcheck="false" autocorrect="off" autocapitalize="off" placeholder="输入已知完整群名" aria-label="完整群名">'+
+      btn('lookup','group','精确查找','primary')+'</div>'+
+      hint('仅在本机临时比对，不保存、不列出群名，不按名称自动归属。')+'</div>':'')+
     '<div class="link-search"><input id="item-number" inputmode="numeric" placeholder="事项编号" aria-label="事项编号">'+
-    btn('lookup','item','查找','secondary')+btn('lookup','members','核对群成员','primary')+'</div>'+
-    hint('多项目共用会话时，只关联单个事项。成员短码用于区分同名来源。')+
+    btn('lookup','item','查找','secondary')+btn('lookup','members','核对群成员','secondary')+'</div>'+
+    hint('混用项目时，请按事项编号逐条关联。')+
     '<div id="link-results" role="status"></div>'+
     title('已手动关联 · '+data.links.length)+
     (data.links.map(o=>linkOption(o,'linked')).join('')||hint('尚未手动关联来源。'))+
-    sourceList('自动显示',data.autoLinks,'linked')+sourceList('已停用的自动来源',data.hiddenLinks,'hidden')
+    sourceList('自动显示',data.autoLinks,'linked')+sourceList('已停用的自动来源',data.hiddenLinks,'hidden')+'</div>'+
+    '<div class="batch-bar" hidden><span id="batch-count" aria-live="polite">已选 0 个会话</span>'+
+    '<button class="primary" disabled'+attr('add-members')+'>确认所选</button></div>'
 }
 function sourceList(name,rows,mode){
   if(!rows?.length)return ''
@@ -1660,41 +1666,64 @@ function linkOption(o,mode){
   const room=o.key.startsWith('room-'),member=o.key.startsWith('member-')
   const action=mode==='hidden'?btn('restore-link',o.key,'恢复自动显示','secondary'):
     mode==='linked'?btn('remove-link',o.key,o.key.startsWith('auto-')?'停用':'解绑','secondary'):
+    o.disabled?'<small>来源待核对</small>':
     data.links.some(x=>x.key===o.key)?'<small>已关联</small>':
     btn('add-link',o.key,room?'确认整群':member?'关联成员':'关联事项',room?'primary':'secondary')
   return '<div class="link-option"><div>'+optionInfo(o)+'</div>'+action+'</div>'
 }
-function memberChoices(choices){
+function memberChoices(choices,byName){
   const rooms=choices.filter(o=>o.key.startsWith('room-'))
   const members=choices.filter(o=>o.key.startsWith('member-'))
-  const roomInfo=rooms.length?title('可按稳定群标识确认')+rooms.map(o=>linkOption(o)).join(''):
-    hint(data.coverage?.rooms?'当前没有可整群确认的来源。':'宿主未提供统一群标识，新成员需另行确认。')
-  if(!members.length)return roomInfo
-  const picks=members.map(o=>'<label class="pick member-pick"><input type="checkbox" data-member="'+esc(o.key)+'"><span>'+
-    optionInfo(o)+'</span></label>').join('')
-  return roomInfo+title('选择成员会话 · '+members.length)+
-    hint('候选来自本机各项目。仅勾选确属本项目的会话，包含可观测子会话、历史及以后新增的未归属事项。')+
-    picks+'<div class="batch-bar"><span id="batch-count">已选 0 个会话</span>'+
-    '<button class="primary" disabled'+attr('add-members')+'>确认所选</button></div>'
+  const warning=choices.some(o=>o.disabled)?'<p class="audit-note">同一 Bot 有多个会话或缺少群名，已禁用相关选择。请用完整群名精确查找，或核对来源后按事项编号添加。</p>':''
+  const roomInfo=byName?hint('同名结果可能来自不同群。只确认所勾选会话，新 Bot 需另行确认。'):
+    rooms.length?title('可按稳定群标识确认')+rooms.map(o=>linkOption(o)).join(''):
+    hint(data.coverage?.rooms?'当前没有可整群确认的来源。':'无统一群标识，新成员需另行确认。')
+  if(!members.length)return warning+roomInfo
+  const picks=members.map(o=>'<label class="pick member-pick"><input type="checkbox" data-member="'+esc(o.key)+'"'+(o.disabled?' disabled':'')+'><span>'+
+    optionInfo(o)+(o.disabled?'<small class="needs-review">需核对来源</small>':'')+'</span></label>').join('')
+  return warning+roomInfo+title('选择成员会话 · '+members.length)+
+    hint('只选本项目会话，包含可观测主子会话和历史、后续未归属事项。')+
+    picks
+}
+function resetBatch(){
+  sheet.querySelector('.batch-bar').hidden=true
+  el('batch-count').textContent='已选 0 个会话'
+  sheet.querySelector('[data-op=add-members]').disabled=true
 }
 async function findLinks(mode){
   const box=el('link-results'), projectId=activeProjectId
-  const lookup=mode==='members'?mode:el('item-number').value.trim().replace(/^#/,'')
+  const byName=mode==='group'
+  const lookup=mode==='item'?el('item-number').value.trim().replace(/^#/,''):mode
+  resetBatch()
+  const input=el('group-name')
+  if(!byName&&input)input.value=''
+  if(mode!=='item')el('item-number').value=''
+  el('saveError').textContent=''
   const token=String(Number(box.dataset.seq||0)+1)
   box.dataset.seq=token
   box.dataset.lookup=lookup
-  if(!/^(members|[1-9]\d{0,14})$/.test(lookup)){box.textContent='请输入有效的事项编号';return}
+  if(byName&&!input.value.trim()){box.textContent='请输入完整群名。';return}
+  if(mode==='item'&&!/^[1-9]\d{0,14}$/.test(lookup)){box.textContent='请输入有效的事项编号';return}
   box.textContent='正在核对来源…'
   try{
-    const result=await api('findLinks',{id:projectId,lookup})
+    const result=await api('findLinks',{id:projectId,lookup,...(byName?{groupName:input.value}:{})})
     if(!sheet.open||box!==el('link-results')||projectId!==activeProjectId||token!==box.dataset.seq)return
     if(result.id&&result.id!==projectId){box.textContent='项目已变化，请重新查询。';return}
     if(result.partial){
       box.innerHTML=hint('来源读取不完整，已暂停新增关联。请刷新后重试。')+btn('reload-conflict','','刷新','secondary')
       return
     }
-    box.innerHTML=!result.choices.length?hint('没有可补充的来源。自动归属、已确认或有冲突的记录不会重复列出。'):
-      mode==='members'&&data.coverage?memberChoices(result.choices):result.choices.map(o=>linkOption(o)).join('')
+    if(result.ambiguous){
+      box.innerHTML='<p class="audit-note">存在重名或缺名会话，无法唯一核实来源。已停用本次批选，请核对来源或按具体事项编号查找。</p>'
+      return
+    }
+    if(!result.choices.length){
+      box.innerHTML=hint(byName?'未匹配到可确认的新会话。请检查完整群名。若缺少群名或来源不明，请按事项编号查找。':
+        '没有可补充的来源。自动归属、已确认或有冲突的记录不会重复列出。')
+      return
+    }
+    box.innerHTML=mode!=='item'&&data.coverage?memberChoices(result.choices,byName):result.choices.map(o=>linkOption(o)).join('')
+    sheet.querySelector('.batch-bar').hidden=!box.querySelector('[data-member]:enabled')
   }catch{
     if(token===box.dataset.seq)box.textContent='无法查询候选来源，请重试。'
   }
@@ -1757,6 +1786,7 @@ function openDetail(op,id,back=false,triggerEl=null,presetFocusSelector=null){
     if(avatar)body='<p class="hint" role="status" data-avatar-note hidden></p>'+body
   }
   sheet.classList.toggle('milestone-editor',op==='edit'||op==='new')
+  sheet.classList.toggle('link-manager',op==='links')
   sheet.innerHTML='<div class="dialog-top">'+(modalTrail.length>1?btn('back','','返回'):'')+avatar+'<h2 id="heading">'+esc(heading)+
     '</h2>'+small('close','','close','关闭')+'</div><div class="body">'+body+'<div id="saveError" role="alert"></div></div>'
   loadAvatars(sheet)
@@ -1837,7 +1867,7 @@ async function save(layout,share=false,link=null){
     }
   }catch(err){
     if(targetId!==activeProjectId)return
-    const msg=String(err?.message||'')
+    const msg=link?.lookup==='group'?'来源可能已变更或保存冲突，请刷新核对结果后重新选择。':String(err?.message||'')
     if(link&&sheet.open){
       el('saveError').innerHTML=esc(msg||'保存结果未知，请刷新核对。')+' '+btn('reload-conflict','','刷新')
       el('saveError').scrollIntoView?.({block:'nearest'})
@@ -1880,8 +1910,9 @@ async function handle(button,triggerEl=null){
   if(op==='share')return save(null,true)
   if(op==='lookup')return findLinks(id)
   if(op==='add-members'){
-    const keys=[...sheet.querySelectorAll('[data-member]:checked')].map(el=>el.dataset.member)
-    if(keys.length)return save(null,false,{keys,remove:false,lookup:'members'})
+    const box=el('link-results'), lookup=box.dataset.lookup
+    const keys=[...box.querySelectorAll('[data-member]:checked:enabled')].map(el=>el.dataset.member)
+    if(keys.length)return save(null,false,{keys,remove:false,lookup,...(lookup==='group'?{groupName:el('group-name').value}:{})})
     return
   }
   if(op==='restore-link')return save(null,false,{key:id,remove:false})
@@ -2119,6 +2150,10 @@ document.addEventListener('click',event=>{
   if(button)handle(button)
 })
 document.addEventListener('keydown',event=>{
+  if(event.target.id==='group-name'&&event.key==='Enter'&&!event.isComposing&&!saving){
+    event.preventDefault()
+    return findLinks('group')
+  }
   const gNode=event.target.closest?.('.g-node[data-graph-node]')
   if(gNode&&(event.key==='Enter'||event.key===' ')){
     event.preventDefault()
@@ -2144,15 +2179,22 @@ document.addEventListener('focusout',event=>{
     setTimeout(flushPendingRefresh,0)
   }
 })
+sheet.addEventListener('focusin',event=>{
+  if(event.target.hasAttribute('data-member'))event.target.closest('.member-pick').scrollIntoView?.({block:'nearest'})
+})
 document.addEventListener('input',event=>{
   if(event.target.hasAttribute('data-member')){
-    const count=sheet.querySelectorAll('[data-member]:checked').length
+    const count=sheet.querySelectorAll('[data-member]:checked:enabled').length
     el('batch-count').textContent='已选 '+count+' 个会话'
     sheet.querySelector('[data-op=add-members]').disabled=!count
     return
   }
-  if(event.target.id==='item-number'){
+  if(event.target.id==='item-number'||event.target.id==='group-name'){
+    resetBatch()
     const results=el('link-results')
+    const other=el(event.target.id==='item-number'?'group-name':'item-number')
+    if(other)other.value=''
+    el('saveError').textContent=''
     results.dataset.seq=String(Number(results.dataset.seq||0)+1)
     results.textContent=''
     return
@@ -2171,7 +2213,7 @@ document.addEventListener('change',event=>{
   }
   if(event.target.id==='agentProvider'){agentProvider=event.target.value;updateAgentBody();return}
   if(event.target.id==='agentTree'){agentTree=event.target.value;updateAgentBody();return}
-  if(sheet.open&&sheet.contains(event.target)&&event.target.id!=='item-number'&&!event.target.hasAttribute('data-member')) dirtyEdit=true
+  if(sheet.open&&sheet.contains(event.target)&&!['item-number','group-name'].includes(event.target.id)&&!event.target.hasAttribute('data-member'))dirtyEdit=true
 })
 sheet.addEventListener('cancel',event=>{
   if(saving){event.preventDefault();return}
