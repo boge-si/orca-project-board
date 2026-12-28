@@ -9,7 +9,9 @@ import {previewFixture} from '../tests/fixtures/board71.mjs'
 const dest=resolve(process.argv[2]||'dist/preview71')
 const commit=execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim()
 const empty={size:2,count:0,unlinked:0,tasks:0,completed:0}
-const sampleOptions=[{},{...empty,id:'collaboration',size:6},{...empty,id:'dispatch',size:4,tasks:16}, {id:'studio',room:true,size:4,count:9,unlinked:3,tasks:8,completed:4},
+const sampleOptions=[{},{...empty,id:'collaboration',size:6},{...empty,id:'dispatch',size:4,tasks:16},
+  {...empty,id:'executions',size:4,tasks:16},{...empty,id:'native',size:4,tasks:4},
+  {...empty,id:'acceptance',tasks:5,completed:4}, {id:'studio',room:true,size:4,count:9,unlinked:3,tasks:8,completed:4},
   {id:'practice',...empty},{id:'ambiguous',...empty},{id:'blank',...empty},{id:'mixed',room:true,size:3,count:5,unlinked:4,tasks:4,completed:1}]
 // Node's synchronous SHA-256 is unavailable in a browser. Precompute the synthetic inputs only.
 const digests={}
@@ -31,6 +33,7 @@ for(const options of sampleOptions){
       digest(project.id,c.groupId)
     }
   }
+  for(const a of sample.tree.agents)for(const child of a.children||[])digest(a.orcaSessionId||a.paneKey,child.id)
   for(const item of items){
     digest(project.id,item.owner.botId,item.uid)
     digest('record',project.id,item.owner.botId,item.uid)
@@ -60,7 +63,7 @@ const adapter=await build({stdin:{contents:`
   }
   const projects=samples.map(s=>s.project)
   const avatars=new Map()
-  for(const sample of samples.filter(s=>['collaboration','dispatch'].includes(s.project.id))){
+  for(const sample of samples.filter(s=>['collaboration','dispatch','native','executions','acceptance'].includes(s.project.id))){
     sample.bots.forEach((b,i)=>{
       const canvas=document.createElement('canvas')
       canvas.width=canvas.height=96
@@ -88,6 +91,10 @@ const adapter=await build({stdin:{contents:`
       if(op==='avatar')return avatars.get(args.botId)||null
       const s=samples.find(s=>s.project.id===args.id)
       if(op==='board'){
+        if(s.state.layout){
+          await s.organize({layout:s.state.layout,expectedRevision:0})
+          delete s.state.layout
+        }
         document.getElementById('demo-collaboration').hidden=s.project.id!=='collaboration'
         document.getElementById('demo-practice').hidden=s!==practice
         document.getElementById('demo-mixed').hidden=s.project.id!=='mixed'
@@ -112,12 +119,14 @@ const adapter=await build({stdin:{contents:`
 const read=f=>readFileSync(join('dist/project-board',f),'utf8')
 const inline=code=>'<script>'+code.replaceAll('</script','<\\/script')+'</script>'
 const page=read('panel.html')
-  .replace('<link rel="stylesheet" href="board.css">',()=>'<style>'+read('board.css')+'</style>')
-  .replace('<header>','<header><small style="color:var(--warn);padding-top:6px;text-align:center">离线模拟 · 刷新页面复原 · '+commit.slice(0,10)+'</small>')
+  .replace('<link rel="stylesheet" href="board.css">',()=>'<style>'+read('board.css')+
+    '.demo-mark{font-size:13px;color:var(--warn);line-height:1.15}#demo-collaboration{padding:12px var(--pad)}'+
+    '</style>')
+  .replace('<header>','<header><small class="demo-mark" title="刷新浏览器页面复原 · '+commit.slice(0,10)+'">离线模拟 · '+commit.slice(0,10)+'</small>')
   .replace('<nav id="nav"','<div id="demo-practice" hidden><small>测试群名「春季排期组」「秋季排期组」</small><button id="demo-arrive" class="secondary">模拟两群新增</button></div>'+
-    '<div id="demo-collaboration" hidden><small>测试群名「设计协作组」「发布协作组」 · 事项 207</small></div>'+
     '<div id="demo-ambiguous" hidden><small>测试群名「重名演练组」，另一个成员缺少标题。</small></div>'+
     '<div id="demo-mixed" hidden><small>测试编号 102 可单独关联，103 属于其他项目，105 有冲突。</small></div><nav id="nav"')
+  .replace('</main>','</main><small id="demo-collaboration" hidden>模拟群名「设计协作组」「发布协作组」 · 事项 207 · 刷新页面复原</small>')
   .replace('<script src="panel.js" defer></script>',()=>inline(adapter.outputFiles[0].text)+inline(read('panel.js')))
 mkdirSync(dest,{recursive:true})
 writeFileSync(join(dest,'index.html'),page)

@@ -485,6 +485,11 @@ nav button[aria-current=page]::after {display:none}
 #agentBody .section-title:has(.graph-controls) h2 {line-height:1.8}
 @media (max-height:580px) {
   dialog.link-manager .dialog-top {padding-block:3px}
+  .link-manager .actions {padding-block:6px}
+  .link-manager .plan-scroll {padding-block:8px 14px}
+  .plan-scroll section {padding:6px 10px}
+  .plan-scroll .hint {font-size:.875rem}
+  .plan-scroll>p,.plan-scroll>section {margin-bottom:6px}
   .link-scroll .hint,.link-scroll .audit-note,.member-pick small {font-size:.8125rem}
 }
 .work-button b,.person-head h2 {font-size:1.1rem;font-weight:650}
@@ -517,12 +522,17 @@ nav button[aria-current=page]::after {display:none}
 .graph .branch-child>.member-line {border-color:var(--line);background:var(--surface)}
 .graph .branches {display:flex;width:100%;gap:8px;justify-content:center}
 .graph .branches>.branch {flex:1}
-.graph .member-line:has(+.branches)::after,.graph .branch-child>.member-line::before {content:"";position:absolute;height:13px;width:2px;background:var(--accent);left:50%;top:100%}
-.graph .branch-child>.member-line::before {top:-13px}
-.graph .branch-child::before {content:"";position:absolute;inset:-12px -4px auto;border-top:2px solid var(--accent)}
-.graph .branch-child:first-child::before {left:50%}
-.graph .branch-child:last-child::before {right:50%}
-.graph .branch-child:only-child::before {display:none}
+.members.graph {position:relative}
+.graph .member-edges {position:absolute;inset:0;width:100%;height:100%;stroke:var(--accent);stroke-width:2;fill:none;pointer-events:none;stroke-linejoin:round}
+.graph-scroll.vertical-detail {padding-inline:0}
+.vertical-detail .rel-graph {max-width:100%;margin-inline:auto}
+.member-actions .card-action {gap:6px;overflow-wrap:anywhere}
+.member-actions .card-action>span {min-width:0}
+.member-actions small {color:var(--secondary)}
+.member-actions .card-action svg {flex:none}
+.local-progress {color:var(--accent)}
+.sharing-info {margin-block:4px}
+.sharing-info summary {font-size:.9375rem;color:var(--secondary)}
 .graph .branch-child .work-button {flex-direction:column;gap:5px;text-align:center}
 .graph .branch-child .work-state {display:block;margin:0}
 #agentBody [data-op=full-graph] {margin-block:10px}
@@ -534,7 +544,11 @@ nav button[aria-current=page]::after {display:none}
 .pick {min-height:44px}
 .pick input[type=checkbox] {width:22px;height:22px}
 #link-plan {display:flex;min-height:0;flex-direction:column}
-.plan-scroll {padding:12px var(--inside);overflow:auto;min-height:0}
+.plan-scroll {padding:12px var(--inside) 18px;overflow:auto;min-height:0;scroll-padding-bottom:16px;overscroll-behavior:contain}
+.plan-scroll:focus-visible {outline:2px solid var(--accent);outline-offset:-2px}
+.plan-scroll .hint {margin:6px 0 0}
+.plan-scroll section {padding:10px}
+.plan-scroll section p {margin:4px 0 0}
 .plan-scroll h2,.plan-scroll p,.plan-scroll section {margin-bottom:10px}
 .plan-scroll section {background:var(--bg);box-shadow:none;border:0;border-radius:12px}
 .plan-scroll small {display:inline}
@@ -542,12 +556,14 @@ nav button[aria-current=page]::after {display:none}
 @media (max-width:940px){
   .view-toggle {width:100%}
   .agent-options>summary {font-size:.875rem}
+  .members.graph {container-type:inline-size}
+  @container (max-width:14rem){
+    .graph .branches {flex-direction:column;padding-left:16px;gap:10px}
+    .graph .branch-child>.member-line {width:100%}
+    .graph .branch-child .work-button {flex-direction:row;text-align:left}
+  }
   .graph .branches:has(>.branch:nth-child(3)),.graph .branches:has(.branches) {flex-direction:column;padding-left:16px;gap:10px}
-  .graph .branches:is(:has(>.branch:nth-child(3)),:has(.branches))>.branch::before {inset:-5px auto -5px -9px;border-top:none;border-left:2px solid var(--accent)}
-  .graph .branches:is(:has(>.branch:nth-child(3)),:has(.branches))>.branch:first-child::before {inset:-12px 50% 0 -9px;border-top:2px solid var(--accent)}
-  .graph .branches:is(:has(>.branch:nth-child(3)),:has(.branches))>.branch:last-child::before {bottom:50%}
   .graph .branches:is(:has(>.branch:nth-child(3)),:has(.branches))>.branch>.member-line {width:100%}
-  .graph .branches:is(:has(>.branch:nth-child(3)),:has(.branches))>.branch>.member-line::before {inset:50% auto auto -10px;width:10px;height:2px}
   dialog {border-radius:22px 22px 0 0;width:100%;margin:auto 0 0;max-height:94dvh;padding-bottom:env(safe-area-inset-bottom)}
   .dialog-top {padding-block:8px}
   .agent-filter-bar .chips {flex-wrap:wrap}
@@ -577,12 +593,7 @@ nav button[aria-current=page]::after {display:none}
   .graph .branches {flex-direction:column;gap:14px;flex:1}
   .graph .member-line {width:auto;flex:1}
   .graph .branch-child .work-button {flex-direction:row;text-align:left}
-  .graph .member-line:has(+.branches)::after {display:none}
-  .graph .branches::before,.graph .branch-child>.member-line::before {content:"";position:absolute;inset:50% auto auto -27px;width:27px;height:2px;background:var(--accent)}
-  .graph .branch-child::before {inset:-7px auto -7px -26px;border-left:2px solid var(--accent);border-top:none}
-  .graph .branch-child:first-child::before {top:50%;left:-26px}
-  .graph .branch-child:last-child::before {bottom:50%;right:auto}
-  .graph .branch-child .branches {padding-left:12px}
+  .graph .branch-child .branches {padding-left:0}
 }
 @media (max-width:380px){
   .view-toggle button {font-size:.92rem;padding-inline:3px}
@@ -594,4 +605,20 @@ nav button[aria-current=page]::after {display:none}
   .link-search button {padding-inline:8px}
   #agentBody .section-title:has(.graph-controls) h2 {font-size:1rem}
   #agentBody .graph-controls .secondary {padding-inline:6px}
+}
+@media (max-width:560px) and (max-height:610px){
+  header {padding-block:max(3px,env(safe-area-inset-top)) 4px}
+  #view {padding-top:6px}
+  .member-heading {gap:6px;margin:0}
+  .member-heading h1 {font-size:1.125rem}
+  .member-heading p {font-size:.875rem;margin-top:2px}
+  .member-heading small {font-size:.8125rem}
+  .agent-options>summary {font-size:.875rem}
+  .dashboard {gap:8px}
+  .dashboard .priority-list {padding-block:0}
+  .dashboard .hint {margin-block:4px 8px}
+  .members .member-line {padding-block:3px}
+  .work-button {padding-block:5px}
+  .work-button .fill small {font-size:.875rem}
+  .graph .branch {gap:18px}
 }

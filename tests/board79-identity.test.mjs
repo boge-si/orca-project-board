@@ -25,6 +25,61 @@ test('真实字段形态 · 四个 Bot 各四个执行会话，含被过滤父�
   assert.doesNotMatch(JSON.stringify(b),/bot-group-member-|host-pane-|seat-|PRIVATE|DO_NOT_USE/)
 })
 
+test('同一父会话两个别名只保留一套子级，指向不同身份则阻断',async()=>{
+  const f=previewFixture({id:'native',size:4,count:0,unlinked:0,tasks:4,completed:0})
+  const first=f.tree.agents[0]
+  f.tree.agents.push({...structuredClone(first),paneKey:'alternate'})
+  for(const [i,parentPaneKey] of ['alternate',f.tree.agents[1].paneKey].entries()){
+    const row={paneKey:'leaf-'+i,orcaSessionId:'session-'+i,state:'working',parentPaneKey:first.paneKey}
+    f.tree.agents.push(row)
+    f.state.agentRows.push({...row,parentPaneKey,worktreeId:f.tree.worktreeId})
+  }
+  const b=await f.board()
+  assert.equal(b.agents.length,22)
+  assert.equal(b.agents.filter(a=>!a.session&&a.parent===first.paneKey).length,4)
+  assert.equal(b.agents.find(a=>a.id==='leaf-0').ownerSource,undefined)
+  assert.equal(b.agents.find(a=>a.id==='leaf-0').parent,first.paneKey)
+  assert.equal(b.agents.find(a=>a.id==='leaf-1').ownerSource,'归属冲突')
+})
+
+for(const native of [false,true])test(native?'16 个原生子级沿四个执行父级回溯，跨别名去重':'16 个无直接 Bot 的执行会话由群父链及同项目精确派发回溯',async()=>{
+  const f=previewFixture({id:native?'native':'executions',size:4,count:0,unlinked:0,tasks:native?4:16,completed:0})
+  f.bots.forEach(bot=>bot.name='同名')
+  for(const a of f.tree.agents)assert.ok(!a.botId&&!a.botOwner)
+  f.tree.agents.push({...structuredClone(f.tree.agents[0]),paneKey:'alternate'})
+  const b=await f.board()
+  const roots=b.agents.filter(a=>a.session)
+  assert.equal(roots.length,native?4:16)
+  const rows=b.agents.filter(a=>native?!a.session:a.session)
+  assert.equal(rows.length,16)
+  assert.equal(new Set(rows.map(a=>a.id)).size,16)
+  assert.ok(rows.every(a=>!a.botId))
+  for(const d of f.state.details){
+    const parent=roots.find(a=>a.session===d.assignee_orca_session_id)
+    assert.equal(owner(parent),f.bots[f.chats.findIndex(c=>c.id===d.creator_orca_session_id)].id)
+    if(native)assert.equal(rows.filter(a=>a.parent===parent.id).length,4)
+  }
+  if(!native)for(const bot of f.bots)assert.equal(rows.filter(a=>owner(a)===bot.id).length,4)
+  assert.equal(b.coverage.members,0)
+  assert.doesNotMatch(JSON.stringify(b),/bot-group-member-|host-pane-|seat-|PRIVATE|DO_NOT_USE/)
+})
+
+test('原生子级有独立身份时不继承，同一父会话的矛盾、缺证据与异项目不误认',async()=>{
+  const f=previewFixture({id:'native',size:4,count:0,unlinked:0,tasks:4,completed:0})
+  const [a,b,c,d]=f.tree.agents
+  a.children[0].botId=f.bots[3].id
+  b.children[0].botId=f.bots[1].id
+  b.children[0].botOwner={botId:f.bots[2].id}
+  delete f.state.details[2].creator_orca_session_id
+  f.chats[2].projectId='elsewhere'
+  const snapshot=await f.board()
+  const byId=id=>snapshot.agents.find(row=>row.id===id)
+  assert.equal(owner(byId(a.paneKey)),f.bots[1].id)
+  assert.equal(owner(snapshot.agents.find(row=>row.parent===a.paneKey)),f.bots[3].id)
+  assert.equal(snapshot.agents.find(row=>row.parent===b.paneKey).ownerSource,'归属冲突')
+  for(const row of [c,d])assert.equal(owner(byId(row.paneKey)),undefined)
+})
+
 test('嵌套派发来源不受返回顺序影响，循环、同会话多个归属和执行 ID 不一致时退回通用图标',async()=>{
   const f=fixture(),d=f.state.details
   d[8].creator_orca_session_id='exec-9'

@@ -43,9 +43,9 @@ export function fixture({room=false, size=6, id='paper', count=16, unlinked=5, t
     if(sub==='worker-list')return {workers}
     if(sub==='dispatch-show')return {dispatch:state.details?.find(d=>d.task_id===args.at(-1))}
     if(sub==='task-list')return {tasks:workers.map((w,i)=>({id:w.taskId,run_id:w.runId,dispatch_id:w.dispatchId,
-      display_name:'工作包 '+(i+1),status:i<completed?'success':'pending',created_at:'2026-12-19 08:00:00'}))}
+      display_name:state.taskNames?.[i]||'工作包 '+(i+1),status:i<completed?'success':'pending',created_at:'2026-12-19 08:00:00'}))}
     if(sub==='run-list')return {runs:[{id:'r',objective:'模拟交付'}]}
-    if(sub==='gate-list')return {gates:[]}
+    if(sub==='gate-list')return {gates:state.gates||[]}
     throw Error('unexpected method')
   }
   const read=(keys=[],lookup,extra={})=>collect(project,{cliFn,links:{keys,lookup,...extra}})
@@ -115,23 +115,38 @@ export function previewFixture(options){
       else row.closedAt=now-([0,0,0,0,1,3,2,8,0][i])*86400000
       if(i===8)row.chat.id=chats[6].id
     }
-  }else if(project.id==='dispatch'){
-    project.name='模拟 · 跨会话派发'
+  }else if(project.id==='acceptance'){
+    project.name='模拟 · 本地验收与撤回'
+    delete tree.botOwner
+    state.worktrees[1].agents=[]
+    state.taskNames=['梳理需求','评审界面','核对范围','验证导出功能','确认上线时段']
+    state.gates=[{task_id:'t4',state:'pending',question:'请确认上线时段'}]
+    state.layout={groups:state.taskNames.map((name,i)=>({id:'local-'+i,name,due:'',tasks:['t'+i],completed:i<4,accepted:i<3})),order:[]}
+    for(const i of [3,4])tree.agents.push({paneKey:'review-'+i,orcaSessionId:'review-session-'+i,agentType:'codex',
+      displayName:bots[i-3].name,botId:bots[i-3].id,parentPaneKey:i===4?'review-3':'',state:i===3?'idle':'waiting',taskId:'t'+i,updatedAt:Date.now()})
+  }else if(['dispatch','executions','native'].includes(project.id)){
+    const native=project.id==='native',original=project.id==='dispatch'
+    project.name=original?'模拟 · 跨会话派发':native?'模拟 · 派发后的原生子级':'模拟 · 无直接身份的执行会话'
     delete tree.botOwner
     const home=state.worktrees[1]
     home.agents=[]
     state.details=[]
     state.agentRows=[]
     bots.forEach((b,i)=>{
-      b.name=['调度','产品','技术','研发'][i]
+      b.name=original?['调度','产品','技术','研发'][i]:'成员 '+String.fromCharCode(65+i)
       home.agents.push({paneKey:'seat-'+i,orcaSessionId:chats[i].id,agentType:'codex',state:'working'})
     })
     workers.forEach((w,i)=>{
       const index=(i*3+1)%bots.length
       const agent={paneKey:'executor-'+i,orcaSessionId:'exec-'+i,agentType:'codex',state:'working',
         displayName:'执行 '+(i+1),updatedAt:f.root.updatedAt}
-      if(i<8)agent.parentPaneKey='seat-'+index
-      if(i<4)agent.botId=bots[index].id
+      if(!native&&i<8)agent.parentPaneKey='seat-'+index
+      if(original&&i<4)agent.botId=bots[index].id
+      if(native){
+        agent.subagentObservation='live'
+        agent.children=Array.from({length:4},(_,k)=>({kind:'agent',id:'child-'+k,membership:'live',state:'working',
+          observedAt:agent.updatedAt,model:k===1?'example-long-model':'example'}))
+      }
       tree.agents.push(agent)
       state.agentRows.push({...agent,worktreeId:tree.worktreeId})
       w.dispatchStatus='dispatched'
@@ -139,6 +154,7 @@ export function previewFixture(options){
       state.details.push({task_id:w.taskId,id:w.dispatchId,run_id:w.runId,assignee_orca_session_id:agent.orcaSessionId,
         assignee_pane_key:'host-pane-'+i,creator_orca_session_id:chats[index].id})
     })
+    if(!original)state.agentRows.push({...state.agentRows[0],paneKey:'previous-pane'})
   }else if(project.id==='ambiguous'){
     project.name='模拟 · 重名与缺名'
     delete tree.botOwner

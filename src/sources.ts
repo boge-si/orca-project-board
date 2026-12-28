@@ -209,6 +209,7 @@ export function resolveSources(input:Input){
   const {seats,rooms,excluded}=sessionIndex(input,records)
   const full=new Map<string,Set<string>>(), participants=new Set<string>()
   const itemSources:Record<string,string>={}
+  const sessionItems=new Map<string,Set<string>>()
   const visible=new Map<string,{bot:string;title:string;number:number}>()
   const targets=new Map<string,string[]>()
   const memberSources=new Map<string,Set<string>>()
@@ -267,18 +268,23 @@ export function resolveSources(input:Input){
     const {entry,session,key,bot}=r
     const seat=seats.get(session)
     const workItem={bot,title:entry.title,number:entry.number}
+    // Keep an exact item-to-session join for the panel. A Bot may have other chats in this project.
+    const show=(id:string)=>{
+      visible.set(key,workItem)
+      if(request&&seat&&seat.botId===bot&&!seat.blocked)addScope(sessionItems,session,id)
+    }
     targets.set(key,[bot])
     const item:LinkOption={key,label:(seat&&!seat.blocked?seat.label:entry.owner)+' · 事项 #'+entry.number,updated:entry.updated||entry.created,count:1,scope:'仅该事项'}
     if(r.exact){
       if(r.uid&&selected.has(key))options.set(key,{...item,scope:'仅该事项 · 另有自动依据'})
       if(!request||!r.uid||auto({...item,key:'auto-'+key,number:entry.number,scope:r.reason+' · 仅该事项'})){
         const id=r.uid?sourceKey('record','record',project.id,bot,r.uid):entry.id
-        visible.set(key,workItem)
+        show(id)
         automatic.push({...entry,id,projectId:project.id})
         itemSources[id]=r.reason+(selected.has(key)?'、手动确认事项':'')
         if(seat&&!seat.blocked&&seat.botId===bot)participants.add(session)
       }else if(selected.has(key)){
-        visible.set(key,workItem)
+        show('link-'+key)
         additions.push({...entry,id:'link-'+key,detail:''})
         itemSources['link-'+key]='手动确认事项'
       }
@@ -296,7 +302,7 @@ export function resolveSources(input:Input){
       }
       continue
     }
-    visible.set(key,workItem)
+    show('link-'+key)
     additions.push({...entry,id:'link-'+key,detail:''})
     if(seat){
       const room=rooms.get(seat.room)
@@ -322,10 +328,12 @@ export function resolveSources(input:Input){
   const links=[...selected].map(k=>gaps.apply(options.get(k)||missing(k)))
   const coverage={members:selectedMembers.size,followed:full.size,pending,gap,mixed,conflicts,
     rooms:rooms.size,partial,blocked:excluded.size}
+  const agentItems=Object.fromEntries([...sessionItems].filter(([session])=>selectedMembers.has(session))
+    .map(([session,ids])=>[observedId(session),[...ids]]))
   const agentSources=Object.fromEntries([...memberSources].map(([id,labels])=>[observedId(id),[...labels].join('、')]))
   // Identity is useful even when this parent isn't a visible project row. It never widens coverage.
   const eligibleOwners=new Map([...seats].filter(([,s])=>!s.blocked&&!s.mixed&&s.botId).map(([id,s])=>[id,s.botId]))
-  return {automatic,additions,selectedMembers,eligibleOwners,visible,targets,work,links,itemSources,agentSources,choices:[...choices].map(k=>gaps.apply(options.get(k)!))
+  return {automatic,additions,selectedMembers,eligibleOwners,visible,targets,work,links,itemSources,agentSources,agentItems,choices:[...choices].map(k=>gaps.apply(options.get(k)!))
       .sort((a,b)=>Number(b.key.startsWith('item-'))-Number(a.key.startsWith('item-'))),
     autoLinks:autoLinks.map(gaps.apply),hiddenLinks:[...hidden].map(k=>gaps.apply(suppressed.get(k)||missing(k))),coverage,ambiguous:review.ambiguous,
     missing:links.some(l=>l.unavailable)}

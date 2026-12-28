@@ -176,7 +176,8 @@ function observedChildren(row:Row,parent:Agent):Agent[]{
   }
   return [...children].flatMap(([key,child]):Agent[]=>{
     if(child.membership!=='live'||!activeOrWaiting(child)) return []
-    const id=observedId(parent.id,key)
+    // The same execution can be reported under multiple pane aliases.
+    const id=observedId(parent.session||parent.id,key)
     const model=publicToken(child.model)
     // Keep project ownership on the parent so the panel can distinguish it from the child's own ID.
     const own=botIdentity(child).botId
@@ -793,6 +794,7 @@ export async function collect(
     ...linked,
     ...(impact?{impact}:{}),
     links:resolved.links,choices:resolved.choices,itemSources:resolved.itemSources,agentSources:resolved.agentSources,
+    ...(request?{agentItems:resolved.agentItems}:{}),
     choicesPartial,ambiguous:resolved.ambiguous,autoLinks:resolved.autoLinks,hiddenLinks:resolved.hiddenLinks,coverage:resolved.coverage,
     trees,
     warnings:uniqueWarnings,

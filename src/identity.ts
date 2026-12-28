@@ -23,13 +23,14 @@ function indexSessions(input:Input){
     if(prev&&prev!==a){unsafe.add(alias);unsafe.add(prev.id);unsafe.add(a.id)}
     aliases.set(alias,a)
   }
+  const differentParents=(a:string,b:string)=>a&&b&&a!==b&&(!aliases.has(a)||aliases.get(a)!==aliases.get(b))
   for(const space of input.spaces){
     const entries:Agent[]=[]
     for(const a of space.agents){
       const prev=aliases.get(a.session)||aliases.get(a.id)
       if(prev&&prev.workspace===a.workspace){
         if((prev.session&&a.session&&prev.session!==a.session)||(prev.botId&&a.botId&&prev.botId!==a.botId)||
-          (prev.parent&&a.parent&&prev.parent!==a.parent))unsafe.add(prev.id)
+          differentParents(prev.parent,a.parent)||a.ownerSource==='归属冲突')unsafe.add(prev.id)
         if(a.botId&&!prev.botId)prev.botId=a.botId
         prev.parent||=a.parent
         prev.session||=a.session
@@ -65,7 +66,7 @@ function indexSessions(input:Input){
     mark(pane,a)
     mark(session,a)
     const parent=id(row.parentPaneKey)
-    if(parent&&a.parent&&parent!==a.parent)unsafe.add(a.id)
+    if(differentParents(parent,a.parent))unsafe.add(a.id)
     a.parent||=parent
     if(bot||owner){
       if(a.botId&&a.botId!==(bot||owner))unsafe.add(a.id)

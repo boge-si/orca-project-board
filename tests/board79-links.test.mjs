@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import {collect} from '../src/reader.ts'
 import {previewFixture} from './fixtures/board71.mjs'
 
 const sample=()=>previewFixture({id:'collaboration',size:6,count:0,unlinked:0,tasks:0,completed:0})
@@ -109,4 +110,26 @@ test('两个窗口相同修订的确认只有一次生效，来源不完整和�
   f.chats[6].absent=true
   await assert.rejects(release.save(),/已变化/)
   await check(f,6,8,1)
+})
+
+test('成员详情只引用此会话的已显示记录，单项不生成人，改名、停用与非本机读取各自隔离',async()=>{
+  const f=sample(),a=await select(f,'设计协作组'),b=await select(f,'发布协作组')
+  const single=await select(f,'207')
+  await (await plan(f,single)).save()
+  const pending=await f.board()
+  assert.equal(pending.agents.filter(r=>r.botId===f.bots[5].id).length,0)
+  const records=board=>board.agents.filter(r=>r.botId===f.bots[5].id)
+    .map(r=>board.agentItems[r.id].map(id=>board.items.find(i=>i.id===id).number).sort()).sort()
+  await (await plan(f,b)).save()
+  assert.deepEqual(records(await f.board()),[[209]])
+  await (await plan(f,a)).save()
+  f.chats[5].title=f.chats[6].title='改名后同名'
+  const snapshot=await f.board()
+  assert.deepEqual(records(snapshot),[[207,208],[209]])
+  assert.doesNotMatch(JSON.stringify(snapshot.agentItems),/改名|协作组|bot-group-member|private|文档/)
+  await (await plan(f,{remove:true,key:a.keys[0]})).save()
+  assert.deepEqual(records(await f.board()),[[209]])
+  const shared=await collect(f.project,{cliFn:f.cliFn})
+  assert.ok(!('agentItems' in shared))
+  assert.doesNotMatch(JSON.stringify(shared),/编写快速入门|整理发版说明|补充常见问题|改名后同名/)
 })
