@@ -2,6 +2,10 @@
 
 A local, read-only stdio server for Orca Desktop. It works without a board window or a hosted service. It needs a running local Orca instance (tested on 1.4.318 for Windows), a working Orca CLI and Git. The extension never needs GitHub credentials or an API key to query your projects.
 
+## Local candidate 0.4.0
+
+The development build prepares matched TGZ and MCPB artifacts for later review. The download URL is reserved for release. Keep the current server and permissions until the matching artifacts are published and approved. Manual links, suppressed sources, group lookups, dispatch identity tracing and avatar data remain local to the panel. The connection examples below refer to the published version.
+
 ## Connect a client
 
 Use one of these options.

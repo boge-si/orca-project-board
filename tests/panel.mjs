@@ -720,7 +720,9 @@ try{
     assert.doesNotMatch(select('#agentBody').innerHTML,/private|bot-group-member/)
     if(mode==='graph'){
       assert.ok(hits.every(row=>row.querySelector('image').getAttribute('href')===blue))
-      const gRoot=hits.find(row=>row.dataset.tip.includes(main.name))
+      const gRoot=hits.find(row=>row.dataset.tip.startsWith('乙 ·'))
+      assert.ok(gRoot)
+      assert.doesNotMatch(select('#agentBody').innerHTML,/主会话 [a-f0-9]{6}|子智能体 [a-f0-9]{6}/)
       assert.equal(selectAll('.g-edge[data-from="'+gRoot.dataset.graphNode+'"]').length,2)
       assert.equal(select('.g-node[data-node-kind="coordinator"]'),null)
     }else{

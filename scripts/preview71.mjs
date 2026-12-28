@@ -9,7 +9,7 @@ import {previewFixture} from '../tests/fixtures/board71.mjs'
 const dest=resolve(process.argv[2]||'dist/preview71')
 const commit=execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim()
 const empty={size:2,count:0,unlinked:0,tasks:0,completed:0}
-const sampleOptions=[{}, {id:'studio',room:true,size:4,count:9,unlinked:3,tasks:8,completed:4},
+const sampleOptions=[{},{...empty,id:'collaboration',size:6},{...empty,id:'dispatch',size:4,tasks:16}, {id:'studio',room:true,size:4,count:9,unlinked:3,tasks:8,completed:4},
   {id:'practice',...empty},{id:'ambiguous',...empty},{id:'blank',...empty},{id:'mixed',room:true,size:3,count:5,unlinked:4,tasks:4,completed:1}]
 // Node's synchronous SHA-256 is unavailable in a browser. Precompute the synthetic inputs only.
 const digests={}
@@ -24,6 +24,7 @@ for(const options of sampleOptions){
   for(const [i,c] of chats.entries()){
     digest(project.id,bots[c.botIndex??i].id,c.id)
     const id='observed-'+digest(c.id).slice(0,24)
+    digest('seat-'+i)
     for(const child of root.children)digest(id,child.id)
     if(c.groupId){
       digest(c.groupId)
@@ -58,6 +59,24 @@ const adapter=await build({stdin:{contents:`
     document.getElementById('refresh').click()
   }
   const projects=samples.map(s=>s.project)
+  const avatars=new Map()
+  for(const sample of samples.filter(s=>['collaboration','dispatch'].includes(s.project.id))){
+    sample.bots.forEach((b,i)=>{
+      const canvas=document.createElement('canvas')
+      canvas.width=canvas.height=96
+      const ctx=canvas.getContext('2d')
+      const color=['#00735c','#215ac4','#7641ad','#a94d17','#315867','#167c92'][i]
+      ctx.fillStyle=color+'26';ctx.fillRect(0,0,96,96)
+      ctx.fillStyle=color
+      ctx.beginPath();ctx.roundRect(12,24,72,53,24);ctx.fill()
+      ctx.fillRect(46,12,5,21)
+      ctx.beginPath();ctx.arc(49,14,6,0,2*Math.PI);ctx.fill()
+      ctx.fillStyle='#112538'
+      ctx.beginPath();ctx.roundRect(21,33,54,34,15);ctx.fill()
+      ctx.fillStyle='#ffffff';ctx.fillRect(34,43,6,12);ctx.fillRect(56,43,6,12)
+      avatars.set(b.id,canvas.toDataURL())
+    })
+  }
   const theme=matchMedia('(prefers-color-scheme: dark)')
   const paint=()=>document.documentElement.classList.toggle('dark',theme.matches)
   paint()
@@ -66,15 +85,17 @@ const adapter=await build({stdin:{contents:`
     storage:samples[0].storage,
     plugin:{async request(op,args){
       if(op==='projects')return {projects,focused:projects[0].id}
-      if(op==='avatar')return null
+      if(op==='avatar')return avatars.get(args.botId)||null
       const s=samples.find(s=>s.project.id===args.id)
       if(op==='board'){
+        document.getElementById('demo-collaboration').hidden=s.project.id!=='collaboration'
         document.getElementById('demo-practice').hidden=s!==practice
         document.getElementById('demo-mixed').hidden=s.project.id!=='mixed'
         document.getElementById('demo-ambiguous').hidden=s.project.id!=='ambiguous'
         return structuredClone(await s.board())
       }
       if(op==='findLinks')return s.find(args.lookup,args.groupName)
+      if(op==='previewLink')return s.review(args)
       if(op==='link')return s.edit(args)
       if(op==='organize')return s.organize(args)
       throw Error('离线模拟未连接共享服务')
@@ -94,6 +115,7 @@ const page=read('panel.html')
   .replace('<link rel="stylesheet" href="board.css">',()=>'<style>'+read('board.css')+'</style>')
   .replace('<header>','<header><small style="color:var(--warn);padding-top:6px;text-align:center">离线模拟 · 刷新页面复原 · '+commit.slice(0,10)+'</small>')
   .replace('<nav id="nav"','<div id="demo-practice" hidden><small>测试群名「春季排期组」「秋季排期组」</small><button id="demo-arrive" class="secondary">模拟两群新增</button></div>'+
+    '<div id="demo-collaboration" hidden><small>测试群名「设计协作组」「发布协作组」 · 事项 207</small></div>'+
     '<div id="demo-ambiguous" hidden><small>测试群名「重名演练组」，另一个成员缺少标题。</small></div>'+
     '<div id="demo-mixed" hidden><small>测试编号 102 可单独关联，103 属于其他项目，105 有冲突。</small></div><nav id="nav"')
   .replace('<script src="panel.js" defer></script>',()=>inline(adapter.outputFiles[0].text)+inline(read('panel.js')))

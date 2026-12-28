@@ -361,6 +361,8 @@ test('v0.3 ID 优先关联任务与会话，唯一标题回退标记为推断，
     attention:{requiresAction:true,categories:['approval_needed']},nextAction:'approve'
   })
   f.bots=[{id:'b1',name:'父会话',agent:'codex',kind:'codex',state:'paused',paused:true,specialty:'总控协调'}]
+  assert.equal(linkBoard(f).parents[0].paused,undefined,'同名不能提供协调方身份')
+  f.peopleMeta=new Map([['outer',{botId:'b1'}]])
   const b=linkBoard(f)
   const inferred=b.tasks.find(t=>t.id==='t1')!
   assert.equal(inferred.agentId,'kid')

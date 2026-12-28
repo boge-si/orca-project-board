@@ -1,4 +1,5 @@
 import {execFile} from 'node:child_process'
+import {traceOwners} from './identity.ts'
 import {groupSession,observedId,resolveSources,type ItemSource,type Member,type TreeEvidence,type LinkRequest} from './sources.ts'
 export type {LinkRequest,LinkOption} from './sources.ts'
 import {promisify} from 'node:util'
@@ -178,10 +179,14 @@ function observedChildren(row:Row,parent:Agent):Agent[]{
     const id=observedId(parent.id,key)
     const model=publicToken(child.model)
     // Keep project ownership on the parent so the panel can distinguish it from the child's own ID.
-    const botId=botIdentity(child).botId||(parent.source==='group-chat'?parent.botId:undefined)
+    const own=botIdentity(child).botId
+    const conflict=!!(own&&child.botOwner?.botId&&own!==child.botOwner.botId)
+    const botId=own||(parent.source==='group-chat'?parent.botId:undefined)
     return [{id,parent:parent.id,name:'子智能体 '+id.slice(-6),provider:parent.provider,
       session:'',job:'',workspace:parent.workspace,state:child.state,updated:timestamp(child.observedAt),
-      ...(parent.source?{source:parent.source}:{}),...(botId?{botId}:{}),...(model?{model}:{})}]
+      ...(parent.source?{source:parent.source}:{}),...(botId?{botId}:{}),
+      ...(conflict?{ownerSource:'归属冲突' as const}:botId&&!own?{ownerSource:'来自主会话' as const}:{}),
+      ...(model?{model}:{})}]
   })
 }
 
@@ -355,7 +360,7 @@ export function parseStage(raw:Row|undefined):string{
   return ''
 }
 
-export async function fetchAssignments(cliFn:(...args:string[])=>Promise<Row>=cli,maxPages=MAX_PAGES){
+export async function fetchAssignments(cliFn:(...args:string[])=>Promise<Row>=cli,maxPages=MAX_PAGES,live?:Set<string>){
   return paginate<Assignment>(
     cursor=>cliFn('orchestration','worker-list','--full','--limit','100',...(cursor?['--cursor',cursor]:[])),
     data=>{
@@ -368,6 +373,7 @@ export async function fetchAssignments(cliFn:(...args:string[])=>Promise<Row>=cl
           agent:text(p?.provider?.id),model:text(p?.provider?.model),
           state:text(p?.outcome)||text(row.workerState)||'unknown'
         }
+        if(row.dispatchStatus==='dispatched'||row.terminalState==='active'||row.workerState==='ready')live?.add(entry.id)
         const terminalHandle=text(row.agentTerminalHandle)||text(row.resource?.terminalHandle)
         if(terminalHandle) entry.terminalHandle=terminalHandle
         const sessionId=text(row.orcaSessionId)||text(p?.sessionId)
@@ -552,6 +558,31 @@ async function captureSlot<T>(label:string,fn:()=>Promise<T>,fallback:T):Promise
   }
 }
 
+type Resolved=ReturnType<typeof resolveSources>
+function sourceImpact(before:Resolved,after:Resolved,batch:string[],agents:Agent[],observations:(r:Resolved)=>Agent[],bots:BotInfo[]){
+  const ids=batch.map(key=>key.replace(/^auto-/,'')),targets=new Set(ids.flatMap(k=>before.targets.get(k)||[]))
+  const affected=(r:Resolved)=>[...r.visible].filter(([key,item])=>ids.includes(key)||
+    (!ids[0].startsWith('item-')&&targets.has(item.bot)))
+  const current=affected(before),next=affected(after)
+  const registered=new Set(bots.map(b=>b.id))
+  const describe=([key,row]:typeof current[number])=>({key,number:row.number,title:row.title})
+  const people=(r:Resolved)=>new Set([...agents,...observations(r)].map(a=>
+    a.ownerSource==='归属冲突'?'':a.botId||a.ownerId).filter(id=>id&&registered.has(id)))
+  const labels=[...before.choices,...before.links,...before.hiddenLinks,...before.autoLinks]
+  return {
+    names:batch.flatMap(key=>{
+      const row=labels.find(o=>o.key===key)
+      return row?[row.label,...[...row.roster||[]].sort()]:['来源待核实']
+    }),
+    added:next.filter(([k])=>!before.visible.has(k)).map(describe),
+    removed:current.filter(([k])=>!after.visible.has(k)).map(describe),
+    kept:next.filter(([k])=>before.visible.has(k)).map(describe),
+    bots:people(after).size-people(before).size,
+    sessions:after.selectedMembers.size-before.selectedMembers.size,
+    followed:after.coverage.followed-before.coverage.followed
+  }
+}
+
 export async function collect(
   project:Project,
   deps:{
@@ -559,6 +590,7 @@ export async function collect(
     gitFn?:(w:Space,base:string)=>Promise<GitInfo>
     links?:LinkRequest
     lookupOnly?:boolean
+    proposal?:{keys:string[];hidden:string[];batch:string[]}
     groupName?:string
     onBotHomes?:(homes:string[])=>void
   }={}
@@ -569,12 +601,13 @@ export async function collect(
   const now=()=>Date.now()
   const modules:ModuleMap={}
 
+  const liveDispatches=new Set<string>()
   let botListPartial=false
   // Independent slots prevent completion-order races from altering module partial/updatedAt state.
   const [state,agentsSlot,workersSlot,botsSlot,runsSlot]=await Promise.all([
     cliFn('worktree','ps','--limit','10000'),
     captureSlot('父会话',async()=>rows((await cliFn('agent','list')).agents),[] as Row[]),
-    captureSlot('派发',()=>fetchAssignments(cliFn),{items:[] as Assignment[],incomplete:false}),
+    captureSlot('派发',()=>fetchAssignments(cliFn,MAX_PAGES,liveDispatches),{items:[] as Assignment[],incomplete:false}),
     captureSlot('机器人',async()=>{
       const data=await cliFn('bot','list')
       const bots=parseBots(data)
@@ -603,13 +636,17 @@ export async function collect(
   if(!botsSlot.ok&&botsSlot.error) warnings.push(botsSlot.error)
 
   if(botListPartial)warnings.push('机器人清单不完整')
-  const local:Row[]=worktrees.filter(w=>!w.hostId||w.hostId==='local').map(w=>({...w}))
-  // agent list may report a chat the compact worktree snapshot omitted.
+  const local:Row[]=worktrees.filter(w=>!w.hostId||w.hostId==='local').map(w=>({...w,agents:list(w.agents)}))
+  // Only join a missing live executor when the host identifies both session and project workspace.
+  // Restrict the projection to observation fields, without copying conversation titles.
   for(const a of agentsSlot.value){
-    if(!groupSession(text(a.orcaSessionId))||!a.worktreeId||a.kind==='terminal'||(a.hostId&&a.hostId!=='local'))continue
+    const group=groupSession(text(a.orcaSessionId))
+    if(!a.orcaSessionId||!a.worktreeId||a.kind==='terminal'||(a.hostId&&a.hostId!=='local'))continue
     const tree=local.find(w=>w.worktreeId===a.worktreeId)
     if(!tree||list(tree.agents).some(row=>row.orcaSessionId===a.orcaSessionId))continue
-    tree.agents=[...list(tree.agents),{orcaSessionId:a.orcaSessionId,paneKey:a.paneKey,agentType:a.agent,
+    if(!group&&(!deps.links||tree.repoId!==project.id||!activeOrWaiting(a)))continue
+    tree.agents=[...list(tree.agents),{orcaSessionId:a.orcaSessionId,paneKey:a.paneKey,agentType:publicToken(a.agent)||publicToken(a.agentType),
+      ...(!group?{parentPaneKey:a.parentPaneKey,taskId:a.taskId,dispatchId:a.dispatchId}:{}),
       state:a.state,updatedAt:a.updatedAt,...botIdentity(a)}]
   }
   deps.onBotHomes?.(local.filter(w=>w.botHome===true&&w.workspaceKind==='folder-workspace')
@@ -631,7 +668,7 @@ export async function collect(
     (!a.hostId||a.hostId==='local')&&!foreignTrees.has(a.worktreeId))
   const people=new Map<string,string>(peopleRows.filter(a=>a.title).map(a=>[a.paneKey,a.title]))
   const peopleMeta=new Map<string,Partial<ParentInfo>>(peopleRows.map(a=>[a.paneKey,{
-    ...botIdentity(a),
+    ...(!request||spaces.some(w=>w.id===a.worktreeId)?botIdentity(a):{}),
     kind:text(a.kind)||undefined,
     state:text(a.state)||undefined,
     updated:Number(a.updatedAt)||undefined
@@ -721,11 +758,19 @@ export async function collect(
   const choicesPartial=incomplete||botListPartial||!!request?.unavailable||!projectsSlot.ok||botsAnyFail||botItemsIncomplete||memberWarnings.length>0||
     !workersSlot.ok||workersSlot.value.incomplete
   const installationId=text(state.installationId)
-  const resolved=resolveSources({project,request,sources,members,bots:botsSlot.value,
-    assignments:workersSlot.value.items,trees:local.map(w=>treeEvidence(w,installationId)),complete:!incomplete&&!request?.unavailable,partial:choicesPartial})
+  const sourceInput={project,request,sources,members,bots:botsSlot.value,
+    assignments:workersSlot.value.items,trees:local.map(w=>treeEvidence(w,installationId)),complete:!incomplete&&!request?.unavailable,partial:choicesPartial}
+  const resolved=resolveSources(sourceInput)
   const input={project,spaces,people,peopleMeta,bots:botsSlot.value,assignments:dispatch,runs,items:resolved.automatic,
     tasks:batches.flatMap(b=>b.tasks),gates:batches.flatMap(b=>b.gates)}
+  if(request&&(!deps.lookupOnly||deps.proposal)){
+    await traceOwners({spaces,agents:agentsSlot.value,local,owners:resolved.eligibleOwners,dispatch,liveDispatches,
+      incomplete:choicesPartial,cliFn,parallel})
+  }
   const linked=linkBoard(input)
+  const proposal=deps.proposal
+  const impact=proposal?sourceImpact(resolved,resolveSources({...sourceInput,request:{...request,keys:proposal.keys,hidden:proposal.hidden}}),
+    proposal.batch,linked.agents,r=>groupChats(local,project.id,!incomplete,installationId,r.selectedMembers).agents,botsSlot.value):undefined
   const chats=groupChats(local,project.id,!incomplete,installationId,request?resolved.selectedMembers:undefined)
   const groupPanes=new Set(local.flatMap(w=>list(w.agents).filter(a=>groupSession(text(a.orcaSessionId))).map(a=>a.paneKey)))
   for(const a of linked.agents){
@@ -746,6 +791,7 @@ export async function collect(
   const degraded=uniqueWarnings.length>0||Object.values(modules).some(m=>m&&(!m.ok||m.partial))
   return {
     ...linked,
+    ...(impact?{impact}:{}),
     links:resolved.links,choices:resolved.choices,itemSources:resolved.itemSources,agentSources:resolved.agentSources,
     choicesPartial,ambiguous:resolved.ambiguous,autoLinks:resolved.autoLinks,hiddenLinks:resolved.hiddenLinks,coverage:resolved.coverage,
     trees,

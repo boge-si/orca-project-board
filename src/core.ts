@@ -12,6 +12,8 @@ export type Agent = {
   source?:'group-chat'
   historyOnly?:boolean
   botId?:string
+  ownerId?:string
+  ownerSource?:'来自主会话'|'派发来源'|'群聊父会话'|'归属冲突'
   address?:string
   dispatchId?:string
   taskId?:string
@@ -232,7 +234,6 @@ export function linkBoard(input:Inputs) {
 
   const taskIds=new Set(tasks.map(t=>t.id))
   const known=new Set(agents.map(a=>a.id))
-  const botByName=new Map(bots.map(b=>[b.name.toLowerCase(),b]))
   const botById=new Map(bots.map(b=>[b.id,b]))
   // Only build external parents backed by known agent-list / bot records; never fabricate active parents for missing IDs.
   const parents:ParentInfo[]=[...new Set(agents.map(a=>a.parent).filter(p=>p&&!known.has(p)))]
@@ -241,7 +242,7 @@ export function linkBoard(input:Inputs) {
       const matchedById=botById.get(id)
       const name=people.get(id)||matchedById?.name||'外部协调会话'
       const meta=peopleMeta?.get(id)
-      const matchedBot=meta?.botId?botById.get(meta.botId):matchedById||botByName.get(name.toLowerCase())
+      const matchedBot=meta?.botId?botById.get(meta.botId):matchedById
       const entry:ParentInfo={id,name}
       if(meta?.botId) entry.botId=meta.botId
       const kind=meta?.kind||matchedBot?.kind

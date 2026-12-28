@@ -2,16 +2,20 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="viewport" content="width=device-width,initial-scale=1, viewport-fit=cover">
   <title>项目看板</title>
   <link rel="stylesheet" href="board.css">
 </head>
 <body>
   <header>
-    <div class="brand"><span id="mark"></span>项目看板<span class="local">本机</span>
-      <span id="stamp" role="status">连接 Orca</span><button id="refresh" aria-label="刷新数据" title="刷新数据"></button>
+    <div class="brand"><span id="mark"></span>项目看板</div>
+    <div class="toolbar">
+      <div class="project"><select id="project" aria-label="切换项目" disabled><option>读取本机项目…</option></select><span id="chevron"></span></div>
+      <span id="stamp" role="status">连接 Orca</span>
+      <button id="top-links" data-op="links" data-id="" aria-label="管理关联"></button>
+      <button id="inbox" data-op="goto" data-id="todo" aria-label="待办与风险" title="待办与风险"></button>
+      <button id="refresh" aria-label="刷新数据" title="刷新数据"></button>
     </div>
-    <div class="project"><select id="project" aria-label="切换项目" disabled><option>读取本机项目…</option></select><span id="chevron"></span></div>
     <nav id="nav" aria-label="看板视图"></nav>
   </header>
   <div id="notice" role="status"></div>

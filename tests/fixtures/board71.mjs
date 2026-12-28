@@ -2,7 +2,7 @@
 import {collect} from '../../src/reader.ts'
 import {makeStages} from '../../src/core.ts'
 import {alerts} from '../../src/alerts.ts'
-import {changeLink, checkedChoices, lookupResult, storedLinks, saveOrganizedLayout, readStoredLayout} from '../../src/worker.ts'
+import {reviewLink, commitReviewedLink, changeLink, checkedChoices, lookupResult, storedLinks, saveOrganizedLayout, readStoredLayout} from '../../src/worker.ts'
 
 export function fixture({room=false, size=6, id='paper', count=16, unlinked=5, tasks=49, completed=45}={}){
   const project={id,name:room?'模拟 · 联合设计':'模拟 · 发布协作',remote:'github.com/example/'+id,path:'/sample/'+id,kind:'folder'}
@@ -36,11 +36,12 @@ export function fixture({room=false, size=6, id='paper', count=16, unlinked=5, t
     const [cmd,sub]=args, bot=args[args.indexOf('--bot')+1]
     if(cmd==='worktree')return state
     if(cmd==='project')return {projects:state.projects||[]}
-    if(cmd==='agent')return {agents:[]}
+    if(cmd==='agent')return {agents:state.agentRows||[]}
     if(cmd==='bot'&&sub==='list')return {bots}
     if(sub==='chats')return {chats:chats.filter((c,i)=>bots[c.botIndex??i].id===bot&&!c.absent)}
     if(sub==='item')return {items:items.filter(i=>i.owner.botId===bot)}
     if(sub==='worker-list')return {workers}
+    if(sub==='dispatch-show')return {dispatch:state.details?.find(d=>d.task_id===args.at(-1))}
     if(sub==='task-list')return {tasks:workers.map((w,i)=>({id:w.taskId,run_id:w.runId,dispatch_id:w.dispatchId,
       display_name:'工作包 '+(i+1),status:i<completed?'success':'pending',created_at:'2026-12-19 08:00:00'}))}
     if(sub==='run-list')return {runs:[{id:'r',objective:'模拟交付'}]}
@@ -65,9 +66,10 @@ export function fixture({room=false, size=6, id='paper', count=16, unlinked=5, t
   async function find(lookup,groupName){
     return lookupResult(id,lookup,await discover(lookup,groupName))
   }
-  const edit=async change=>changeLink(storage,project,{id,revision:(await storedLinks(storage,id)).revision,...change},
+  const review=async change=>reviewLink(storage,project,{id,revision:(await storedLinks(storage,id)).revision,...change},[project],cliFn)
+  const edit=async change=>change.review?commitReviewedLink(storage,project,{id,...change},[project],cliFn):changeLink(storage,project,{id,revision:(await storedLinks(storage,id)).revision,...change},
     async(lookup,groupName)=>checkedChoices(await discover(lookup,groupName)))
-  return {project,state,tree,root,bots,chats,items,join,add,workers,cliFn,storage,map,board,edit,read,find,organize}
+  return {project,state,tree,root,bots,chats,items,join,add,workers,cliFn,storage,map,board,edit,review,read,find,organize}
 }
 
 export function previewFixture(options){
@@ -88,6 +90,55 @@ export function previewFixture(options){
         row.title=(c.botIndex==null?'春季工作':'秋季工作')+' · '+row.number
       }
     }
+  }else if(project.id==='collaboration'){
+    project.name='模拟 · 项目看板升级'
+    const names=['统筹','开发','设计','产品','质量','文档']
+    const jobs=['梳理下一阶段计划','优化多群识别','调整看板信息层级']
+    const home=state.worktrees[1]
+    home.agents=[]
+    const now=Date.now()
+    for(const [i,bot] of bots.entries()){
+      bot.name=names[i]
+      chats[i].title=i===5?'设计协作组':'主项目组'
+      if(i<5)chats[i].repoId=project.id
+      if(i<3)home.agents.push({...f.root,paneKey:'parent-'+i,orcaSessionId:chats[i].id,
+        children:f.root.children.slice(0,2-i).map(c=>({...c,observedAt:now})),updatedAt:now})
+    }
+    chats.push({...chats[5],botIndex:5,title:'发布协作组',id:'bot-group-member-notes'})
+    for(const [i,title] of [...jobs,'梳理验收清单','核对设计清单','验证兼容性','编写快速入门','补充常见问题','整理发版说明'].entries()){
+      const row=f.add([0,1,2,0,3,4,5,5,5][i])
+      row.title=title
+      row.number=201+i
+      row.createdAt=now-10*86400000
+      row.updatedAt=now
+      if(i<3)row.status='in_progress'
+      else row.closedAt=now-([0,0,0,0,1,3,2,8,0][i])*86400000
+      if(i===8)row.chat.id=chats[6].id
+    }
+  }else if(project.id==='dispatch'){
+    project.name='模拟 · 跨会话派发'
+    delete tree.botOwner
+    const home=state.worktrees[1]
+    home.agents=[]
+    state.details=[]
+    state.agentRows=[]
+    bots.forEach((b,i)=>{
+      b.name=['调度','产品','技术','研发'][i]
+      home.agents.push({paneKey:'seat-'+i,orcaSessionId:chats[i].id,agentType:'codex',state:'working'})
+    })
+    workers.forEach((w,i)=>{
+      const index=(i*3+1)%bots.length
+      const agent={paneKey:'executor-'+i,orcaSessionId:'exec-'+i,agentType:'codex',state:'working',
+        displayName:'执行 '+(i+1),updatedAt:f.root.updatedAt}
+      if(i<8)agent.parentPaneKey='seat-'+index
+      if(i<4)agent.botId=bots[index].id
+      tree.agents.push(agent)
+      state.agentRows.push({...agent,worktreeId:tree.worktreeId})
+      w.dispatchStatus='dispatched'
+      w.agentTerminalHandle='terminal-'+i
+      state.details.push({task_id:w.taskId,id:w.dispatchId,run_id:w.runId,assignee_orca_session_id:agent.orcaSessionId,
+        assignee_pane_key:'host-pane-'+i,creator_orca_session_id:chats[index].id})
+    })
   }else if(project.id==='ambiguous'){
     project.name='模拟 · 重名与缺名'
     delete tree.botOwner

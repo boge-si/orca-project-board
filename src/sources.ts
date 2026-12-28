@@ -11,7 +11,7 @@ export type LinkRequest={
 }
 export type LinkOption={
   key:string;label:string;updated:number;count:number
-  scope?:string; number?:number; examples?:number[]; size?:number; unavailable?:boolean; roster?:string[]; disabled?:boolean; disabledReason?:string
+  scope?:string; number?:number; examples?:number[]; size?:number; unavailable?:boolean; roster?:string[]; records?:string[]; disabled?:boolean; disabledReason?:string
 }
 export type ItemSource={
   entry:Item;bot:string;uid:string;session:string;unscoped:boolean;projects:string[]
@@ -209,6 +209,8 @@ export function resolveSources(input:Input){
   const {seats,rooms,excluded}=sessionIndex(input,records)
   const full=new Map<string,Set<string>>(), participants=new Set<string>()
   const itemSources:Record<string,string>={}
+  const visible=new Map<string,{bot:string;title:string;number:number}>()
+  const targets=new Map<string,string[]>()
   const memberSources=new Map<string,Set<string>>()
   const byNumber=new Set(records.filter(r=>String(r.entry.number)===lookup&&
     (r.unscoped||(r.exact&&!hidden.has('auto-'+r.key)))).map(r=>r.session))
@@ -229,6 +231,7 @@ export function resolveSources(input:Input){
     const o=option(room.key,'群 '+observedId(id).slice(-6),'整群 · 含后续新成员与未归属事项',room.seats)
     o.size=room.seats.filter(s=>!s.closed).length
     o.roster=room.seats.map(s=>s.label)
+    targets.set(room.key,room.seats.map(s=>s.botId))
     if(room.seats.some(s=>review.blocked.has(s.botId)))o.disabled=true
     options.set(o.key,o)
     const inferred=room.projects.has(project.id)&&auto({...o,key:'auto-'+o.key,scope:'群项目标识 · 含新增成员和未归属事项'})
@@ -243,6 +246,7 @@ export function resolveSources(input:Input){
     if(seat.blocked)continue
     if(seat.mixed){mixed++;continue}
     const o=option(seat.key,seat.label,'仅本成员会话 · 含后续未归属事项',[seat])
+    targets.set(seat.key,[seat.botId])
     const scoped=seat.projects.includes(project.id)
     if((scoped||seat.direct)&&auto({...o,key:'auto-'+o.key,scope:scoped?'成员项目标识 · 含未归属事项':seat.direct+' · 仅主子会话'})){
       include(seat,scoped,scoped?'成员项目标识':seat.direct)
@@ -262,15 +266,19 @@ export function resolveSources(input:Input){
   for(const r of records){
     const {entry,session,key,bot}=r
     const seat=seats.get(session)
+    const workItem={bot,title:entry.title,number:entry.number}
+    targets.set(key,[bot])
     const item:LinkOption={key,label:(seat&&!seat.blocked?seat.label:entry.owner)+' · 事项 #'+entry.number,updated:entry.updated||entry.created,count:1,scope:'仅该事项'}
     if(r.exact){
       if(r.uid&&selected.has(key))options.set(key,{...item,scope:'仅该事项 · 另有自动依据'})
       if(!request||!r.uid||auto({...item,key:'auto-'+key,number:entry.number,scope:r.reason+' · 仅该事项'})){
         const id=r.uid?sourceKey('record','record',project.id,bot,r.uid):entry.id
+        visible.set(key,workItem)
         automatic.push({...entry,id,projectId:project.id})
         itemSources[id]=r.reason+(selected.has(key)?'、手动确认事项':'')
         if(seat&&!seat.blocked&&seat.botId===bot)participants.add(session)
       }else if(selected.has(key)){
+        visible.set(key,workItem)
         additions.push({...entry,id:'link-'+key,detail:''})
         itemSources['link-'+key]='手动确认事项'
       }
@@ -288,7 +296,15 @@ export function resolveSources(input:Input){
       }
       continue
     }
+    visible.set(key,workItem)
     additions.push({...entry,id:'link-'+key,detail:''})
+    if(seat){
+      const room=rooms.get(seat.room)
+      for(const k of [key,seat.key,room?.key]){
+        const option=k&&selected.has(k)?options.get(k):undefined
+        if(option)(option.records??=[]).push('#'+entry.number+' '+entry.title)
+      }
+    }
     const scopes=[...full.get(session)||[]]
     if(selected.has(key))scopes.push('手动确认事项')
     itemSources['link-'+key]=scopes.join('、')
@@ -307,7 +323,9 @@ export function resolveSources(input:Input){
   const coverage={members:selectedMembers.size,followed:full.size,pending,gap,mixed,conflicts,
     rooms:rooms.size,partial,blocked:excluded.size}
   const agentSources=Object.fromEntries([...memberSources].map(([id,labels])=>[observedId(id),[...labels].join('、')]))
-  return {automatic,additions,selectedMembers,work,links,itemSources,agentSources,choices:[...choices].map(k=>gaps.apply(options.get(k)!))
+  // Identity is useful even when this parent isn't a visible project row. It never widens coverage.
+  const eligibleOwners=new Map([...seats].filter(([,s])=>!s.blocked&&!s.mixed&&s.botId).map(([id,s])=>[id,s.botId]))
+  return {automatic,additions,selectedMembers,eligibleOwners,visible,targets,work,links,itemSources,agentSources,choices:[...choices].map(k=>gaps.apply(options.get(k)!))
       .sort((a,b)=>Number(b.key.startsWith('item-'))-Number(a.key.startsWith('item-'))),
     autoLinks:autoLinks.map(gaps.apply),hiddenLinks:[...hidden].map(k=>gaps.apply(suppressed.get(k)||missing(k))),coverage,ambiguous:review.ambiguous,
     missing:links.some(l=>l.unavailable)}

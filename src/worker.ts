@@ -334,7 +334,7 @@ export async function sourceRequest(storage:OrcaWorkerApi['storage'],project:Pro
   return {...await storedLinks(storage,project.id),peers,others,othersPartial,lookup}
 }
 
-type LinkEdit={id?:unknown;key?:unknown;keys?:unknown;remove?:unknown;revision?:unknown;lookup?:unknown;groupName?:unknown}
+type LinkEdit={id?:unknown;key?:unknown;keys?:unknown;remove?:unknown;revision?:unknown;lookup?:unknown;groupName?:unknown;review?:unknown}
 function groupQuery(edit:LinkEdit){
   if(edit.lookup!=='group')return
   if(typeof edit.groupName!=='string'||!edit.groupName.trim())throw Error('请输入完整群名')
@@ -348,37 +348,70 @@ function editKeys(edit:LinkEdit){
   throw Error('关联参数错误')
 }
 
+function transition(current:Links,edit:LinkEdit,batch:string[]){
+  if(current.revision!==edit.revision)throw Error('关联已变更，请刷新后重试')
+  const keys=new Set(current.keys),hidden=new Set(current.hidden)
+  const key=batch[0]
+  if(validAuto(key)){
+    if(edit.remove){
+      if(hidden.has(key))throw Error('该来源已停用')
+      hidden.add(key)
+    }else if(!hidden.delete(key))throw Error('该来源未停用，请刷新')
+  }else if(edit.remove){
+    if(!keys.delete(key))throw Error('关联已移除，请刷新')
+  }else{
+    if(batch.some(k=>keys.has(k)))throw Error('已关联，无需重复添加')
+    for(const k of batch)keys.add(k)
+  }
+  return {keys:[...keys],hidden:[...hidden],batch}
+}
+function checkBatch(batch:string[],found:LinkOption[]){
+  const choices=new Set(found.filter(o=>!o.disabled).map(o=>o.key))
+  if(batch.some(k=>!choices.has(k)))throw Error('来源已变化或不属于本项目，本次全部未保存，请重新核实')
+}
+
 export async function changeLink(storage:OrcaWorkerApi['storage'],p:Project,edit:LinkEdit,
-  discover:(lookup:string,groupName?:string)=>Promise<LinkOption[]>=async(lookup,groupName)=>{
-    const result=await collect(p,{links:await sourceRequest(storage,p,[p],lookup),lookupOnly:true,groupName})
-    return checkedChoices(result)
-  }){
+  discover?:(lookup:string,groupName?:string)=>Promise<LinkOption[]>,
+  verify?:(proposal:ReturnType<typeof transition>)=>Promise<void>){
   if(edit.id!==p.id||typeof edit.remove!=='boolean')throw Error('关联参数错误')
   const batch=editKeys(edit)
-  // A source can be considered in two projects at once. Recheck all choices under one lock, then write once.
   return withProjectLock('sources:all',async()=>{
     const current=await storedLinks(storage,p.id)
-    if(current.revision!==edit.revision)throw Error('关联已变更，请刷新后重试')
-    const keys=new Set(current.keys),hidden=new Set(current.hidden)
-    const key=batch[0]
-    if(validAuto(key)){
-      if(edit.remove){
-        if(hidden.has(key))throw Error('该来源已停用')
-        hidden.add(key)
-      }else if(!hidden.delete(key))throw Error('该来源未停用，请刷新')
-    }else if(edit.remove){
-      if(!keys.delete(key))throw Error('关联已移除，请刷新')
-    }else{
-      if(batch.some(k=>keys.has(k)))throw Error('已关联，无需重复添加')
-      const found=await discover(lookupKey(edit.lookup),groupQuery(edit))
-      const choices=new Set(found.filter(o=>!o.disabled).map(o=>o.key))
-      if(batch.some(k=>!choices.has(k)))throw Error('来源已变化或不属于本项目，本次全部未保存，请重新核实')
-      for(const k of batch)keys.add(k)
+    const proposal=transition(current,edit,batch)
+    if(verify)await verify(proposal)
+    else if(!edit.remove&&!validAuto(batch[0])){
+      const lookup=lookupKey(edit.lookup),groupName=groupQuery(edit)
+      checkBatch(batch,discover?await discover(lookup,groupName):
+        checkedChoices(await collect(p,{links:await sourceRequest(storage,p,[p],lookup),lookupOnly:true,groupName})))
     }
-    const next={revision:current.revision+1,keys:[...keys],...(hidden.size?{hidden:[...hidden]}:{})}
+    const next={revision:current.revision+1,keys:proposal.keys,...(proposal.hidden.length?{hidden:proposal.hidden}:{})}
     if((await storedLinks(storage,p.id)).revision!==current.revision)throw Error('关联已在其他窗口更新，请刷新')
     await storage.set(linksKey(p.id),next)
     return {revision:next.revision,count:batch.length}
+  })
+}
+
+// Compare the two source sets against one fetch. On confirmation re-read under
+// the writer lock, including other projects, so a changed plan is never committed.
+export async function reviewLink(storage:OrcaWorkerApi['storage'],p:Project,edit:LinkEdit,peers:Project[],
+  cliFn?:NonNullable<Parameters<typeof collect>[1]>['cliFn']){
+  if(edit.id!==p.id||typeof edit.remove!=='boolean')throw Error('关联参数错误')
+  const batch=editKeys(edit)
+  const lookup=edit.remove||validAuto(batch[0])?undefined:lookupKey(edit.lookup)
+  const links=await sourceRequest(storage,p,peers,lookup)
+  const proposal=transition(links,edit,batch)
+  const result=await collect(p,{links,lookupOnly:true,proposal,cliFn,groupName:groupQuery(edit)})
+  const choices=checkedChoices(result)
+  if(lookup)checkBatch(batch,choices)
+  const impact=result.impact!
+  return {id:p.id,impact,review:JSON.stringify([p.id,links.revision,batch,edit.remove,impact])}
+}
+
+export async function commitReviewedLink(storage:OrcaWorkerApi['storage'],p:Project,edit:LinkEdit,
+  peers:Project[],cliFn?:NonNullable<Parameters<typeof collect>[1]>['cliFn']){
+  return changeLink(storage,p,edit,undefined,async()=>{
+    const fresh=await reviewLink(storage,p,edit,peers,cliFn)
+    if(fresh.review!==edit.review)throw Error('影响范围已变化，本次全部未保存，请刷新后重新核对')
   })
 }
 
@@ -422,13 +455,13 @@ export default function activate(orca:OrcaWorkerApi){
     const links=await sourceRequest(orca.storage,p,projects,lookup)
     return lookupResult(p.id,lookup,await collect(p,{links,lookupOnly:true,groupName:groupQuery(req)}))
   })
+  orca.panels.handle('previewLink',async raw=>{
+    const req=(raw||{}) as LinkEdit
+    return reviewLink(orca.storage,await known(req.id),req,projects)
+  })
   orca.panels.handle('link',async raw=>{
     const req=(raw||{}) as LinkEdit
-    const p=await known(req.id)
-    return changeLink(orca.storage,p,req,async(lookup,groupName)=>{
-      const links=await sourceRequest(orca.storage,p,projects,lookup)
-      return checkedChoices(await collect(p,{links,lookupOnly:true,groupName}))
-    })
+    return commitReviewedLink(orca.storage,await known(req.id),req,projects)
   })
   orca.panels.handle('board',async(raw,context?:PanelRequestContext)=>{
     const req=raw&&typeof raw==='object'&&!Array.isArray(raw)?(raw as {id?:unknown}):{}
