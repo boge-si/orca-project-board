@@ -1,0 +1,82 @@
+// Offline adapter for the same source resolver, storage transactions and panel as the plugin.
+import {build} from 'esbuild'
+import {execFileSync} from 'node:child_process'
+import {mkdirSync,readFileSync,writeFileSync} from 'node:fs'
+import {resolve,join} from 'node:path'
+import {createHash} from 'node:crypto'
+import {fixture} from '../tests/fixtures/board71.mjs'
+
+const dest=resolve(process.argv[2]||'dist/preview71')
+const commit=execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim()
+const sampleOptions=[{}, {id:'studio',room:true,size:4,count:9,unlinked:3,tasks:8,completed:4}]
+// Node's synchronous SHA-256 is unavailable in a browser. Precompute the synthetic inputs only.
+const digests={}
+function digest(...parts){
+  const value=JSON.stringify(parts)
+  return digests[value]=createHash('sha256').update(value).digest('hex')
+}
+for(const options of sampleOptions){
+  const {project,bots,chats,items,root}=fixture(options)
+  for(const [i,c] of chats.entries()){
+    digest(project.id,bots[i].id,c.id)
+    const id='observed-'+digest(c.id).slice(0,24)
+    for(const child of root.children)digest(id,child.id)
+    if(c.groupId){
+      digest(c.groupId)
+      digest(project.id,c.groupId)
+    }
+  }
+  for(const item of items){
+    digest(project.id,item.owner.botId,item.uid)
+    digest('record',project.id,item.owner.botId,item.uid)
+  }
+}
+
+const offline={
+  'node:crypto':'const keys='+JSON.stringify(digests)+'; export const createHash=()=>({update:key=>({digest:()=>keys[key]})}); export const randomBytes=unavailable',
+  'node:child_process':'export const execFile=unavailable',
+  'node:util':'export const promisify=()=>unavailable',
+  'node:path':'export const win32={},join=unavailable,resolve=unavailable,isAbsolute=unavailable',
+  'node:os':'export const homedir=unavailable',
+  'node:fs':'export const existsSync=unavailable',
+  'node:fs/promises':'export const readFile=unavailable,writeFile=unavailable,lstat=unavailable,readdir=unavailable,mkdir=unavailable,rm=unavailable,rename=unavailable,stat=unavailable',
+  'node:zlib':'export const crc32=unavailable'
+}
+const adapter=await build({stdin:{contents:`
+  import {fixture} from './tests/fixtures/board71.mjs'
+  const samples=${JSON.stringify(sampleOptions)}.map(fixture)
+  const projects=samples.map(s=>s.project)
+  const theme=matchMedia('(prefers-color-scheme: dark)')
+  const paint=()=>document.documentElement.classList.toggle('dark',theme.matches)
+  paint()
+  theme.addEventListener('change',paint)
+  window.orca={
+    storage:samples[0].storage,
+    plugin:{async request(op,args){
+      if(op==='projects')return {projects,focused:projects[0].id}
+      if(op==='avatar')return null
+      const s=samples.find(s=>s.project.id===args.id)
+      if(op==='board')return structuredClone(await s.board())
+      if(op==='findLinks')return s.find(args.lookup)
+      if(op==='link')return s.edit(args)
+      if(op==='organize')return s.organize(args)
+      throw Error('离线模拟未连接共享服务')
+    }}
+  }
+`,resolveDir:process.cwd()},bundle:true,platform:'browser',target:'es2022',format:'iife',write:false,
+  plugins:[{name:'offline',setup(build){
+    build.onResolve({filter:/avatars\.ts$/},()=>({path:resolve('src/avatars.ts'),sideEffects:false}))
+    build.onResolve({filter:/^node:/},({path})=>({path,namespace:'offline'}))
+    build.onLoad({filter:/.*/,namespace:'offline'},({path})=>({
+      contents:'function unavailable(){throw Error("Offline")} '+offline[path]
+    }))
+  }}],minify:true})
+const read=f=>readFileSync(join('dist/project-board',f),'utf8')
+const inline=code=>'<script>'+code.replaceAll('</script','<\\/script')+'</script>'
+const page=read('panel.html')
+  .replace('<link rel="stylesheet" href="board.css">',()=>'<style>'+read('board.css')+'</style>')
+  .replace('<header>','<header><small style="color:var(--warn);padding-top:6px;text-align:center">离线模拟 · 刷新页面复原 · '+commit.slice(0,10)+'</small>')
+  .replace('<script src="panel.js" defer></script>',()=>inline(adapter.outputFiles[0].text)+inline(read('panel.js')))
+mkdirSync(dest,{recursive:true})
+writeFileSync(join(dest,'index.html'),page)
+console.log('Offline preview',commit,join(dest,'index.html'))

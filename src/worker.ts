@@ -1,5 +1,6 @@
 import type { OrcaWorkerApi, PanelRequestContext } from 'orca/worker'
 import { catalog, collect, parallel, recentProject } from './reader.ts'
+import type {LinkOption,LinkRequest} from './sources.ts'
 import { alerts } from './alerts.ts'
 import { createAvatarReader } from './avatars.ts'
 import { publishLayout, readSharedLayout, readSharedRaw, restoreSharedRaw } from './sharing.ts'
@@ -297,8 +298,9 @@ export async function inspectSharedHealth(
 }
 
 const linksKey=(id:string)=>'sources-'+encodeURIComponent(id)
-type Links={revision:number;keys:string[]}
-const validKey=(key:unknown):key is string=>typeof key==='string'&&/^(item|member)-[a-f0-9]{24}$/.test(key)
+type Links={revision:number;keys:string[];hidden?:string[]}
+const validKey=(k:unknown):k is string=>typeof k==='string'&&/^(item|member|room)-[a-f0-9]{24}$/.test(k)
+const validAuto=(k:unknown):k is string=>typeof k==='string'&&k.startsWith('auto-')&&validKey(k.slice(5))
 function lookupKey(value:unknown){
   if(typeof value!=='string'||!/^(members|[1-9]\d{0,14})$/.test(value))throw Error('请输入有效的事项编号')
   return value
@@ -307,31 +309,66 @@ function lookupKey(value:unknown){
 export async function storedLinks(storage:OrcaWorkerApi['storage'],id:string):Promise<Links>{
   const value=await storage.get(linksKey(id)) as Links|null
   if(value==null)return {revision:0,keys:[]}
-  if(!Number.isSafeInteger(value.revision)||value.revision<0||!Array.isArray(value.keys)||!value.keys.every(validKey))
+  if(!Number.isSafeInteger(value.revision)||value.revision<0||!Array.isArray(value.keys)||!value.keys.every(validKey)||
+    (value.hidden!==undefined&&(!Array.isArray(value.hidden)||!value.hidden.every(validAuto))))
     throw Error('关联记录无法识别，原记录已保留')
-  return {revision:value.revision,keys:[...new Set(value.keys)]}
+  return {revision:value.revision,keys:[...new Set(value.keys)],...(value.hidden?.length?{hidden:[...new Set(value.hidden)]}:{})}
 }
 
-type LinkEdit={id?:unknown;key?:unknown;remove?:unknown;revision?:unknown;lookup?:unknown}
+export async function sourceRequest(storage:OrcaWorkerApi['storage'],project:Project,peers:Project[],lookup?:string):Promise<LinkRequest&Links>{
+  const ids=new Set<string>()
+  const store=storage as typeof storage & {keys?:()=>Promise<string[]>}
+  if(store.keys){
+    for(const k of await store.keys())if(k.startsWith('sources-'))ids.add(decodeURIComponent(k.slice(8)))
+  }else for(const p of peers)ids.add(p.id)
+  ids.delete(project.id)
+  const others=new Map<string,Set<string>>()
+  let othersPartial=false
+  await parallel([...ids],async id=>{
+    try{
+      const {keys}=await storedLinks(storage,id)
+      if(keys.length)others.set(id,new Set(keys))
+    }catch{othersPartial=true}
+  })
+  return {...await storedLinks(storage,project.id),peers,others,othersPartial,lookup}
+}
+
+type LinkEdit={id?:unknown;key?:unknown;keys?:unknown;remove?:unknown;revision?:unknown;lookup?:unknown}
+function editKeys(edit:LinkEdit){
+  if(validAuto(edit.key)&&edit.keys===undefined)return [edit.key]
+  if(validKey(edit.key)&&edit.keys===undefined)return [edit.key]
+  if(!edit.remove&&edit.key===undefined&&edit.lookup==='members'&&Array.isArray(edit.keys)&&edit.keys.length&&
+    edit.keys.every(k=>validKey(k)&&k.startsWith('member-')))return [...new Set<string>(edit.keys)]
+  throw Error('关联参数错误')
+}
+
 export async function changeLink(storage:OrcaWorkerApi['storage'],p:Project,edit:LinkEdit,
-  discover=async(lookup:string)=>(await collect(p,{links:{keys:[],lookup}})).choices){
-  const {key,remove}=edit
-  if(edit.id!==p.id||!validKey(key)||typeof remove!=='boolean')throw Error('关联参数错误')
-  return withProjectLock(p.id,async()=>{
+  discover:(lookup:string)=>Promise<LinkOption[]>=async lookup=>(await collect(p,{links:{keys:[],lookup}})).choices){
+  if(edit.id!==p.id||typeof edit.remove!=='boolean')throw Error('关联参数错误')
+  const batch=editKeys(edit)
+  // A source can be considered in two projects at once. Recheck all choices under one lock, then write once.
+  return withProjectLock('sources:all',async()=>{
     const current=await storedLinks(storage,p.id)
     if(current.revision!==edit.revision)throw Error('关联已变更，请刷新后重试')
-    const keys=new Set(current.keys)
-    if(remove){
+    const keys=new Set(current.keys),hidden=new Set(current.hidden)
+    const key=batch[0]
+    if(validAuto(key)){
+      if(edit.remove){
+        if(hidden.has(key))throw Error('该来源已停用')
+        hidden.add(key)
+      }else if(!hidden.delete(key))throw Error('该来源未停用，请刷新')
+    }else if(edit.remove){
       if(!keys.delete(key))throw Error('关联已移除，请刷新')
     }else{
-      if(keys.has(key))throw Error('已关联，无需重复添加')
-      const choices=await discover(lookupKey(edit.lookup))
-      if(!choices.some(o=>o.key===key))throw Error('来源已变化或不属于本项目，请重新核实')
-      keys.add(key)
+      if(batch.some(k=>keys.has(k)))throw Error('已关联，无需重复添加')
+      const choices=new Set((await discover(lookupKey(edit.lookup))).map(o=>o.key))
+      if(batch.some(k=>!choices.has(k)))throw Error('来源已变化或不属于本项目，本次全部未保存，请重新核实')
+      for(const k of batch)keys.add(k)
     }
-    const next={revision:current.revision+1,keys:[...keys]}
+    const next={revision:current.revision+1,keys:[...keys],...(hidden.size?{hidden:[...hidden]}:{})}
+    if((await storedLinks(storage,p.id)).revision!==current.revision)throw Error('关联已在其他窗口更新，请刷新')
     await storage.set(linksKey(p.id),next)
-    return {revision:next.revision}
+    return {revision:next.revision,count:batch.length}
   })
 }
 
@@ -360,19 +397,26 @@ export default function activate(orca:OrcaWorkerApi){
   orca.panels.handle('findLinks',async raw=>{
     const req=(raw||{}) as LinkEdit
     const p=await known(req.id)
-    const {choices,choicesPartial}=await collect(p,{links:{keys:[],lookup:lookupKey(req.lookup)}})
-    return {choices,partial:choicesPartial}
+    const links=await sourceRequest(orca.storage,p,projects,lookupKey(req.lookup))
+    const {choices,choicesPartial}=await collect(p,{links,lookupOnly:true})
+    return {id:p.id,choices,partial:choicesPartial}
   })
   orca.panels.handle('link',async raw=>{
     const req=(raw||{}) as LinkEdit
-    return changeLink(orca.storage,await known(req.id),req)
+    const p=await known(req.id)
+    return changeLink(orca.storage,p,req,async lookup=>{
+      const links=await sourceRequest(orca.storage,p,projects,lookup)
+      const result=await collect(p,{links,lookupOnly:true})
+      if(result.choicesPartial)throw Error('来源读取不完整，本次全部未保存，请刷新后重试')
+      return result.choices
+    })
   })
   orca.panels.handle('board',async(raw,context?:PanelRequestContext)=>{
     const req=raw&&typeof raw==='object'&&!Array.isArray(raw)?(raw as {id?:unknown}):{}
     const p=await known(req.id)
     if(context?.signal?.aborted) throw Object.assign(new Error('请求已取消'),{code:'cancelled'})
-    const links=await storedLinks(orca.storage,p.id).catch(()=>null)
-    const board=await collect(p,{links:links??{keys:[]},onBotHomes:homes=>{avatar=createAvatarReader(homes)}})
+    const links=await sourceRequest(orca.storage,p,projects).catch(()=>null)
+    const board=await collect(p,{links:links??{keys:[],unavailable:true},onBotHomes:homes=>{avatar=createAvatarReader(homes)}})
     if(!links)board.warnings.push('关联记录读取失败，已保留原数据')
     const [hist,stored,share]=await Promise.all([
       history(orca,board,context?.signal),

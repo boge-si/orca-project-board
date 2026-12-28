@@ -567,7 +567,21 @@ function overviewList(id){
     title('进行中事项 · '+active.length)+active.map(s=>stageRow(s)).join('')+
     title('进行中派发 · '+tasks.length)+tasks.map(taskRow).join('')
 }
-const linkButton=()=>btn('links','','管理关联'+((data.links||[]).length?' · '+data.links.length:''),'secondary')
+const linkButton=()=>btn('links','','管理关联'+(data.links?.length?' · '+data.links.length:''),'secondary')
+function sourceSummary(){
+  const c=data.coverage
+  if(!c)return '<div class="source-bar">'+linkButton()+'</div>'
+  const count=c.pending||c.gap
+  const message=c.partial?'部分来源读取不全，当前只统计可核实的记录。':
+    c.mixed?'部分来源涉及其他项目，请按事项编号核对。':
+    c.gap?'本机另有 '+c.gap+' 条未归属事项，需核对项目。':
+    count?'可核对其他成员会话，确认后跟进该会话的新事项。':
+    c.members?'仅统计能确认归属的记录，运行状态以实时观测为准。':'暂无已确认的群成员，可按事项编号查找。'
+  const cta=count?btn('links','pending','待核对'+(c.pending?' · '+c.pending+' 个会话':''),'primary'):''
+  return '<section class="source-summary"><div class="fill"><b>'+icon('agent')+'群成员会话 '+c.members+
+    '</b><span>跟进新事项 '+c.followed+'</span><small>'+esc(message)+'</small></div>'+
+    '<div class="source-actions">'+cta+linkButton()+'</div></section>'
+}
 function workToday(){
   const {delivered,running,active,tasks}=overviewRows()
   const work=active.slice(0,2).map(s=>stageRow(s)).join('')+
@@ -575,10 +589,10 @@ function workToday(){
   return '<div class="columns"><section>'+title('运行中',btn('overview','running','查看全部'+icon('right')))+
     hint(running.length+' 个会话 · '+active.length+' 项事项 · '+tasks.length+' 条派发')+
     (work||tasks.slice(0,2).map(taskRow).join('')||hint('暂无已确认的进行中记录。'))+'</section>'+
-    '<section>'+title('今日项目交付',linkButton())+
+    '<section>'+title('今日项目交付',data.coverage?'':linkButton())+
     (delivered.slice(0,3).map(s=>stageRow(s)).join('')||hint('暂无今天完成、关闭或验收的项目记录。'))+
     (delivered.length>3?btn('overview','delivered','全部 '+delivered.length+' 项'+icon('right')):'')+
-    hint('仅统计已关联的事项与本地里程碑。群内工作可能未关联，可用事项编号补充。')+'</section></div>'
+    hint('仅统计已关联的事项与本地里程碑，可按事项编号补充。')+'</section></div>'
 }
 function versionHints(){
   const rows=data.trees.flatMap(w=>{
@@ -747,7 +761,7 @@ function home(){
   const tasks='<section>'+title('近期任务',more('task'))+
     (sorted.slice(0,4).map(taskRow).join('')||empty(orchFail?'编排任务读取失败，请点击重试':'暂无与项目关联的派发',orchFail?'alert':'task'))+'</section>'
   const team='<section>'+title('协作概况',more('agent'))+agentSummary()+usageSummary()+'</section>'
-  const intro=hero()+workToday()+progressSummary()
+  const intro=hero()+(data.coverage?sourceSummary():'')+workToday()+progressSummary()
   if(stackedHome?.matches)return intro+stages+tasks+deliverySummary()+team+versionHints()
   return intro+'<div class="columns"><div>'+stages+team+'</div><div>'+tasks+deliverySummary()+versionHints()+'</div></div>'
 }
@@ -758,7 +772,7 @@ function agentSummary(){
   const live=all.filter(isLiveAgent).length
   const history=all.filter(a=>a.historyOnly).length
   return '<div class="agent-summary"><strong>'+live+' 运行中</strong><span>'+ended+' 已结束</span>'+(history?'<span>'+history+' 历史</span>':'')+'<span>'+all.length+' 个会话</span></div>'+
-    hint('按本项目可确认的会话统计。群聊需逐个成员关联，未观测到运行不代表离线。')
+    hint('运行数包含可观测的主子会话。仅有历史记录时，当前状态未知。')
 }
 function historyScopeNotes(){
   const notes=[]
@@ -1333,7 +1347,7 @@ function agents(){
     btn('agent-view','graph','关系图',agentView==='graph'?'chosen':'')+
     btn('agent-view','cards','卡片',agentView==='cards'?'chosen':'')+
   '</div>'
-  return '<div class="source-bar">'+linkButton()+'<small>群成员按会话逐一关联</small></div><div class="agent-filter-bar">'+title('智能体协作',toggle)+agentSummary()+
+  return sourceSummary()+'<div class="agent-filter-bar">'+title('智能体协作',toggle)+agentSummary()+
     '<div class="find">'+icon('search')+'<input type="search" id="agentQuery" aria-label="搜索智能体" placeholder="'+agentSearchHint()+'" value="'+esc(agentQuery)+'"></div>'+
     '<div class="chips">'+Object.entries(filterChoices).map(([k,v])=>btn('agent-filter',k,v,k===agentFilter?'chip chosen':'chip')).join('')+
       (res.hasFilters?btn('agent-clear-filters','','清除筛选','link'):'')+'</div>'+
@@ -1539,7 +1553,7 @@ const description=text=>text?'<p class="note">'+esc(text)+'</p>':''
 const related=tasks=>tasks.map(taskRow).join('')||empty('未关联任务','task')
 function stageInfo(s){
   const stageTasks=s.tasks.map(taskById).filter(Boolean)
-  return title(s.origin,stageLabel(s))+eventDetails(s,true)+
+  return title(s.origin,stageLabel(s))+(data.itemSources?.[s.id]?hint('归属依据 · '+data.itemSources[s.id]):'')+eventDetails(s,true)+
     (s.outcome?title('事项结论')+description(s.outcome):'')+description(s.detail)+
     (s.editable?'':hint('事项状态单独记录，验收和发布需另行核对。'))+(s.editable?btn('edit',s.id,icon('edit')+'编辑本地里程碑','primary'):'')+
     title('关联任务','<small>'+countDone(stageTasks)+' / '+stageTasks.length+' 已完成</small>')+related(stageTasks)
@@ -1574,7 +1588,7 @@ function agentInfo(a){
   const children=data.agents.filter(other=>other.parent===a.id&&other.id!==a.id), jobs=jobsFor(a)
   const tel=cohesiveTelemetry(a), model=tel.model||'未记录', dur=elapsed(a.stateStartedAt), reason=attentionText(a), liveInfo=describeLiveness(a)
   return '<dl>'+(hasAgentState(a.state)?line('工作状态',badge(a.state)):'')+
-    (a.source==='group-chat'?line('来源',word(['群聊关联',owner.bot?.name])):owner.bot?field(owner.role,owner.bot.name):'')+
+    (a.source==='group-chat'?line('来源',word(['群聊关联',owner.bot?.name,data.agentSources?.[a.parent||a.id]])):owner.bot?field(owner.role,owner.bot.name):'')+
     (a.historyOnly?field('记录类型','历史会话'):'')+
     field('当前工作',tel.job?.name||a.job||'未记录')+
     (liveInfo?field('连接/活跃观测',liveInfo.text+(liveInfo.detail?'（'+liveInfo.detail+'）':'')):'')+
@@ -1615,22 +1629,53 @@ function treeInfo(w){
 }
 function linkManager(){
   if(data.linkRevision==null)return hint('关联存储暂不可用，请刷新重试。')
-  return hint('只影响「'+data.project.name+'」本机看板。不改原记录，不展示聊天正文，不向 MCP 共享手动关联。')+
-    title('已手动关联 · '+data.links.length)+
-    (data.links.map(o=>linkOption(o,true)).join('')||hint('尚未手动关联来源，已有自动关联仍然保留。'))+
-    title('添加来源')+
-    hint('按事项编号查找，可单独关联该事项或选择对应的群成员会话。同一群的每个 Bot 都有独立会话，需逐一关联。')+
+  const c=data.coverage
+  const warning=c?.mixed?'发现多项目来源，已暂停相应整群和成员范围。请按编号只选本项目事项。':''
+  return hint('仅影响「'+data.project.name+'」本机看板。手动关联不进入共享或 MCP。')+
+    (warning?'<div class="audit-note">'+esc(warning)+'</div>':'')+
+    (c?.conflicts?hint('有 '+c.conflicts+' 条事项归属冲突，已排除。'):'')+
     '<div class="link-search"><input id="item-number" inputmode="numeric" placeholder="事项编号" aria-label="事项编号">'+
-    btn('lookup','item','查找','primary')+btn('lookup','members','列出群成员','secondary')+'</div>'+
-    hint('关联成员会展示该会话、可观测的子会话及未归属事项，包括后续新增。若同一会话涉及多个项目，请按事项逐条关联。')+
-    '<div id="link-results" role="status"></div>'
+    btn('lookup','item','查找','secondary')+btn('lookup','members','核对群成员','primary')+'</div>'+
+    hint('多项目共用会话时，只关联单个事项。成员短码用于区分同名来源。')+
+    '<div id="link-results" role="status"></div>'+
+    title('已手动关联 · '+data.links.length)+
+    (data.links.map(o=>linkOption(o,'linked')).join('')||hint('尚未手动关联来源。'))+
+    sourceList('自动显示',data.autoLinks,'linked')+sourceList('已停用的自动来源',data.hiddenLinks,'hidden')
 }
-function linkOption(o,linked){
-  const member=o.key.startsWith('member-')
-  const text=member?'整个成员会话 · '+o.count+' 项':'仅该事项'
-  const already=data.links.some(x=>x.key===o.key)
-  const action=linked?btn('remove-link',o.key,'解绑','secondary'):already?'<small>已关联</small>':btn('add-link',o.key,member?'关联成员':'关联事项','secondary')
-  return '<div class="link-option"><div><b>'+esc(o.label)+'</b><small>'+text+(o.updated?' · 更新 '+updateTime(o.updated):'')+'</small></div>'+action+'</div>'
+function sourceList(name,rows,mode){
+  if(!rows?.length)return ''
+  return '<details class="original"'+(mode==='hidden'?' open':'')+'><summary>'+esc(name)+' · '+rows.length+'</summary>'+
+    rows.map(o=>linkOption(o,mode)).join('')+'</details>'
+}
+function optionInfo(o){
+  const text=o.scope||(o.key.startsWith('member-')?'整个成员会话':'仅该事项')
+  const summary=o.unavailable?'暂不可核实，保留原设置':[
+    text,o.size!=null?o.size+' 个未关闭成员会话':'',o.examples?o.count+' 项未归属':'',
+    o.examples?.length?'事项 #'+o.examples.join('、#'):''
+  ].filter(Boolean).join(' · ')
+  return '<b>'+esc(o.label)+'</b><small>'+esc(summary)+(o.updated?' · 更新 '+updateTime(o.updated):'')+'</small>'+
+    (o.roster?'<small>'+esc(o.roster.join('，'))+'</small>':'')
+}
+function linkOption(o,mode){
+  const room=o.key.startsWith('room-'),member=o.key.startsWith('member-')
+  const action=mode==='hidden'?btn('restore-link',o.key,'恢复自动显示','secondary'):
+    mode==='linked'?btn('remove-link',o.key,o.key.startsWith('auto-')?'停用':'解绑','secondary'):
+    data.links.some(x=>x.key===o.key)?'<small>已关联</small>':
+    btn('add-link',o.key,room?'确认整群':member?'关联成员':'关联事项',room?'primary':'secondary')
+  return '<div class="link-option"><div>'+optionInfo(o)+'</div>'+action+'</div>'
+}
+function memberChoices(choices){
+  const rooms=choices.filter(o=>o.key.startsWith('room-'))
+  const members=choices.filter(o=>o.key.startsWith('member-'))
+  const roomInfo=rooms.length?title('可按稳定群标识确认')+rooms.map(o=>linkOption(o)).join(''):
+    hint(data.coverage?.rooms?'当前没有可整群确认的来源。':'宿主未提供统一群标识，新成员需另行确认。')
+  if(!members.length)return roomInfo
+  const picks=members.map(o=>'<label class="pick member-pick"><input type="checkbox" data-member="'+esc(o.key)+'"><span>'+
+    optionInfo(o)+'</span></label>').join('')
+  return roomInfo+title('选择成员会话 · '+members.length)+
+    hint('候选来自本机各项目。仅勾选确属本项目的会话，包含可观测子会话、历史及以后新增的未归属事项。')+
+    picks+'<div class="batch-bar"><span id="batch-count">已选 0 个会话</span>'+
+    '<button class="primary" disabled'+attr('add-members')+'>确认所选</button></div>'
 }
 async function findLinks(mode){
   const box=el('link-results'), projectId=activeProjectId
@@ -1643,8 +1688,13 @@ async function findLinks(mode){
   try{
     const result=await api('findLinks',{id:projectId,lookup})
     if(!sheet.open||box!==el('link-results')||projectId!==activeProjectId||token!==box.dataset.seq)return
-    box.innerHTML=(result.partial?hint('部分数据不可用，以下仅为已确认的来源。'):'')+
-      (result.choices.map(o=>linkOption(o,false)).join('')||hint('未找到可补充的来源。已自动归属、缺少稳定标识或存在其他项目关联的记录不会列出。'))
+    if(result.id&&result.id!==projectId){box.textContent='项目已变化，请重新查询。';return}
+    if(result.partial){
+      box.innerHTML=hint('来源读取不完整，已暂停新增关联。请刷新后重试。')+btn('reload-conflict','','刷新','secondary')
+      return
+    }
+    box.innerHTML=!result.choices.length?hint('没有可补充的来源。自动归属、已确认或有冲突的记录不会重复列出。'):
+      mode==='members'&&data.coverage?memberChoices(result.choices):result.choices.map(o=>linkOption(o)).join('')
   }catch{
     if(token===box.dataset.seq)box.textContent='无法查询候选来源，请重试。'
   }
@@ -1711,6 +1761,7 @@ function openDetail(op,id,back=false,triggerEl=null,presetFocusSelector=null){
     '</h2>'+small('close','','close','关闭')+'</div><div class="body">'+body+'<div id="saveError" role="alert"></div></div>'
   loadAvatars(sheet)
   if(!sheet.open)sheet.showModal()
+  if(op==='links'&&id==='pending'&&el('link-results'))findLinks('members')
   sheet.scrollTop=0
   if(el('name'))el('name').focus()
   else sheet.querySelector('.dialog-top button')?.focus()
@@ -1767,7 +1818,8 @@ async function save(layout,share=false,link=null){
   el('refresh').disabled=true
   sheet.setAttribute('aria-busy','true')
   try{
-    if(link)await api('link',{...link,id:targetId,revision:data.linkRevision})
+    let result
+    if(link)result=await api('link',{...link,id:targetId,revision:data.linkRevision})
     else if(share)await api('share',{id:targetId,enabled:!data.shared})
     else await api('organize',{id:targetId,layout,expectedRevision:data.layout?.revision??0})
     dirtyEdit=false
@@ -1778,11 +1830,17 @@ async function save(layout,share=false,link=null){
       view.innerHTML=empty('正在刷新项目关联…','refresh')
     }
     await loadBoard(false)
+    if(link&&targetId===activeProjectId){
+      const refreshed=data?.project.id===targetId&&data.linkRevision===result.revision
+      const text=link.keys?'已确认 '+result.count+' 个成员会话':link.remove?'已解除该来源':'已保存关联设置'
+      el('stamp').textContent=refreshed?text:'设置已保存，请刷新核对'
+    }
   }catch(err){
     if(targetId!==activeProjectId)return
     const msg=String(err?.message||'')
     if(link&&sheet.open){
-      el('saveError').innerHTML=esc(msg||'未能保存关联，请重试。')+' '+btn('reload-conflict','','刷新')
+      el('saveError').innerHTML=esc(msg||'保存结果未知，请刷新核对。')+' '+btn('reload-conflict','','刷新')
+      el('saveError').scrollIntoView?.({block:'nearest'})
       return
     }
     const isConflict=err?.code==='conflict'||/其他窗口|冲突/.test(msg)
@@ -1821,11 +1879,18 @@ async function handle(button,triggerEl=null){
   if(op==='unassigned')return go('task','free')
   if(op==='share')return save(null,true)
   if(op==='lookup')return findLinks(id)
+  if(op==='add-members'){
+    const keys=[...sheet.querySelectorAll('[data-member]:checked')].map(el=>el.dataset.member)
+    if(keys.length)return save(null,false,{keys,remove:false,lookup:'members'})
+    return
+  }
+  if(op==='restore-link')return save(null,false,{key:id,remove:false})
   if(op==='add-link')return save(null,false,{key:id,remove:false,lookup:el('link-results').dataset.lookup})
   if(op==='remove-link'){
     button.dataset.op='confirm-remove-link'
     button.textContent='确认解除'
-    button.insertAdjacentHTML('beforebegin',hint('仅解除此关联，不删除原群聊或原事项。其他关联仍生效。'))
+    button.insertAdjacentHTML('beforebegin',hint('仅解除此关联，不删除原群聊或原事项。其他来源仍生效。'+
+      (id.startsWith('auto-')?'刷新、重开仍停用，可手动恢复。':'')))
     return
   }
   if(op==='confirm-remove-link')return save(null,false,{key:id,remove:true})
@@ -1972,7 +2037,7 @@ async function loadBoard(reload=false,background=false){
     if(id!==activeProjectId){
       resetProjectState(id)
     }
-    if(!id){el('stamp').textContent='暂无项目';return}
+    if(!id){resetProjectState('');el('stamp').textContent='暂无项目';return}
     const next=await api('board',{id})
     if(token!==seq)return
     if(next.project?.id&&next.project.id!==id) return
@@ -2080,6 +2145,12 @@ document.addEventListener('focusout',event=>{
   }
 })
 document.addEventListener('input',event=>{
+  if(event.target.hasAttribute('data-member')){
+    const count=sheet.querySelectorAll('[data-member]:checked').length
+    el('batch-count').textContent='已选 '+count+' 个会话'
+    sheet.querySelector('[data-op=add-members]').disabled=!count
+    return
+  }
   if(event.target.id==='item-number'){
     const results=el('link-results')
     results.dataset.seq=String(Number(results.dataset.seq||0)+1)
@@ -2100,7 +2171,7 @@ document.addEventListener('change',event=>{
   }
   if(event.target.id==='agentProvider'){agentProvider=event.target.value;updateAgentBody();return}
   if(event.target.id==='agentTree'){agentTree=event.target.value;updateAgentBody();return}
-  if(sheet.open&&sheet.contains(event.target)&&event.target.id!=='item-number') dirtyEdit=true
+  if(sheet.open&&sheet.contains(event.target)&&event.target.id!=='item-number'&&!event.target.hasAttribute('data-member')) dirtyEdit=true
 })
 sheet.addEventListener('cancel',event=>{
   if(saving){event.preventDefault();return}

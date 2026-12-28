@@ -64,7 +64,7 @@ export type Task = {
   created:string; updated?:string; finished:string; current:string; parent:string
 }
 export type Item = {
-  id:string; number:number; owner:string; title:string; state:string; dispatches:string[]
+  id:string; number:number; owner:string; title:string; state:string; dispatches:string[]; projectId?:string
   urls:string[]; created:number; updated?:number; finished?:number; outcome?:string; detail:string
 }
 export type Gate = { task:string; title:string; state:string }
@@ -151,7 +151,7 @@ export function belongsTo(id:string, project:Project, spaces:Space[]) {
   return id.startsWith(project.id + '::') || spaces.some(w=>keyPath(w.id)===keyPath(id))
 }
 
-function sameRemote(url:string, project:Project) {
+export function sameRemote(url:string, project:Project) {
   if (!project.remote) return false
   try {
     const parsed = new URL(url)
@@ -171,9 +171,10 @@ export function linkBoard(input:Inputs) {
     if(!byTask.has(d.task)) byTask.set(d.task,[])
     byTask.get(d.task)!.push(d)
   }
-  const items=input.items.filter(i=>i.dispatches.some(k=>dispatches.has(k)) || i.urls.some(url=>sameRemote(url,project)))
+  const items=input.items.filter(i=>i.projectId?i.projectId===project.id:
+    i.dispatches.some(k=>dispatches.has(k))||i.urls.some(url=>sameRemote(url,project)))
     .sort((a,b)=>a.created-b.created)
-    .map(({dispatches:ids,urls,...item})=>({
+    .map(({dispatches:ids,urls,projectId,...item})=>({
       ...item, tasks:[...new Set(ids.map(id=>dispatches.get(id)?.task).filter((v):v is string=>!!v))]
     }))
   const agents=dedupeAgents(spaces.flatMap(w=>w.agents.map(a=>({...a}))))
@@ -349,6 +350,12 @@ export function makeStages(items:ReturnType<typeof linkBoard>['items'],tasks:Ret
     const ids=tasks.filter(t=>(local.get(t.id) || t.ownerIds.at(-1))===g.id).map(t=>t.id)
     return {...g,tasks:ids}
   })
-  const rank=(id:string)=>layout.order.indexOf(id)<0?Infinity:layout.order.indexOf(id)
-  return stages.sort((a,b)=>rank(a.id)-rank(b.id))
+  const rank=new Map(layout.order.map((id,index)=>[id,index]))
+  // Read the old display-name keys for ordering only. Membership never depends on these keys.
+  for(const item of items){
+    if(!item.id.startsWith('record-')||rank.has(item.id))continue
+    const index=rank.get('item-'+item.owner+'-'+item.number)
+    if(index!==undefined)rank.set(item.id,index)
+  }
+  return stages.sort((a,b)=>(rank.get(a.id)??Infinity)-(rank.get(b.id)??Infinity))
 }

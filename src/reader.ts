@@ -1,5 +1,6 @@
 import {execFile} from 'node:child_process'
-import {createHash} from 'node:crypto'
+import {groupSession,observedId,resolveSources,type ItemSource,type Member,type TreeEvidence,type LinkRequest} from './sources.ts'
+export type {LinkRequest,LinkOption} from './sources.ts'
 import {promisify} from 'node:util'
 import {existsSync} from 'node:fs'
 import {win32 as win32Path} from 'node:path'
@@ -151,8 +152,6 @@ function botIdentity(row:Row){
   return botId?{botId}:{}
 }
 
-const groupSession=(id:string)=>/^bot-group-member-[\w-]+$/.test(id)
-const observedId=(...keys:string[])=>'observed-'+createHash('sha256').update(JSON.stringify(keys)).digest('hex').slice(0,24)
 const publicToken=(v:unknown)=>/^[\w.+-]{1,100}$/.test(text(v))?text(v):''
 const timestamp=(v:unknown)=>typeof v==='number'&&v>0&&v<=8.64e15?v:0
 const activeOrWaiting=(row:Row)=>!row.interrupted&&(isActiveStatus(row.state)||
@@ -188,7 +187,7 @@ function observedChildren(row:Row,parent:Agent):Agent[]{
 
 // Resolve the whole local snapshot before narrowing to one repository. An empty owner
 // marks a conflicting or incomplete association, even if more matching trees follow.
-function groupChats(worktrees:Row[],projectId:string,complete:boolean,installationId:string,manual=new Map<string,Member>()){
+function groupChats(worktrees:Row[],projectId:string,complete:boolean,installationId:string,selected?:Map<string,Member>){
   const owners=new Map<string,string>()
   const sources=new Map<string,{row:Row;workspace:string}>()
   const aliases=new Map<string,string>()
@@ -217,18 +216,19 @@ function groupChats(worktrees:Row[],projectId:string,complete:boolean,installati
     }
   }
   const agents:Agent[]=[]
-  for(const [session,member] of manual){
+  for(const [session,member] of selected||[]){
     if(!owners.has(session))owners.set(session,member.botId)
     if(!sources.has(session))agents.push({id:observedId(session),source:'group-chat',parent:'',name:'主会话 '+observedId(session).slice(-6),
       provider:'',session:'',workspace:'',job:'',state:'unknown',updated:member.updated,botId:member.botId,historyOnly:true})
   }
   for(const [session,{row,workspace}] of sources){
+    const linked=selected?.get(session)
+    if(selected&&!linked)continue
     const owner=owners.get(session), explicit=botIdentity(row).botId
     if(!workspace&&(!owner||(explicit&&owner!==explicit))) continue
-    const linked=manual.get(session)
     const live=activeOrWaiting(row)
     if(!linked&&!live)continue
-    const historyOnly=!!linked&&(linked.closed||(!live&&!!timestamp(row.updatedAt)))
+    const historyOnly=!!linked&&(linked.closed||linked.evidenceOnly===true||!live)
     const state=live&&!historyOnly?row.state:'unknown'
     const id=observedId(session), botId=explicit||owner
     aliases.set(session,id)
@@ -236,7 +236,7 @@ function groupChats(worktrees:Row[],projectId:string,complete:boolean,installati
     const started=timestamp(row.stateStartedAt)||timestamp(row.mainAgent?.stateStartedAt)
     // Session titles, messages, tool input, child descriptions and folder paths stay out of the snapshot.
     const root:Agent={id,source:'group-chat',parent:'',name:'主会话 '+id.slice(-6),
-      provider:publicToken(row.agentType),session:'',workspace,job:'',state,updated:timestamp(row.updatedAt)||linked?.updated||0,
+      provider:publicToken(row.agentType),session:'',workspace,job:'',state,updated:linked?.evidenceOnly?0:timestamp(row.updatedAt)||linked?.updated||0,
       ...(historyOnly?{historyOnly:true}:{}),
       ...(botId?{botId}:{}),...(started&&!historyOnly?{stateStartedAt:started}:{})}
     agents.push(root)
@@ -316,8 +316,9 @@ function item(i:Row,owner:string):Item{
     ...(timestamp(i.updatedAt)?{updated:timestamp(i.updatedAt)}:{}),
     ...(timestamp(i.closedAt)?{finished:timestamp(i.closedAt)}:{}),
     ...(text(i.closeNote)?{outcome:text(i.closeNote).slice(0,380)}:{}),
-    dispatches:links.filter(l=>l.kind==='dispatch').flatMap(l=>[text(l.ref).replace(/^dispatch:/,''),text(l.latest)]).filter(Boolean),
-    urls:links.filter(l=>l.kind==='url'||l.kind==='pr').map(l=>text(l.ref||l.pr?.url)),
+    dispatches:links.filter(l=>l.kind==='dispatch').flatMap(l=>[text(l.ref),text(l.latest)])
+      .map(id=>id.replace(/^dispatch:/,'')).filter(Boolean),
+    urls:links.filter(l=>l.kind==='url'||l.kind==='pr').map(l=>text(l.pr?.url)||text(l.ref)),
     detail:(text(i.question?.text)||text(i.wait?.note)||text(i.doneMeans)||text(i.description)).slice(0,380)}
 }
 
@@ -403,100 +404,57 @@ export async function fetchRunList(cliFn:(...args:string[])=>Promise<Row>=cli,ma
   )
 }
 
-export type LinkRequest={keys:string[];lookup?:string}
-export type LinkOption={key:string;label:string;updated:number;count:number}
-type ItemSource={entry:Item;bot:string;uid:string;session:string;unscoped:boolean}
-type Member={session:string;botId:string;updated:number;closed:boolean}
+const projectIds=(r:Row)=>[text(r.repoId),text(r.projectId)].filter(Boolean)
+// A durable project may aggregate repositories. Only a unique mapping can establish a board identity.
+async function resolveProjectIds(cliFn:typeof cli,project:Project,members:Map<string,Member|null>,items:ItemSource[]){
+  const scopes=items.map(i=>i.projects)
+  for(const m of members.values())if(m)scopes.push(m.projects,m.roomProjects)
+  if(!scopes.some(ids=>ids.some(id=>id!==project.id)))return
+  const {projects}=await cliFn('project','list')
+  const aliases=new Set(rows(projects).filter(p=>p.sourceRepoIds?.length===1&&p.sourceRepoIds[0]===project.id)
+    .map(p=>text(p.id)))
+  for(const ids of scopes)for(let i=0;i<ids.length;i++)if(aliases.has(ids[i]))ids[i]=project.id
+}
 
-// A member session identifies one bot in one chat, never the whole room. No title or message is used.
+function treeEvidence(w:Row,installationId:string):TreeEvidence{
+  const owner=w.botOwner, origin=text(owner?.originChatSessionId)
+  const sessions=list(w.agents).filter(a=>a.kind!=='terminal'&&groupSession(text(a.orcaSessionId)))
+    .map(a=>({session:text(a.orcaSessionId),bot:botIdentity(a).botId||'',origin:false,invalid:false}))
+  if(groupSession(origin)){
+    const bot=text(owner.botId)
+    const invalid=!bot||!!(installationId&&owner.installationId&&owner.installationId!==installationId)
+    sessions.push({session:origin,bot,origin:true,invalid})
+  }
+  return {id:text(w.worktreeId),project:text(w.repoId),home:w.botHome===true&&w.workspaceKind==='folder-workspace',
+    sessions,itemUids:list(w.linkedItems).map(i=>text(i.uid)).filter(Boolean)}
+}
+
+// Retain identifiers and timestamps only. Legacy chat titles do not identify a room.
 async function memberIndex(bots:BotInfo[],cliFn:typeof cli,warnings:string[]){
   const index=new Map<string,Member|null>()
   await parallel(bots.filter(b=>b.id),async bot=>{
     try{
       const data=await cliFn('bot','chats','--bot',bot.id,'--all')
+      if(data.truncated||data.nextCursor||data.page?.hasMore)warnings.push('部分群成员清单不完整')
       for(const c of rows(data.chats)){
         const session=text(c.id)
         if(!groupSession(session)) continue
         const prev=index.get(session)
-        if(prev===null||(prev&&prev.botId!==bot.id)){index.set(session,null);continue}
-        index.set(session,{session,botId:bot.id,updated:timestamp(c.lastActivityAt),closed:c.closed===true})
+        const group=text(c.groupId)||text(c.group?.id)
+        const room=groupSession(group)?'':group
+        const invalid=(c.botId&&bot.id!==c.botId)||(c.groupId&&c.group?.id&&c.groupId!==c.group.id)
+        if(invalid||prev===null||(prev&&(prev.botId!==bot.id||prev.room!==room))){
+          index.set(session,null)
+          continue
+        }
+        const updated=timestamp(c.lastActivityAt)
+        index.set(session,{session,botId:bot.id,room,updated:Math.max(updated,prev?.updated||0),
+          closed:c.closed===true||!!prev?.closed,projects:[...projectIds(c),...prev?.projects||[]],
+          roomProjects:[text(c.groupProjectId),...projectIds(c.group||{}),...prev?.roomProjects||[]].filter(Boolean)})
       }
     }catch{warnings.push('部分群成员清单无法核实')}
   },2)
   return index
-}
-
-function resolveLinks(project:Project,request:LinkRequest,sources:ItemSource[],members:Map<string,Member|null>,
-  bots:BotInfo[],trees:Row[],complete:boolean,automatic:ReturnType<typeof linkBoard>['items']){
-  if(!request.lookup&&!request.keys.length)return {choices:[] as LinkOption[],links:[] as LinkOption[],items:[],
-    selectedMembers:new Map<string,Member>(),work:new Map<string,string[]>(),missing:false}
-  const options=new Map<string,LinkOption>(), selected=new Set(request.keys)
-  const added=new Map<string,ItemSource>()
-  const selectedMembers=new Map<string,Member>()
-  const auto=new Set(automatic.map(i=>i.id))
-  const lookup=request.lookup
-  const memberKeys=new Map<string,string>()
-  const matches=new Set<string>()
-  // A known workspace association overrides a manual choice. Never guess across repositories.
-  const excluded=new Set<string>()
-  for(const w of trees){
-    const origin=text(w.botOwner?.originChatSessionId)
-    const local=w.repoId===project.id
-    if(origin&&(!local||(members.has(origin)&&members.get(origin)?.botId!==w.botOwner.botId)))excluded.add(origin)
-    for(const row of list(w.agents)){
-      const session=text(row.orcaSessionId), owner=botIdentity(row).botId
-      if(!session)continue
-      if((!local&&!(w.botHome===true&&w.workspaceKind==='folder-workspace'))||
-        (owner&&members.has(session)&&members.get(session)?.botId!==owner))excluded.add(session)
-    }
-  }
-  for(const [session,member] of members){
-    if(!member||!complete||excluded.has(session))continue
-    const bot=bots.find(b=>b.id===member.botId)
-    if(!bot)continue
-    const key=observedId(project.id,bot.id,session).replace('observed-','member-')
-    memberKeys.set(session,key)
-    options.set(key,{key,label:bot.name+' · 成员 '+observedId(session).slice(-6),
-      updated:member.updated,count:0})
-    if(selected.has(key))selectedMembers.set(session,member)
-    if(lookup==='members')matches.add(key)
-  }
-  const seen=new Set<string>()
-  for(const source of sources){
-    const {entry,bot,uid,session}=source
-    if(!uid||!bot||!Number.isSafeInteger(entry.number)||entry.number<1)continue
-    const key=observedId(project.id,bot,uid).replace('observed-','item-')
-    if(seen.has(key))continue
-    seen.add(key)
-    const byNumber=String(entry.number)===lookup
-    if(members.has(session)&&members.get(session)?.botId!==bot)continue
-    const member=memberKeys.get(session)
-    if(auto.has(entry.id)){
-      if(selected.has(key))options.set(key,{key,label:entry.owner+' · 事项 #'+entry.number+'（已自动关联）',updated:entry.updated||entry.created,count:1})
-      if(byNumber&&member)matches.add(member)
-      continue
-    }
-    // Only orphan items are candidates. A dispatch or repository link may belong to another project.
-    if(!source.unscoped||excluded.has(session)||!complete)continue
-    options.set(key,{key,label:entry.owner+' · 事项 #'+entry.number,updated:entry.updated||entry.created,count:1})
-    if(member)options.get(member)!.count++
-    if(byNumber){
-      matches.add(key)
-      if(member)matches.add(member)
-    }
-    if(selected.has(key)||(member&&selected.has(member)))added.set('link-'+key,source)
-  }
-  const choices=[...matches].map(k=>options.get(k)!)
-  const links=[...selected].map(key=>options.get(key)||{key,label:'来源待核实 · '+key.slice(-6),updated:0,count:0})
-  const items=[...added].map(([id,{entry}])=>({id,number:entry.number,owner:entry.owner,title:entry.title,
-    state:entry.state,created:entry.created,updated:entry.updated||0,finished:entry.finished||0,
-    outcome:entry.outcome||'',detail:'',tasks:[] as string[]}))
-  const work=new Map<string,string[]>()
-  for(const {entry,session,bot} of added.values()){
-    if(selectedMembers.get(session)?.botId!==bot||!isActiveStatus(entry.state))continue
-    work.set(session,[...(work.get(session)||[]),'#'+entry.number+' '+entry.title])
-  }
-  return {items,selectedMembers,links,choices,work,missing:[...selected].some(k=>!options.has(k))}
 }
 
 async function botItems(bot:BotInfo,label:string,cliFn:typeof cli){
@@ -507,7 +465,7 @@ async function botItems(bot:BotInfo,label:string,cliFn:typeof cli){
     data=>rows(data.items).flatMap(i=>{
       // An ambiguous response must not enter either automatic or manual project matching.
       if(i.owner?.botId!==bot.id){unmatched=true;return []}
-      return [{entry:item(i,label),bot:bot.id,session:text(i.chat?.id),uid:text(i.uid),
+      return [{entry:item(i,label),bot:bot.id,session:text(i.chat?.id),uid:text(i.uid),projects:projectIds(i),
         unscoped:i.links==null||(Array.isArray(i.links)&&i.links.every((l:Row)=>l?.kind==='file'))}]
     })
   )
@@ -593,6 +551,7 @@ export async function collect(
     cliFn?:(...args:string[])=>Promise<Row>
     gitFn?:(w:Space,base:string)=>Promise<GitInfo>
     links?:LinkRequest
+    lookupOnly?:boolean
     onBotHomes?:(homes:string[])=>void
   }={}
 ){
@@ -602,12 +561,19 @@ export async function collect(
   const now=()=>Date.now()
   const modules:ModuleMap={}
 
+  let botListPartial=false
   // Independent slots prevent completion-order races from altering module partial/updatedAt state.
   const [state,agentsSlot,workersSlot,botsSlot,runsSlot]=await Promise.all([
     cliFn('worktree','ps','--limit','10000'),
     captureSlot('父会话',async()=>rows((await cliFn('agent','list')).agents),[] as Row[]),
     captureSlot('派发',()=>fetchAssignments(cliFn),{items:[] as Assignment[],incomplete:false}),
-    captureSlot('机器人',async()=>parseBots(await cliFn('bot','list')),[] as BotInfo[]),
+    captureSlot('机器人',async()=>{
+      const data=await cliFn('bot','list')
+      const bots=parseBots(data)
+      botListPartial=!!(data.truncated||data.nextCursor||data.unreachable?.length||
+        data.bots.length!==bots.length||bots.some(b=>!b.id))
+      return bots
+    },[] as BotInfo[]),
     captureSlot('运行名称',()=>fetchRunList(cliFn),{items:[] as {id:string;objective:string}[],incomplete:false})
   ])
 
@@ -628,20 +594,28 @@ export async function collect(
   if(runsSlot.value.incomplete) warnings.push('运行列表不完整')
   if(!botsSlot.ok&&botsSlot.error) warnings.push(botsSlot.error)
 
-  const local=worktrees.filter(w=>!w.hostId||w.hostId==='local')
+  if(botListPartial)warnings.push('机器人清单不完整')
+  const local:Row[]=worktrees.filter(w=>!w.hostId||w.hostId==='local').map(w=>({...w}))
+  // agent list may report a chat the compact worktree snapshot omitted.
+  for(const a of agentsSlot.value){
+    if(!groupSession(text(a.orcaSessionId))||!a.worktreeId||a.kind==='terminal'||(a.hostId&&a.hostId!=='local'))continue
+    const tree=local.find(w=>w.worktreeId===a.worktreeId)
+    if(!tree||list(tree.agents).some(row=>row.orcaSessionId===a.orcaSessionId))continue
+    tree.agents=[...list(tree.agents),{orcaSessionId:a.orcaSessionId,paneKey:a.paneKey,agentType:a.agent,
+      state:a.state,updatedAt:a.updatedAt,...botIdentity(a)}]
+  }
   deps.onBotHomes?.(local.filter(w=>w.botHome===true&&w.workspaceKind==='folder-workspace')
     .map(w=>text(w.path)).filter(Boolean))
-  const request=deps.links??{keys:[]}
+  const request=deps.links
   const memberWarnings:string[]=[]
-  // Recheck previously linked single items against the same ownership conflicts as lookup.
-  const members=request.lookup||request.keys.length
-    ?await memberIndex(botsSlot.value,cliFn,memberWarnings):new Map<string,Member|null>()
+  if(request?.othersPartial)memberWarnings.push('其他项目的部分关联暂不可核实，已暂停新增')
+  const members=request?await memberIndex(botsSlot.value,cliFn,memberWarnings):new Map<string,Member|null>()
   if([...members.values()].includes(null))memberWarnings.push('部分成员归属冲突，已隐藏')
   warnings.push(...memberWarnings)
   const spaces=local.filter(w=>w.repoId===project.id).map(space)
     .sort((a,b)=>Number(b.main)-Number(a.main)||a.name.localeCompare(b.name))
   const dispatch=workersSlot.value.items.filter(d=>belongsTo(d.space,project,spaces))
-  const runIds=[...new Set(dispatch.map(d=>d.run))]
+  const runIds=deps.lookupOnly?[]:[...new Set(dispatch.map(d=>d.run))]
   const runs=new Map<string,string>(runsSlot.value.items.map(r=>[r.id,r.objective]))
   const foreignTrees=new Set(worktrees.filter(w=>w.repoId&&w.repoId!==project.id&&!w.botHome).map(w=>w.worktreeId).filter(Boolean))
   const peopleRows=agentsSlot.value.filter(a=>a.paneKey&&!groupSession(text(a.orcaSessionId))&&
@@ -662,7 +636,7 @@ export async function collect(
   const [trees,itemBatches,batches]=await Promise.all([
     parallel(spaces,async w=>{
       let git:GitInfo|null=null
-      if(project.kind==='git'){
+      if(project.kind==='git'&&!deps.lookupOnly){
         const slot=await captureSlot(w.name+' Git ',()=>gitFn(w,base),null as GitInfo|null)
         if(slot.ok&&slot.value){
           git=slot.value
@@ -721,26 +695,36 @@ export async function collect(
   if(botItemsIncomplete) warnings.push('机器人事项列表不完整')
   modules.bots={
     ok:!botsAnyFail,
-    partial:(botsAnyOk&&botsAnyFail)||botItemsIncomplete,
+    partial:(botsAnyOk&&botsAnyFail)||botItemsIncomplete||botListPartial||memberWarnings.length>0,
     updatedAt:botsAnyOk?Math.max(botsSlot.updatedAt||0,botItemOk>0?now():0):null,
     ...(botsAnyFail?{error:botsAnyOk?'部分机器人事项读取失败':botsSlot.error||'机器人读取失败'}:{})
   }
 
-  if(project.kind==='git'){
+  if(project.kind==='git'&&!deps.lookupOnly){
     modules.git=gitFailed>0
       ? {ok:false,partial:gitOk>0||gitPartial,updatedAt:gitOk>0?now():null,error:gitOk>0?'部分工作树 Git 状态不可读':'Git 状态不可读'}
       : {ok:true,partial:gitPartial,updatedAt:now()}
   }
 
   const sources=itemBatches.flat()
-  const input={project,spaces,people,peopleMeta,bots:botsSlot.value,assignments:dispatch,runs,items:sources.map(s=>s.entry),
+  const projectsSlot=await captureSlot('项目归属',()=>resolveProjectIds(cliFn,project,members,sources),undefined)
+  if(!projectsSlot.ok)warnings.push('部分项目标识无法核实')
+  const choicesPartial=incomplete||botListPartial||!!request?.unavailable||!projectsSlot.ok||botsAnyFail||botItemsIncomplete||memberWarnings.length>0||
+    !workersSlot.ok||workersSlot.value.incomplete
+  const installationId=text(state.installationId)
+  const resolved=resolveSources({project,request,sources,members,bots:botsSlot.value,
+    assignments:workersSlot.value.items,trees:local.map(w=>treeEvidence(w,installationId)),complete:!incomplete&&!request?.unavailable,partial:choicesPartial})
+  const input={project,spaces,people,peopleMeta,bots:botsSlot.value,assignments:dispatch,runs,items:resolved.automatic,
     tasks:batches.flatMap(b=>b.tasks),gates:batches.flatMap(b=>b.gates)}
   const linked=linkBoard(input)
-  const resolved=resolveLinks(project,request,sources,members,botsSlot.value,local,!incomplete,linked.items)
-  const chats=groupChats(local,project.id,!incomplete,text(state.installationId),resolved.selectedMembers)
-  for(const a of linked.agents)a.parent=chats.aliases.get(a.parent)||a.parent
+  const chats=groupChats(local,project.id,!incomplete,installationId,request?resolved.selectedMembers:undefined)
+  const groupPanes=new Set(local.flatMap(w=>list(w.agents).filter(a=>groupSession(text(a.orcaSessionId))).map(a=>a.paneKey)))
+  for(const a of linked.agents){
+    const groupParent=groupSession(a.parent)||groupPanes.has(a.parent)
+    a.parent=chats.aliases.get(a.parent)||(groupParent?observedId(a.parent):a.parent)
+  }
   linked.parents=linked.parents.filter(p=>!chats.aliases.has(p.id))
-  linked.items.push(...resolved.items)
+  linked.items.push(...resolved.additions.map(({dispatches,urls,...item})=>({...item,tasks:[]})))
   for(const [session,titles] of resolved.work){
     const root=chats.agents.find(a=>a.id===observedId(session))
     if(root&&!root.historyOnly&&root.state!=='unknown')root.job='会话中进行的事项 · '+titles.join('、').slice(0,180)
@@ -753,8 +737,8 @@ export async function collect(
   const degraded=uniqueWarnings.length>0||Object.values(modules).some(m=>m&&(!m.ok||m.partial))
   return {
     ...linked,
-    links:resolved.links,choices:resolved.choices,
-    choicesPartial:incomplete||botsAnyFail||botItemsIncomplete||memberWarnings.length>0,
+    links:resolved.links,choices:resolved.choices,itemSources:resolved.itemSources,agentSources:resolved.agentSources,
+    choicesPartial,autoLinks:resolved.autoLinks,hiddenLinks:resolved.hiddenLinks,coverage:resolved.coverage,
     trees,
     warnings:uniqueWarnings,
     modules,

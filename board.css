@@ -350,6 +350,19 @@ summary:focus-visible {outline:2px solid var(--accent);outline-offset:2px}
 #date-note {color:var(--warn)}
 #link-results {color:var(--secondary)}
 #link-results b {color:var(--fg)}
+.source-summary,.source-actions,.source-summary b,.batch-bar {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.source-summary {justify-content:space-between;background:var(--soft);padding-block:11px}
+.source-summary .fill {flex:1 1 210px;min-width:0}
+.source-summary b {display:inline-flex;vertical-align:middle;color:var(--accent);gap:5px;margin-right:12px}
+.source-summary span {font-size:12px}
+.source-summary small {margin-top:3px}
+.source-summary+.agent-filter-bar {margin-top:10px}
+.member-pick {border-top:1px solid var(--line);padding:9px 5px;scroll-margin-block:70px}
+.member-pick:hover,.member-pick:has(input:checked) {background:var(--soft)}
+.member-pick input {width:16px;height:16px}
+.batch-bar {position:sticky;bottom:0;justify-content:space-between;border-block:1px solid var(--line);background:var(--surface);padding:10px 2px}
+.batch-bar button:disabled {opacity:.55}
+.link-option button,.batch-bar button,.link-search button {min-height:34px}
 .original {margin-block:9px;border:1px solid var(--line);border-radius:9px;padding:8px 10px}
 .original summary {color:var(--accent);cursor:pointer;font-weight:600}
 .audit-note {display:block;padding:6px 8px;background:color-mix(in srgb,var(--warn) 9%,var(--surface));color:var(--warn);border-radius:6px;margin-block:4px;font-weight:500}
