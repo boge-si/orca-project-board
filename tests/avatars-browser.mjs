@@ -47,6 +47,9 @@ try{
     await p.exposeFunction('getFixtureAvatar',async req=>{
       if(fail==='transport')throw Error('private details')
       if(fail==='decode')return {parts:1,version:'invalid',data:'AAAA'}
+      if(fail==='interrupted')return req.part?null:{parts:2,version:'incomplete',data:'AAAA'}
+      if(fail==='offline')return null
+      if(fail==='unknown')return {reason:'unspecified'}
       const result=await read(req)
       assert.ok(Buffer.byteLength(JSON.stringify(result))<1024*1024)
       calls.push(result)
@@ -59,8 +62,10 @@ try{
         const result=await origin(op,args)
         if(op==='board'){
           result.bots=[{id:'fixture',name:'模拟机器人'}]
-          result.agents=[{id:'sample-session',workspace:'',source:'group-chat',botId:'fixture',name:'示例会话',
-            updated:Date.now(),state:'working',provider:'codex'}]
+          const root={id:'sample-session',workspace:'',source:'group-chat',botId:'fixture',name:'示例会话',
+            updated:Date.now(),state:'working',provider:'codex'}
+          result.agents=[root,{...root,id:'child',name:'子会话',parent:root.id},
+            {...root,id:'history',name:'历史',state:'unknown',historyOnly:true,provider:''}]
         }
         return result
       }
@@ -87,6 +92,7 @@ try{
     const mode=async name=>p.click('[data-op=agent-view][data-id='+name+']')
     await mode('tree')
     await checkColor([255,0,0])
+    assert.equal(await p.locator('#agentBody [data-agent-id] .stamp.loaded img').count(),3)
     assert.ok(calls.length>=2)
     await p.screenshot({path:join(out,width+'-tree.png')})
     await mode('cards')
@@ -108,21 +114,36 @@ try{
     await refresh()
     await checkColor([0,0,255])
     await rm(join(dir,'avatar.png'))
-    for(const [fault,label] of [['missing','未找到头像文件'],['transport','未能取得头像'],['decode','图片无法显示']]){
+    for(const [fault,label] of [['missing','未找到头像文件'],['transport','未能取得头像'],['decode','图片无法显示'],
+      ['interrupted','未能取得头像'],['unset',''],['offline',''],['unknown','']]){
       fail=fault
+      if(fault==='unset'){
+        await writeFile(join(dir,'bot.json'),JSON.stringify({id:'fixture'}))
+        read=createAvatarReader([dir])
+        assert.equal((await read({botId:'fixture'})).reason,'default')
+      }
       await refresh()
-      await p.click(row)
-      const note=p.locator('#sheet [data-avatar-note]')
-      await note.waitFor({state:'visible'})
-      assert.ok((await note.textContent()).includes(label))
-      assert.ok(!(await p.innerText('#sheet')).includes('private'))
-      assert.equal(await p.locator('#sheet .stamp.loaded').count(),0)
-      assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
-      if(fault==='missing')await p.screenshot({path:join(out,width+'-reason.png')})
-      await p.click('#sheet [data-op=close]')
+      for(const id of ['sample-session','child','history']){
+        await p.click('#agentBody [data-agent-id="'+id+'"]')
+        const note=p.locator('#sheet [data-avatar-note]')
+        if(label){
+          await note.waitFor({state:'visible'})
+          assert.ok((await note.textContent()).includes(label))
+        }else{
+          await p.evaluate(()=>Promise.all(avatarRequests.values()))
+          assert.ok(await note.isHidden())
+          assert.equal(await p.locator('#sheet .dialog-top .stamp').getAttribute('title'),null)
+        }
+        assert.ok(!(await p.innerText('#sheet')).includes('private'))
+        assert.ok(await p.locator('#sheet .dialog-top .stamp svg').isVisible())
+        assert.equal(await p.locator('#sheet .stamp.loaded').count(),0)
+        assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+        if(id==='sample-session'&&['missing','unset'].includes(fault))await p.screenshot({path:join(out,width+'-'+fault+'.png')})
+        await p.click('#sheet [data-op=close]')
+      }
     }
     await p.close()
-    console.log('PASS',width,colorScheme,'large PNG, thumbnails, three views, details, refresh, replace, diagnostics')
+    console.log('PASS',width,colorScheme,'PNG, thumbnails, views, replace, missing/transport/decode/interrupted/unset/offline/unknown, root/child/history')
   }
   assert.deepEqual(errors,[])
 }finally{

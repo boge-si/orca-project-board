@@ -2,7 +2,7 @@
 import {collect} from '../../src/reader.ts'
 import {makeStages} from '../../src/core.ts'
 import {alerts} from '../../src/alerts.ts'
-import {changeLink, checkedChoices, storedLinks, saveOrganizedLayout, readStoredLayout} from '../../src/worker.ts'
+import {changeLink, checkedChoices, lookupResult, storedLinks, saveOrganizedLayout, readStoredLayout} from '../../src/worker.ts'
 
 export function fixture({room=false, size=6, id='paper', count=16, unlinked=5, tasks=49, completed=45}={}){
   const project={id,name:room?'模拟 · 联合设计':'模拟 · 发布协作',remote:'github.com/example/'+id,path:'/sample/'+id,kind:'folder'}
@@ -63,8 +63,7 @@ export function fixture({room=false, size=6, id='paper', count=16, unlinked=5, t
     return collect(project,{cliFn,links:{...prefs,lookup},groupName,lookupOnly:true})
   }
   async function find(lookup,groupName){
-    const b=await discover(lookup,groupName)
-    return {id,choices:b.choices,partial:b.choicesPartial,ambiguous:b.ambiguous}
+    return lookupResult(id,lookup,await discover(lookup,groupName))
   }
   const edit=async change=>changeLink(storage,project,{id,revision:(await storedLinks(storage,id)).revision,...change},
     async(lookup,groupName)=>checkedChoices(await discover(lookup,groupName)))

@@ -388,6 +388,11 @@ export function checkedChoices(result:Pick<Snapshot,'choices'|'choicesPartial'|'
   return result.choices
 }
 
+export function lookupResult(id:string,lookup:string,{choices,choicesPartial,ambiguous,hiddenLinks}:Snapshot){
+  const restore=hiddenLinks.filter(o=>o.number!=null&&String(o.number)===lookup)
+  return {id,choices,partial:choicesPartial,ambiguous,restore}
+}
+
 export default function activate(orca:OrcaWorkerApi){
   let projects:Project[]=[]
   const known=async(id:unknown)=>{
@@ -413,9 +418,9 @@ export default function activate(orca:OrcaWorkerApi){
   orca.panels.handle('findLinks',async raw=>{
     const req=(raw||{}) as LinkEdit
     const p=await known(req.id)
-    const links=await sourceRequest(orca.storage,p,projects,lookupKey(req.lookup))
-    const {choices,choicesPartial,ambiguous}=await collect(p,{links,lookupOnly:true,groupName:groupQuery(req)})
-    return {id:p.id,choices,partial:choicesPartial,ambiguous}
+    const lookup=lookupKey(req.lookup)
+    const links=await sourceRequest(orca.storage,p,projects,lookup)
+    return lookupResult(p.id,lookup,await collect(p,{links,lookupOnly:true,groupName:groupQuery(req)}))
   })
   orca.panels.handle('link',async raw=>{
     const req=(raw||{}) as LinkEdit

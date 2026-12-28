@@ -51,9 +51,9 @@ async function indexOwners(homes:string[],root:string){
   const dirs=new Set(homes.filter(isAbsolute).map(d=>resolve(d)))
   // Older hosts may not mark bot homes. Never mix a discovered profile with a different default profile.
   if(!dirs.size){
-    for(const entry of await readdir(root,{withFileTypes:true})){
-      if(entry.isDirectory())dirs.add(join(root,entry.name))
-    }
+    const entries=await readdir(root,{withFileTypes:true}).catch(()=>null)
+    if(!entries)return {owners:[],incomplete:true}
+    for(const entry of entries)if(entry.isDirectory())dirs.add(join(root,entry.name))
   }
   const owners:Owner[]=[]
   let incomplete=false

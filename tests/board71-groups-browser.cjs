@@ -15,6 +15,7 @@ async function exercise(page,name){
   const close='[data-op=close]',confirm='[data-op=add-members]'
   const picks=loc('[data-member]'), checked=loc('[data-member]:checked')
   const group=loc('#group-name')
+  const review=loc('#batch-review')
   const lookup=async title=>{
     await group.fill(title)
     await click('[data-op=lookup][data-id=group]')
@@ -78,6 +79,8 @@ async function exercise(page,name){
       if(state.member===5){
         await page.keyboard.press('Space')
         assert.equal(await checked.count(),1)
+        assert.ok((await review.innerText()).includes(await loc('.member-pick b').last().innerText()))
+        await checkLayout(true)
         if(page.viewportSize().width===320)assert.ok(await loc('.link-scroll').evaluate(el=>el.scrollTop>0))
         await shot('02-last-focus')
       }
@@ -126,6 +129,19 @@ async function exercise(page,name){
   await select('ambiguous')
   await click(pending)
   assert.equal(await loc('[data-member]:disabled').count(),3)
+  const layout=await loc('.member-pick').first().evaluate(el=>{
+    const list=el.closest('.link-scroll'),bounds=list.getBoundingClientRect()
+    const row=el.getBoundingClientRect(),note=el.querySelector('.needs-review')
+    const reason=note.getBoundingClientRect()
+    return {scroll:list.scrollTop,clearance:bounds.bottom-row.bottom,reason:note.textContent,
+      visible:row.top>=bounds.top&&reason.bottom<=bounds.bottom&&document.elementFromPoint(reason.x+4,reason.bottom-2)===note}
+  })
+  assert.equal(layout.scroll,0)
+  assert.ok(layout.clearance>=0&&layout.visible,JSON.stringify(layout))
+  assert.match(layout.reason,/需核对来源.*多个会话/)
+  assert.match(await loc('.needs-review').last().innerText(),/缺少群名/)
+  assert.match(await page.innerText('#sheet'),/不进入共享或 MCP.*不保存.*混用项目.*已禁选/s)
+  await shot('06-first-disabled')
   await lookup('重名演练组')
   assert.match(await page.innerText('#link-results'),/无法唯一核实来源.*事项编号/)
   assert.equal(await picks.count(),0)
@@ -149,13 +165,23 @@ async function exercise(page,name){
   assert.doesNotMatch(await loc('#sheet').innerHTML(),/春季排期组|秋季排期组|PRIVATE|bot-group-member|DO_NOT_USE/)
   assert.match(await page.innerText('#link-results'),/只确认所勾选会话，新 Bot 需另行确认/)
   await picks.first().check()
+  const labels=await loc('.member-pick b').allTextContents()
+  assert.ok((await review.innerText()).includes(labels[0]))
+  await picks.last().check()
+  await review.locator('summary').press('Enter')
+  assert.deepEqual(await review.locator('li').allInnerTexts(),labels)
+  assert.doesNotMatch(await review.innerHTML(),/春季排期组|秋季排期组|PRIVATE|bot-group-member|member-|DO_NOT_USE/)
+  await checkLayout()
+  await shot('08-batch')
   await group.fill('秋季排期组')
   assert.equal(await picks.count(),0)
   assert.ok(await loc(confirm).isHidden())
+  assert.equal(await review.textContent(),'已选 0 个会话')
   await page.keyboard.press('Enter')
   assert.equal(await checked.count(),0)
   await picks.last().check()
   await item('101')
+  assert.equal(await review.textContent(),'已选 0 个会话')
   assert.equal(await group.inputValue(),'')
   assert.equal(await picks.count(),0)
   assert.ok(await loc(confirm).isHidden())
@@ -180,9 +206,9 @@ async function exercise(page,name){
   await click('#demo-arrive')
   await count(1,1)
   await click('[data-op=overview][data-id=review]')
-  const review=await page.innerText('#sheet')
-  assert.match(review,/春季工作 · 101/)
-  assert.doesNotMatch(review,/秋季工作|春季工作 · 102/)
+  const work=await page.innerText('#sheet')
+  assert.match(work,/春季工作 · 101/)
+  assert.doesNotMatch(work,/秋季工作|春季工作 · 102/)
   await shot('09-selected-only')
   await click(close)
   await click(manage)
@@ -192,9 +218,31 @@ async function exercise(page,name){
   await count(0,0)
   await click('#refresh')
   await count(0,0)
+  await click(pending)
+  await lookup('秋季排期组')
+  await picks.first().check()
+  await click(confirm)
+  await count(1,1)
+  await click('[data-op=overview][data-id=review]')
+  const autumn=await page.innerText('#sheet')
+  assert.match(autumn,/秋季工作 · 103/)
+  assert.doesNotMatch(autumn,/春季工作|秋季工作 · 104/)
+  await shot('10-autumn')
+  await click(close)
+  await select('blank')
+  await click(pending)
+  await lookup('入门练习组')
+  assert.equal(await picks.count(),2)
+  await picks.first().check()
+  await click(confirm)
+  await count(1,0)
+  await click(manage)
+  await click('[data-op=remove-link][data-id^=member-]')
+  await click('[data-op=confirm-remove-link]')
+  await count(0,0)
   await select('mixed')
   await count(1,2)
-  return {name,initial,focused,confirmed,reviewed:[101],revoked:true}
+  return {name,initial,focused,confirmed,reviewed:[101,103],revoked:true,firstDisabled:layout}
 }
 
 async function lateAndPrivacy(page){
@@ -248,7 +296,8 @@ async function run(){
   const browser=await chromium.launch({executablePath:process.env.CHROME_BIN,headless:true,args:['--disable-background-networking']})
   const checks=[],errors=[]
   try{
-    for(const [width,height,colorScheme] of [[320,900,'light'],[320,520,'dark'],[1180,950,'light'],[1180,950,'dark']]){
+    for(const [width,height,colorScheme] of [[320,900,'light'],[320,520,'light'],[320,520,'dark'],
+      [390,844,'light'],[390,844,'dark'],[1180,950,'light'],[1180,950,'dark']]){
       const page=await browser.newPage({viewport:{width,height},colorScheme,locale:'zh-CN',timezoneId:'Asia/Shanghai',offline:true})
       const name=colorScheme+'-'+width+'x'+height
       page.setDefaultTimeout(4000)

@@ -175,6 +175,8 @@ try{
     degSnap.trees.push({id,name:id,branch:id,state:'active',main:false,
       git:{base:'main',changes,localAhead,localBehind,dirtyFiles:changes?['note.md']:[]}})
   }
+  degSnap.trees.push({id:'silent',name:'无上报',state:'unknown'},
+    {id:'warning',name:'差异读取失败',state:'unknown',git:{changes:0,dirtyFiles:[],divergenceUnavailable:true}})
   degSnap.stages=makeStages(degSnap.items,degSnap.tasks,degSnap.layout)
   degSnap.alerts=alerts(degSnap,degSnap.stages)
   degSnap.project=third
@@ -197,6 +199,11 @@ try{
   assert.equal(treeBadge('review'),'未合并')
   assert.equal(treeBadge('older'),'落后主干')
   assert.equal(treeBadge('both'),'未合并')
+  assert.equal(treeBadge('warning'),'差异不可用')
+  assert.equal(select(op('tree','silent')+' .badge'),null)
+  click(op('tree','silent'))
+  assert.doesNotMatch(select('#sheet').textContent,/工作区状态/)
+  click(op('close'))
   assert.ok(select(op('tree','both')).textContent.includes('1 项改动'))
   click(op('filter','dirty'))
   assert.ok(select(op('tree','dirty')) && select(op('tree','both')))
@@ -598,7 +605,8 @@ try{
   }
   click(op('agent','hist'))
   assert.match(select('#sheet').textContent,/历史会话/)
-  assert.doesNotMatch(select('#sheet').textContent,/当前状态未知|无心跳数据|工作状态|连接\/活跃观测/)
+  assert.match(select('#sheet').textContent,/智能体codex/)
+  assert.doesNotMatch(select('#sheet').textContent,/当前状态未知|无心跳数据|工作状态|连接\/活跃观测|当前工作|状态停留|父会话|未记录|未关联任务/)
   click(op('close'))
   click(op('agent','stale'))
   assert.match(select('#sheet').textContent,/连接\/活跃观测待确认（失联）/)

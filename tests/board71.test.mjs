@@ -19,6 +19,85 @@ const metric=b=>[b.coverage.members,b.agents.length,b.agents.filter(a=>a.state==
   b.stages.filter(s=>s.state==='done'&&!s.accepted).length,b.tasks.filter(t=>t.status==='success').length,b.tasks.length]
 const legacyKey=(type,...parts)=>type+'-'+createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0,24)
 
+test('单项与整群叠加时，总览、成员、群及自动来源仅预览本项目尚未覆盖的事项',async()=>{
+  for(const n of [112,113,108,109]){
+    const studio=n<110
+    const f=fixture(studio?{id:'studio',room:true,size:4,count:9,unlinked:3,tasks:8,completed:4}:{})
+    const initial=await f.board()
+    const lookup=String(n)
+    const [item]=await keys(f,'item',lookup)
+    const [member]=await keys(f,'member',lookup)
+    const [room]=await keys(f,'room')
+    const remaining=studio?2:4
+    async function check(gap){
+      const b=await f.board(),{choices}=await f.find('members')
+      assert.equal(b.coverage.gap,gap)
+      assert.deepEqual(b.tasks,initial.tasks)
+      assert.equal(b.items.filter(i=>i.number===n).length,1)
+      const members=choices.filter(o=>o.key.startsWith('member-'))
+      assert.equal(members.reduce((sum,m)=>sum+m.count,0),gap)
+      for(const o of [...choices,...b.links,...b.autoLinks].filter(o=>o.examples)){
+        assert.equal(o.count,o.examples.length)
+        assert.ok(o.examples.every(number=>!b.items.some(i=>i.number===number)))
+        if(o.key===room)assert.equal(o.count,gap)
+      }
+      if(gap)assert.equal(members.find(o=>o.key===member).count,0,'本次已覆盖，仍可跟进新事项')
+    }
+    await confirm(f,item,lookup)
+    await check(remaining)
+    if(room){
+      await confirm(f,room)
+      await check(0)
+      await check(0)
+      await revoke(f,room)
+      await check(remaining)
+    }
+    await revoke(f,item)
+    assert.equal((await f.board()).coverage.gap,initial.coverage.gap)
+    assert.ok((await f.find('members')).choices.find(o=>o.key===member).examples.includes(n))
+  }
+})
+
+test('成员和群按剩余事项取样，零项不回填自动事项，已覆盖的前四条不挤掉新样本',async()=>{
+  const f=fixture({room:true,size:1,count:7,unlinked:6})
+  for(const n of ['102','103','104','105'])await confirm(f,(await keys(f,'item',n))[0],n)
+  for(const o of (await f.find('members')).choices)assert.deepEqual(o.examples,[106,107])
+  const [member]=await keys(f)
+  await confirm(f,member)
+  const b=await f.board()
+  assert.equal(b.coverage.gap,0)
+  assert.deepEqual(b.links.find(o=>o.key===member).examples,[])
+  assert.deepEqual(b.autoLinks.find(o=>o.key==='auto-'+member).examples,[])
+  f.chats[0].groupProjectId=f.project.id
+  await revoke(f,member)
+  const inferred=await f.board()
+  assert.equal(inferred.coverage.gap,0)
+  assert.deepEqual(inferred.autoLinks.find(o=>o.key.startsWith('auto-room-')).examples,[])
+})
+
+test('按编号找回已停用自动事项，不推荐整个会话，不改变派发与其他单项',async()=>{
+  const f=fixture()
+  await confirm(f,(await keys(f,'item','113'))[0],'113')
+  const before=await f.board()
+  const auto=before.autoLinks.find(o=>o.label.endsWith('#101'))
+  await revoke(f,auto.key)
+  const lookup=await f.find('101')
+  assert.deepEqual(lookup.choices,[])
+  assert.deepEqual(lookup.restore.map(o=>o.key),[auto.key])
+  assert.deepEqual((await f.find('112')).restore,[])
+  const disabled=await f.board()
+  await confirm(f,lookup.restore[0].key)
+  const after=await f.board()
+  for(const [b,free] of [[before,38],[disabled,39],[after,38]]){
+    assert.deepEqual(metric(b).slice(-2),[45,49])
+    assert.equal(b.tasks.length-b.stages.flatMap(s=>s.tasks).length,free)
+    assert.ok(b.items.some(i=>i.number===113))
+  }
+  assert.deepEqual(after.items,before.items)
+  assert.deepEqual(after.links,before.links)
+  assert.deepEqual((await f.find('101')).restore,[])
+})
+
 test('空配置 · 同一份模拟记录，批量确认只增加缺失工作，重复确认不重计',async()=>{
   const f=fixture()
   const before=await f.board()

@@ -57,6 +57,10 @@ function fixture():Inputs {
 test('本机头像只按配置中的 Bot ID 和上传摘要读取，换图、缺图和无效配置可恢复',async t=>{
   const dir=await mkdtemp(join(tmpdir(),'board-avatars-'))
   t.after(()=>rm(dir,{recursive:true,force:true}))
+  assert.equal((await createAvatarReader([],join(dir,'absent'))({botId:'alpha'})).reason,'config')
+  await mkdir(join(dir,'default'))
+  await writeFile(join(dir,'default','bot.json'),JSON.stringify({id:'no-upload'}))
+  assert.equal((await createAvatarReader([],dir)({botId:'no-upload'})).reason,'default')
   const red=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC','base64')
   const blue=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYPgPAAEDAQAIicLsAAAAAElFTkSuQmCC','base64')
   const setup=async(folder:string,id:string,png:Buffer)=>{

@@ -11,7 +11,7 @@ export type LinkRequest={
 }
 export type LinkOption={
   key:string;label:string;updated:number;count:number
-  scope?:string; examples?:number[]; size?:number; unavailable?:boolean; roster?:string[]; disabled?:boolean
+  scope?:string; number?:number; examples?:number[]; size?:number; unavailable?:boolean; roster?:string[]; disabled?:boolean; disabledReason?:string
 }
 export type ItemSource={
   entry:Item;bot:string;uid:string;session:string;unscoped:boolean;projects:string[]
@@ -149,16 +149,31 @@ function sessionIndex(input:Input,records:Records){
 }
 
 function option(key:string,label:string,scope:string,seats:Seat[]):LinkOption{
-  const records=seats.flatMap(s=>s.records.filter(r=>r.unscoped))
-  const examples=records.length?records:seats.flatMap(s=>s.records.filter(r=>r.exact))
-  return {key,label,scope,updated:Math.max(0,...seats.map(s=>s.updated)),count:records.length,
-    examples:examples.slice(0,4).map(r=>r.entry.number)}
+  return {key,label,scope,updated:Math.max(0,...seats.map(s=>s.updated)),count:0,examples:[]}
+}
+
+// Count only after resolving overlapping item, member and room links. Automatic
+// and manual cards for the same scope share the same uncovered records.
+function gapSummary(){
+  const counts=new Map<string,{count:number;examples:number[]}>()
+  function add(key:string,number:number){
+    const row=counts.get(key)??{count:0,examples:[]}
+    row.count++
+    if(row.examples.length<4)row.examples.push(number)
+    counts.set(key,row)
+  }
+  function apply(o:LinkOption){
+    if(!o.examples)return o
+    const summary=counts.get(o.key.replace(/^auto-/,''))
+    return summary?{...o,...summary}:o
+  }
+  return {add,apply}
 }
 
 // Use the complete roster, including closed, linked and out-of-project seats.
 // Filtering the displayed choices must never resolve an ambiguous identity.
 function reviewRoster(members:Map<string,Member|null>,lookup?:string){
-  const byBot=new Map<string,Member[]>(),rooms=new Set<string>(),blocked=new Set<string>()
+  const byBot=new Map<string,Member[]>(),rooms=new Set<string>(),blocked=new Map<string,string>()
   let ambiguous=false
   if(lookup!=='members'&&lookup!=='group')return {blocked,ambiguous}
   for(const m of members.values()){
@@ -170,7 +185,8 @@ function reviewRoster(members:Map<string,Member|null>,lookup?:string){
   for(const [bot,rows] of byBot){
     const missing=rows.some(m=>m.titleMatch==='missing')
     if(lookup==='members'){
-      if(rows.length>1||missing)blocked.add(bot)
+      if(rows.length>1)blocked.set(bot,'同一 Bot 有多个会话')
+      else if(missing)blocked.set(bot,'缺少群名')
     }else{
       const matches=rows.filter(m=>m.titleMatch==='yes').length
       if(matches>1||(matches&&missing))ambiguous=true
@@ -194,7 +210,9 @@ export function resolveSources(input:Input){
   const full=new Map<string,Set<string>>(), participants=new Set<string>()
   const itemSources:Record<string,string>={}
   const memberSources=new Map<string,Set<string>>()
-  const byNumber=new Set(records.filter(r=>String(r.entry.number)===lookup&&(r.exact||r.unscoped)).map(r=>r.session))
+  const byNumber=new Set(records.filter(r=>String(r.entry.number)===lookup&&
+    (r.unscoped||(r.exact&&!hidden.has('auto-'+r.key)))).map(r=>r.session))
+  const gaps=gapSummary()
   let pending=0, mixed=0, gap=0
   function auto(o:LinkOption){
     if(hidden.has(o.key)){suppressed.set(o.key,o);return false}
@@ -235,7 +253,8 @@ export function resolveSources(input:Input){
     if(!full.has(seat.session)){
       pending++
       if(selectedMembers.has(seat.session))o.scope='主子会话已自动显示 · 勾选只补充历史及后续未归属事项'
-      if(review.blocked.has(seat.botId))o.disabled=true
+      const reason=review.blocked.get(seat.botId)
+      if(reason){o.disabled=true;o.disabledReason=reason}
       const matched=lookup==='group'&&seat.titleMatch==='yes'&&!review.ambiguous
       if(matched||lookup==='members'||byNumber.has(seat.session))choices.add(o.key)
     }
@@ -246,7 +265,7 @@ export function resolveSources(input:Input){
     const item:LinkOption={key,label:(seat&&!seat.blocked?seat.label:entry.owner)+' · 事项 #'+entry.number,updated:entry.updated||entry.created,count:1,scope:'仅该事项'}
     if(r.exact){
       if(r.uid&&selected.has(key))options.set(key,{...item,scope:'仅该事项 · 另有自动依据'})
-      if(!request||!r.uid||auto({...item,key:'auto-'+key,scope:r.reason+' · 仅该事项'})){
+      if(!request||!r.uid||auto({...item,key:'auto-'+key,number:entry.number,scope:r.reason+' · 仅该事项'})){
         const id=r.uid?sourceKey('record','record',project.id,bot,r.uid):entry.id
         automatic.push({...entry,id,projectId:project.id})
         itemSources[id]=r.reason+(selected.has(key)?'、手动确认事项':'')
@@ -261,7 +280,12 @@ export function resolveSources(input:Input){
     options.set(key,item)
     if(String(entry.number)===lookup)choices.add(key)
     if(!selected.has(key)&&!full.has(session)){
-      if(seat)gap++
+      if(seat){
+        gap++
+        gaps.add(seat.key,entry.number)
+        const room=rooms.get(seat.room)
+        if(room)gaps.add(room.key,entry.number)
+      }
       continue
     }
     additions.push({...entry,id:'link-'+key,detail:''})
@@ -279,12 +303,12 @@ export function resolveSources(input:Input){
     }
   }
   const missing=(key:string):LinkOption=>({key,label:'来源待核实 · '+key.slice(-6),updated:0,count:0,unavailable:true})
-  const links=[...selected].map(k=>options.get(k)||missing(k))
+  const links=[...selected].map(k=>gaps.apply(options.get(k)||missing(k)))
   const coverage={members:selectedMembers.size,followed:full.size,pending,gap,mixed,conflicts,
     rooms:rooms.size,partial,blocked:excluded.size}
   const agentSources=Object.fromEntries([...memberSources].map(([id,labels])=>[observedId(id),[...labels].join('、')]))
-  return {automatic,additions,selectedMembers,work,links,itemSources,agentSources,choices:[...choices].map(k=>options.get(k)!)
+  return {automatic,additions,selectedMembers,work,links,itemSources,agentSources,choices:[...choices].map(k=>gaps.apply(options.get(k)!))
       .sort((a,b)=>Number(b.key.startsWith('item-'))-Number(a.key.startsWith('item-'))),
-    autoLinks,hiddenLinks:[...hidden].map(k=>suppressed.get(k)||missing(k)),coverage,ambiguous:review.ambiguous,
+    autoLinks:autoLinks.map(gaps.apply),hiddenLinks:[...hidden].map(k=>gaps.apply(suppressed.get(k)||missing(k))),coverage,ambiguous:review.ambiguous,
     missing:links.some(l=>l.unavailable)}
 }

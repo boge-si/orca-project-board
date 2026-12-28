@@ -128,9 +128,10 @@ orca plugin open boge-si.project-board --panel project-board --json
 运行 `node --test tests/board59-regression.test.mjs tests/board59-v2-upgrade.test.mjs` 可验证旧版公共行为与本轮升级功能。前者保留底层中性技术提示的断言，面板测试另验待办计数排除这些提示。浏览器操作回归仅对模拟预览执行。已有 Playwright Core 和 Chrome 时，将 `PLAYWRIGHT_CORE` 指向模块目录，`CHROME_BIN` 指向浏览器可执行文件。完成构建后运行以下命令。请使用新的输出目录保留旧验收记录。
 
 ```sh
-node --test tests/board71.test.mjs
+node --test tests/board71.test.mjs tests/board71-groups.test.mjs
 node scripts/preview71.mjs dist/recheck/group
 node tests/board71-browser.cjs dist/recheck/group/index.html dist/recheck/group/shots
+node tests/board71-groups-browser.cjs dist/recheck/group/index.html dist/recheck/group/search
 node scripts/preview.mjs dist/recheck
 node tests/board59-browser.cjs dist/recheck/index.html dist/recheck/editor
 node tests/avatars-browser.mjs dist/recheck/index.html dist/recheck/avatars
