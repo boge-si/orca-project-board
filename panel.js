@@ -1214,11 +1214,12 @@ function buildRelationshipGraph(res){
   const colOrder=[0,1,2,3].filter(c=>nodes.some(n=>n.col===c))
   const colIndexByCol=new Map(colOrder.map((c,i)=>[c,i]))
   const colNames={0:'协调方 / 机器人',1:'主会话 / 独立会话',2:'子会话 / Worker',3:'关联任务'}
+  const vertical=currentPanel()&&narrowGraph?.matches
   const nodeW=graphCompact?154:192
   const nodeH=graphCompact?74:82
   const colGap=graphCompact?36:52
-  const rowGap=graphCompact?10:14
-  const padX=14, headerH=32, padY=16
+  const rowGap=vertical?8:graphCompact?10:14
+  const padX=14, headerH=vertical?8:32, padY=16
 
   let maxNodesBottom=headerH+nodeH
   const colMeta=[]
@@ -1254,7 +1255,6 @@ function buildRelationshipGraph(res){
   })
   const bypassLaneBase=maxNodesBottom+12
   const bypassExtraH=bypassEdges.length?(16+bypassEdges.length*12):0
-  const vertical=currentPanel()&&narrowGraph?.matches
   if(vertical){
     const children=new Map()
     for(const edge of edges){
@@ -1274,7 +1274,7 @@ function buildRelationshipGraph(res){
     for(const n of nodes)if(!childIds.has(n.opaqueKey))place(n)
     for(const n of nodes)place(n)
     orphanSeparatorY=null
-    colMeta.splice(0,colMeta.length,{col:1,x:14,title:'会话与任务明细'})
+    colMeta.length=0
   }
   const width=vertical?nodeW+40:Math.max(260,padX*2+colOrder.length*nodeW+Math.max(0,colOrder.length-1)*colGap)
   const height=vertical?headerH+nodes.length*(nodeH+rowGap):maxNodesBottom+padY+bypassExtraH
@@ -2302,7 +2302,11 @@ async function handle(button,triggerEl=null){
     if(op==='full-graph')fullGraph=!fullGraph
     else graphCompact=!graphCompact
     updateAgentBody()
-    el('agentBody').querySelector('[data-op="'+op+'"]')?.focus({preventScroll:true})
+    const control=el('agentBody').querySelector('[data-op="'+op+'"]')
+    control?.focus({preventScroll:true})
+    if(op==='full-graph'&&currentPanel()&&narrowGraph?.matches){
+      control?.scrollIntoView?.({block:fullGraph?'start':'nearest'})
+    }
     return
   }
   if(op==='unassigned')return go('task','free')

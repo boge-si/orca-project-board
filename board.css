@@ -524,7 +524,7 @@ nav button[aria-current=page]::after {display:none}
 .graph .branches>.branch {flex:1}
 .members.graph {position:relative}
 .graph .member-edges {position:absolute;inset:0;width:100%;height:100%;stroke:var(--accent);stroke-width:2;fill:none;pointer-events:none;stroke-linejoin:round}
-.graph-scroll.vertical-detail {padding-inline:0}
+.graph-scroll.vertical-detail {padding:0}
 .vertical-detail .rel-graph {max-width:100%;margin-inline:auto}
 .member-actions .card-action {gap:6px;overflow-wrap:anywhere}
 .member-actions .card-action>span {min-width:0}

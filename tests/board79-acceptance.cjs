@@ -149,6 +149,19 @@ async function exercise(p,label,width){
     await p.click(op('full-graph'))
     const full=loc('.vertical-detail')
     await full.waitFor()
+    await settle()
+    const initial=await full.evaluate(e=>{
+      const top=document.querySelector('header').getBoundingClientRect().bottom
+      const bottom=document.querySelector('nav').getBoundingClientRect().top
+      return [...e.querySelectorAll('.g-node-box')].map(card=>{
+        const b=card.getBoundingClientRect()
+        return {above:b.top-top,below:bottom-b.bottom}
+      })
+    })
+    assert.equal(initial.length,3)
+    assert.ok(initial.every(card=>card.above>=0&&card.below>=0),JSON.stringify(initial))
+    result.initial=initial
+    await snap('detail-open')
     for(const big of [false,true]){
       await zoom(big)
       await full.scrollIntoViewIfNeeded()
