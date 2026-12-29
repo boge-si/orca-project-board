@@ -57,6 +57,8 @@ node scripts/check85.mjs $sha $tag
 
 在同一浏览器环境中执行 `node --test tests/board85-qa/gates.mjs`。它从原始告警、单板和汇总投影一路核对到首页，覆盖待决、后续处理、混合状态、非决策类阻塞和缺少状态的反例。输入均来自离线样本。
 
+复验只读查询时，将 `BOARD85_GATE_OUT` 设为同组内尚未创建的证据目录，运行 `node --test tests/board85-qa/gates-mcp.mjs`。核对两个项目中编号相同的任务是否分开统计，检查多报、漏报、数据泄露和意外写入。仅用本地匿名输入。
+
 只在候选组中打本地包。将目录名换成本轮实际标签，输出到尚不存在的目录。
 
 ```powershell

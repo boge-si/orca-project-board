@@ -30,6 +30,7 @@ const labels = {working:'工作中',dispatched:'已派发',blocked:'阻塞',wait
   stopped:'已停止',idle:'空闲',local:'本地整理',accepted:'已验收',closed:'已关闭',unconfirmed:'未确认',
   interrupted:'已中断',paused:'已暂停',live:'在线',exited:'已退出',stale:'失联',failure:'失败',success:'成功',
   cancellation:'已取消',interruption:'已中断',approval_needed:'待授权',root_completion:'已完成'}
+const gateLabels={...labels,open:'待拍板',resolved:'已处理',accepted:'已接受',approved:'已批准',rejected:'已拒绝'}
 const good = s => ['completed','done','succeeded','success'].includes(s)
 const busy = s => ['working','running','dispatched','active','in_progress','live'].includes(s)
 const need = s => ['needs_you','needs-you','permission','blocked','waiting','failed','interrupted','failure'].includes(s)
@@ -985,7 +986,7 @@ function taskInfo(t){
     (t.agentLinkInferred?field('关联依据','按标题推断，执行者待核实'):'')+
     (person?.worktreeId?line('工作树',btn('tree',person.worktreeId,'查看所在工作树 ›')):'')+
     (t.historical?field('工作区','历史工作区'):'')+
-    decisions.map(g=>field('决策状态',isKnownState(g.state)?labels[g.state]:g.state==='open'?'待拍板':'请在原任务核对')).join('')+'</dl>'+
+    decisions.map(g=>field('决策状态',Object.hasOwn(gateLabels,g.state)?gateLabels[g.state]:'请在原任务核对')).join('')+'</dl>'+
     (deps.length?title('依赖任务')+related(deps):'')+(after.length?title('后续任务')+related(after):'')+
     '<details class="original"><summary>派发记录 · '+t.attempts.length+' 次</summary>'+
     t.attempts.map((d,i)=>'<div class="row"><span>第 '+(i+1)+' 次</span>'+
