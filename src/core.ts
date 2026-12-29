@@ -182,7 +182,11 @@ export function linkBoard(input:Inputs) {
     }))
   const agents=dedupeAgents(spaces.flatMap(w=>w.agents.map(a=>({...a}))))
   const agentById=new Map(agents.map(a=>[a.id,a]))
-  const tasks=input.tasks.filter(t=>byTask.has(t.id)).map(t=>{
+  // Equal-priority alerts and equally recent results inherit this project-local order.
+  const ordered=input.tasks.filter(t=>byTask.has(t.id))
+    .map(task=>({task,created:parseTimestampMs(task.created)}))
+    .sort((a,b)=>a.created-b.created||a.task.id.localeCompare(b.task.id))
+  const tasks=ordered.map(({task:t})=>{
     const attempts=byTask.get(t.id)!
     const latest=currentAttemptOf(attempts,t.current)!
     const space=spaces.find(w=>keyPath(w.id)===keyPath(latest.space))
@@ -212,7 +216,7 @@ export function linkBoard(input:Inputs) {
       agentId:agent?.id||'', agentLinkSource, agentLinkInferred:agentLinkSource==='title_inferred',
       coordinator:people.get(agent?.parent||'')||space?.bot||owners[0]?.owner||'',
       ownerIds:owners.map(i=>i.id), deps:t.deps.filter(id=>byTask.has(id))}
-  }).sort((a,b)=>a.created.localeCompare(b.created))
+  })
 
   // Deterministically pick ONE winning task/dispatch per agent and apply its cohesive telemetry tuple.
   for(const agent of agents){
