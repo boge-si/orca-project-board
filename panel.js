@@ -1786,10 +1786,15 @@ function updateRows(){
   const test=page==='task'&&taskMatcher()
   if(page==='task'&&deliveryView){
     const stages=data.stages.filter(stageDone)
-    const matched=stages.map(s=>({...s,status:'done',finished:s.acceptedAt||s.finished})).filter(s=>
-      (filter==='all'||(filter==='waiting'?awaiting(s):s.accepted))&&test(s))
-      .sort((a,b)=>Number(eventDate(b.finished)||0)-Number(eventDate(a.finished)||0))
-    el('rows').innerHTML=matched.map(s=>stageRow(stageById(s.id))).join('')||empty('没有匹配的交付记录')
+    const matched=stages.filter(s=>filter==='all'||(filter==='waiting'?awaiting(s):s.accepted)).flatMap(stage=>{
+      // Completion and acceptance can be on different days. Show one row at the latest matching event.
+      const events=[stage.finished]
+      if(stage.accepted&&stage.acceptedAt)events.push(stage.acceptedAt)
+      const hits=events.filter(finished=>test({...stage,status:'done',finished}))
+      if(!hits.length)return []
+      return [{stage,latest:Math.max(...hits.map(value=>Number(eventDate(value))))}]
+    }).sort((a,b)=>b.latest-a.latest)
+    el('rows').innerHTML=matched.map(({stage})=>stageRow(stage)).join('')||empty('没有匹配的交付记录')
     el('amount').textContent='命中 '+matched.length+' / '+stages.length+' 项'
     return
   }
