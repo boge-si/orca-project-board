@@ -3,6 +3,7 @@
 import {readFileSync,writeFileSync,mkdirSync} from 'node:fs'
 import {join,resolve} from 'node:path'
 import {fileURLToPath} from 'node:url'
+import {inlinePanel} from './panel-assets.mjs'
 import {build} from 'esbuild'
 import {catalog,collect} from '../src/reader.ts'
 
@@ -80,13 +81,9 @@ const boot=await build({
     }
   `,resolveDir:root,loader:'js'},bundle:true,platform:'browser',write:false,format:'iife',target:'es2022'
 })
-const script=source=>'<script>'+source.replace(/<\/script/gi,'<\\/script')+'</script>'
-const html=read('panel.html').replace('<link rel="stylesheet" href="board.css">',()=>'<style>'+read('board.css')+
-  '.demo-label{font-size:11px;letter-spacing:.03em;padding-top:6px;color:var(--warn);text-align:center}</style>')
+const html=inlinePanel(read,boot.outputFiles[0].text,
+  '.demo-label{font-size:13px;letter-spacing:.03em;padding-top:6px;color:var(--warn);text-align:center}')
   .replace('<header>','<header><div class="demo-label">离线模拟 · 关联示例 #207 · 不写回 Orca</div>')
-  .replace('<script src="board-data.js" defer></script>',()=>script(read('board-data.js')))
-  .replace('<script src="board-report.js" defer></script>',()=>script(read('board-report.js')))
-  .replace('<script src="panel.js" defer></script>',()=>script(boot.outputFiles[0].text)+script(read('panel.js')))
 mkdirSync(dest,{recursive:true})
 writeFileSync(join(dest,'index.html'),html)
 console.log('离线预览',dest,'采样任务',snapshot?.tasks.length??0,'采样事项',snapshot?.items.length??0)

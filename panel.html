@@ -3,18 +3,29 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1, viewport-fit=cover">
-  <title>项目看板</title>
+  <title>项目驾驶舱</title>
   <link rel="stylesheet" href="board.css">
+  <link rel="stylesheet" href="board-team.css">
+  <link rel="stylesheet" href="board85-branches.css">
 </head>
 <body>
   <header>
     <div class="toolbar">
-      <div class="project"><select id="project" aria-label="切换项目" disabled><option>读取本机项目…</option></select><span id="chevron"></span></div>
-      <nav id="nav" aria-label="看板视图"></nav>
+      <div class="project">
+        <span id="logo" aria-hidden="true"></span>
+        <h1 id="cockpit">项目驾驶舱</h1>
+        <button id="back-home" data-op="portfolio-back" hidden>项目驾驶舱</button>
+        <span id="divider" aria-hidden="true" hidden>/</span>
+        <select id="project" aria-label="切换项目" hidden disabled><option>读取本机项目…</option></select>
+      </div>
+      <nav id="nav" aria-label="项目导航" hidden></nav>
       <div id="presentation" role="status" hidden></div>
       <div class="tools">
-        <button id="inbox" data-op="goto" data-id="todo" aria-label="待办与风险" title="待办与风险"></button>
-        <button id="top-links" data-op="links" data-id="" aria-label="管理关联" title="管理关联"></button>
+        <details id="settings" hidden>
+          <summary id="settings-toggle" aria-label="项目设置" title="项目设置"></summary>
+          <div id="settings-content"></div>
+        </details>
+        <button id="reports" data-op="report" aria-label="日报与周报" title="日报与周报" hidden></button>
         <button id="refresh" aria-label="刷新数据" title="刷新数据"></button>
         <button id="fullscreen" aria-label="全屏汇报" title="全屏汇报" aria-pressed="false"></button>
       </div>
@@ -22,11 +33,12 @@
     <span id="stamp" role="status">连接 Orca</span>
   </header>
   <div id="notice" role="status"></div>
-  <div id="scope-tools" hidden></div>
   <main id="view" aria-live="polite"></main>
   <dialog id="sheet" aria-labelledby="heading"></dialog>
   <script src="board-data.js" defer></script>
   <script src="board-report.js" defer></script>
+  <script src="board-team.js" defer></script>
+  <script src="board85-branches.js" defer></script>
   <script src="panel.js" defer></script>
 </body>
 </html>

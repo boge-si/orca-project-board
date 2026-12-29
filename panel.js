@@ -1,8 +1,8 @@
 'use strict'
 const el = id => document.getElementById(id)
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c])
-const names = {home:'总览',agent:'智能体',task:'任务',stage:'里程碑',tree:'工作树'}
-const moduleNames = {worktrees:'工作区',agents:'智能体',orchestration:'编排',bots:'机器人',git:'Git',history:'历史用量',sharing:'共享存储'}
+const names = {home:'总览',agent:'智能体协作',task:'任务与交付',tree:'分支与工作树'}
+const moduleNames = {worktrees:'工作区',agents:'智能体',orchestration:'编排',bots:'机器人',git:'Git',sharing:'共享存储'}
 const symbols = {
   home:'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
   stage:'M5 22V3c5-4 9 4 15 0v11c-6 4-10-4-15 0',
@@ -20,7 +20,7 @@ const symbols = {
   collapse:'M3 9h6V3m6 0v6h6M3 15h6v6m6 0v-6h6',
   pane:'M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zm10 0v16',
   report:'M6 3h8l5 5v13H5V3zm8 0v5h5M9 12h6m-6 4h5',
-  more:'M4 8h16M4 16h16'
+  settings:'M4 7h9m4 0h3M4 17h3m4 0h9M17 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0M11 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0'
 }
 const icon = key => '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="'+symbols[key]+'"/></svg>'
 const labels = {working:'工作中',dispatched:'已派发',blocked:'阻塞',waiting:'等待中',needs_you:'待你处理',
@@ -33,10 +33,7 @@ const labels = {working:'工作中',dispatched:'已派发',blocked:'阻塞',wait
 const good = s => ['completed','done','succeeded','success'].includes(s)
 const busy = s => ['working','running','dispatched','active','in_progress','live'].includes(s)
 const need = s => ['needs_you','needs-you','permission','blocked','waiting','failed','interrupted','failure'].includes(s)
-const explicitIdle = s => ['idle','ready','done','completed','succeeded','stopped','inactive','canceled','cancelled'].includes(s)
 const isKnownState = s => Boolean(s && Object.prototype.hasOwnProperty.call(labels,s))
-const isUnknownState = s => !s || s==='unknown' || !isKnownState(s)
-const STALE_ACTIVITY_MS = 30 * 60 * 1000
 const color = s => good(s)||s==='accepted'?'ok':busy(s)?'live':need(s)?'warn':'neutral'
 const stateCue = s => {
   if(good(s)||s==='accepted') return '✓'
@@ -46,9 +43,9 @@ const stateCue = s => {
   if(!isKnownState(s)||s==='unknown') return '?'
   return '○'
 }
-const stateText = s => isKnownState(s)?labels[s]:(s?'未知('+s+')':'未知')
+const stateText = s => isKnownState(s)?labels[s]:'待核实'
 const badge = s => '<span class="badge '+color(s)+'"><span class="cue" aria-hidden="true">'+stateCue(s)+'</span>'+esc(stateText(s))+'</span>'
-const attr = (op,id='') => ' type="button" data-op="'+op+'" data-id="'+esc(id)+'"'
+const attr = (op,id='') => ' type="button" data-op="'+op+'" data-id="'+esc(routeKey(id))+'"'
 const btn = (op,id,label,cls='link') => '<button class="'+cls+'"'+attr(op,id)+'>'+label+'</button>'
 const small = (op,id,symbol,title) => '<button class="square" aria-label="'+esc(title)+'" title="'+esc(title)+'"'+attr(op,id)+'>'+icon(symbol)+'</button>'
 const title = (name,extra='',avatar='') => '<div class="section-title"><h2'+(avatar?' class="coord-title"':'')+'>'+avatar+esc(name)+'</h2>'+extra+'</div>'
@@ -153,6 +150,7 @@ function lastEvent(row){
   return Math.max(...eventsFor(row).map(([,d])=>d?d.getTime():0))
 }
 function refreshCalendar(){
+  if(data&&page==='home'&&overviewDay!==localDay(new Date()))render()
   const now=new Date()
   if(page==='task'&&data&&el('rows')&&(dates.range!=='all'||/今天|昨天/.test(query))){
     const saved=capturePosition()
@@ -169,140 +167,43 @@ function refreshCalendar(){
     if(label!==span.textContent)span.textContent=label
   }
 }
-const compact = n => n==null?'—':n>=1e6?(n/1e6).toFixed(1)+'M':n>=1000?(n/1000).toFixed(1)+'K':String(n)
 const word = parts => parts.filter(Boolean).map(esc).join(' · ')
 const countDone = tasks => tasks.filter(t=>t&&good(t.status)).length
 const api = (method,payload={}) => window.orca.plugin.request(method,payload,{timeoutMs:60000})
-const prefsKey = 'activeProject'
-const MAX_GRAPH_AGENTS = 48
-
-// Redact local filesystem paths in Relationship Graph labels, tooltips, states, sources, and reasons
-// (including log_C:/..., log_/home/..., log_../..., log_~/..., 日志在/home/..., “/home/...”, 请看../secret, //server/share/...)
-// while keeping /api/v1/users & https:// intact.
-const GRAPH_OS_ROOTS='Users|home|etc|var|tmp|opt|root|proc|sys|mnt|srv|usr|bin|sbin|dev|lib|boot|run|media|Library|Volumes|Applications|System|private|workspace|workspaces|data|repos|projects'
-const GRAPH_OS_PATH_RE=new RegExp('(?:^|[^A-Za-z0-9.\\-/])\\/(?:'+GRAPH_OS_ROOTS+')(?:\\/|$)')
-const GRAPH_TRAVERSAL_RE=/(?:^|[^A-Za-z0-9.])\.\.(?:[\\/]|$)/
-const GRAPH_HOME_REL_RE=/(?:^|[^A-Za-z0-9.\-/])~[\\/]/
-const GRAPH_UNC_SLASH_RE=/(?<!:)\/\/[^\s/]+\/[^\s/]+/
-const GRAPH_DRIVE_OR_FILE_RE=/(?:(?:^|[^A-Za-z])[A-Za-z]:[\\/]|\\\\[^\s\\]+|file:\/\/)/i
-const GRAPH_SAFE_STAGES=new Set([
-  'working','ready','dispatched','completed','failed','settled','input_accepted',
-  'waiting','blocked','idle','running','starting','stopping','released','cancelled',
-  'canceled','done','succeeded','in_progress','pending','paused','active','inactive'
-])
-function safeGraphStage(raw){
-  const v=String(raw||'').trim().toLowerCase()
-  return GRAPH_SAFE_STAGES.has(v)?v:''
-}
-function redactGraphText(s){
-  const str=String(s??'')
-  if(!str) return ''
-  return (GRAPH_DRIVE_OR_FILE_RE.test(str)||GRAPH_UNC_SLASH_RE.test(str)||GRAPH_HOME_REL_RE.test(str)||GRAPH_TRAVERSAL_RE.test(str)||GRAPH_OS_PATH_RE.test(str))
-    ? '[路径已省略]'
-    : str
-}
-const safeGraphStateText = s => isKnownState(s)?labels[s]:(s?'未知('+redactGraphText(s)+')':'未知')
-
-// Deterministic opaque key for graph DOM attributes (never leaks raw orcaSessionId/paneKey/paths into SVG attributes).
-function opaqueGraphKey(logicalKey){
-  let h1=0x811c9dc5, h2=0x01000193
-  const str=String(logicalKey)
-  for(let i=0;i<str.length;i++){
-    const c=str.charCodeAt(i)
-    h1=Math.imul(h1^c,0x01000193)>>>0
-    h2=Math.imul(h2^(c+i),0x85ebca6b)>>>0
-  }
-  return 'gn-'+h1.toString(16).padStart(8,'0')+h2.toString(16).padStart(8,'0')
-}
-
-function elapsed(ts){
-  if(!ts||ts<=0) return ''
-  const diff=Math.max(0,Date.now()-ts)
-  const mins=Math.floor(diff/60000)
-  if(mins<1) return '<1m'
-  if(mins<60) return mins+'m'
-  const hours=Math.floor(mins/60)
-  if(hours<24) return hours+'h '+(mins%60)+'m'
-  return Math.floor(hours/24)+'d '+(hours%24)+'h'
-}
-function truncateText(str,max){
-  const s=String(str||'')
-  return s.length>max?s.slice(0,max-1)+'…':s
-}
-// CJK + wide-Latin aware visual width truncation so SVG labels never overflow 192px/154px node boxes.
-function truncateVisual(str,maxUnits){
-  const s=String(str||'')
-  let used=0, out=''
-  for(const ch of s){
-    const cp=ch.codePointAt(0)
-    const w=cp>0x2e7f?2.0:/[MWQG@%&]/.test(ch)?1.65:/[A-Z]/.test(ch)?1.25:/[il1.,:;!|'` ]/.test(ch)?0.65:1.0
-    if(used+w>maxUnits) return out+'…'
-    out+=ch
-    used+=w
-  }
-  return out
-}
-
 function cssEscapeAttr(val){
   return String(val??'').replace(/\\/g,'\\\\').replace(/"/g,'\\"')
 }
 
 let data=null, page='home', query='', filter='all', seq=0, projectsSeq=0, refreshing=false, alertText='', modalTrail=[]
-let activeProjectId='', lastSuccessAt=0, moduleLastSuccess={}, pendingRefresh=false, dirtyEdit=false
-let agentFilter='all', agentProvider='', agentTree='', agentQuery='', agentView='tree', graphCompact=false, graphShowAll=false
-let selectedGraphKey='', selectedAgentId=''
-let sortStages=false,fullGraph=false,previewOpen=true
+let activeProjectId='', lastSuccessAt=0, pendingRefresh=false, dirtyEdit=false
 const foldState=new Map()
 const foldAttr=(key,initial=false)=>' data-fold="'+esc(key)+'"'+((foldState.get(key)??initial)?' open':'')
-let pinnedAgentIds=new Set()
-let lastFocusSelector=null, lastFocusElement=null, currentGraphState=null
-let graphNodeLookup=new Map()
-
 const view=el('view'), sheet=el('sheet'), project=el('project')
 const taskById=id=>data?.tasks.find(t=>t.id===id)
 const stageById=id=>data?.stages.find(s=>s.id===id)
-const treeById=id=>data?.trees.find(w=>w.id===id)
-const agentById=id=>data?.agents.find(a=>a.id===id)
-const botById=id=>id?(data?.bots||[]).find(b=>b.id===id):null
-const treeCoordinatorId=w=>w?.botId||(w?.bot?'bot:'+w.bot:'')
-function parentById(id){
-  if(!id) return null
-  const p=(data?.parents||[]).find(x=>x.id===id)||botById(id)
-  if(p) return p
-  const botTree=(data?.trees||[]).find(w=>treeCoordinatorId(w)===id)
-  if(botTree) return {id,name:botTree.bot||'工作区负责人',kind:'机器人（元数据缺失）',state:'unknown',missingMeta:true}
-  return null
-}
+let lastFocusSelector=null,lastFocusElement=null,sortStages=false
+let team=null,teamState={},branchState={},treeTarget='',deliveryRange='today',overviewDay=0
+let allProjectsId='',portfolio=null,returnToPortfolio=null,report=null
+const reportPreview=window.BoardReport?.createPreview()
+const isPortfolio=()=>Boolean(allProjectsId&&activeProjectId===allProjectsId)
+const known=(value,partial)=>partial&&!value?'—':num(value)
 
-// A workspace owner coordinates a root session. Its provider still identifies the executor.
-function agentOwner(a){
-  if(a.ownerSource==='归属冲突')return {}
-  if(a.ownerId)return {bot:botById(a.ownerId),role:a.ownerSource}
-  if(a.source==='group-chat') return {bot:botById(a.botId),role:'群聊关联'}
-  if(a.botId) return {bot:botById(a.botId),role:'所属机器人'}
-  // Resolve against this project's full snapshot, including parents hidden by a filter.
-  const visited=new Set([a.id])
-  let current=a
-  while(current.parent){
-    if(visited.has(current.parent)) return {}
-    const parent=agentById(current.parent)
-    if(!parent){
-      const external=(data.parents||[]).find(p=>p.id===current.parent)
-      if(currentPanel()&&!external?.botId)return {}
-      return {bot:botById(external?.botId||external?.id),role:'协调方'}
-    }
-    if(parent.ownerSource==='归属冲突')return {}
-    if(parent.ownerId)return {bot:botById(parent.ownerId),role:'来自父会话'}
-    if(parent.botId) return {bot:botById(parent.botId),role:parent.parent?'来自父会话':'来自主会话'}
-    visited.add(parent.id)
-    current=parent
+// 组合标识只留在内存中，刷新、焦点恢复和项目切换都用同一份映射。
+const refs=new Map(),keys=new Map()
+function routeKey(id){
+  if(!id||/^[\w.-]+$/.test(id))return id
+  if(!keys.has(id)){
+    const key='@'+keys.size
+    keys.set(id,key)
+    refs.set(key,id)
   }
-  if(data.coverage)return {}
-  return {bot:botById(treeById(current.workspace)?.botId),role:'工作区负责人'}
+  return keys.get(id)
 }
-const ownerLabel=o=>o.bot||o.role==='群聊关联'?'<small class="agent-owner">'+word([o.role,o.bot?.name])+'</small>':''
-const avatarAttr=bot=>bot?' data-avatar="'+data.bots.indexOf(bot)+'"':''
-const avatarStamp=bot=>'<span class="stamp" aria-hidden="true"'+avatarAttr(bot)+'>'+icon('agent')+'</span>'
+const routeId=value=>refs.get(value)??value
+const selectedProject=()=>routeId(project.value)
+const sensitive=/(?:[a-z]:[\\/]|\\\\|file:\/\/|(?:^|[\s（“"'，：])(?:~|\.\.)?\/[^\s/]|::|orca_session_id:)/i
+const label=value=>sensitive.test(value)?'已隐藏敏感信息':value
+
 const avatarRequests=new Map(), avatarThumbs=new Map()
 const avatarMessages={
   home:'没有找到对应的本机 Bot 目录，请核对所在设备和账户。',
@@ -325,7 +226,7 @@ async function avatarThumbnail(botId){
   if(typeof first==='string'&&first.startsWith('data:image/png;base64,'))return {src:first}
   if(first?.unchanged&&cached?.version===first.version&&cached)return cached
   // Offline and older bridges can return no information about an avatar.
-  if(first==null||first.reason==='default')return {}
+  if(first==null)return {}
   if(first?.reason)return {reason:first.reason}
   if(!first.data)return {}
   if(!Number.isInteger(first.parts)||first.parts<1||first.parts>5)return {reason:'request'}
@@ -350,181 +251,63 @@ async function avatarThumbnail(botId){
   }catch{return {reason:'decode'}}
 }
 
+const avatarSlots=new Map(),botNames=new Map()
+function avatar({botId,name,child=false,active=false,size=32}={},requestedSize=size){
+  const px=Number.isFinite(requestedSize)?requestedSize:32
+  const key=botId?routeKey('bot:'+botId):''
+  if(key)avatarSlots.set(key,botId)
+  const classes='ck-avatar'+(child?' is-child':'')+(active?' is-active':'')
+  const initialName=botNames.get(botId)||(!child&&name)||''
+  const first=Array.from(String(sensitive.test(initialName)?'':initialName).trim())[0]||''
+  const variant=botId?Array.from(botId).reduce((n,c)=>n+c.codePointAt(0),0)%5:0
+  return '<span class="'+classes+'" style="--ava:'+px+'px" aria-hidden="true"'+(key?' data-avatar="'+key+'"':'')+'>'+
+    '<span class="ck-face tone-'+variant+'">'+icon('agent')+'<span class="ck-initial">'+esc(first)+'</span></span>'+
+    (child?'<span class="ck-child">子</span>':'')+'</span>'
+}
 function avatarProblem(slot,reason){
-  if(!slot.isConnected||!Object.hasOwn(avatarMessages,reason))return
+  if(!slot.isConnected)return
+  if(reason==='default'&&slot.querySelector('.ck-initial').textContent){
+    slot.classList.add('initial')
+    return
+  }
+  if(!Object.hasOwn(avatarMessages,reason))return
   const message=avatarMessages[reason]
-  slot.setAttribute('title',message)
+  slot.title=message
   if(slot.closest('.dialog-top')){
     const note=sheet.querySelector('[data-avatar-note]')
     if(note){note.textContent=message;note.hidden=false}
   }
 }
-
 function loadAvatars(root){
-  for(const slot of root.querySelectorAll('[data-avatar]')){
-    const bot=data.bots[slot.dataset.avatar]
-    if(!bot) continue
-    if(!avatarRequests.has(bot.id)){
-      if(avatarRequests.size>=32)avatarRequests.delete(avatarRequests.keys().next().value)
-      avatarRequests.set(bot.id,avatarThumbnail(bot.id).catch(()=>({reason:'request'})))
-    }
-    avatarRequests.get(bot.id).then(result=>{
+  for(const slot of root.querySelectorAll('.ck-avatar[data-avatar]:not([data-requested])')){
+    const id=avatarSlots.get(slot.dataset.avatar)
+    if(!id)continue
+    slot.dataset.requested=''
+    if(!avatarRequests.has(id))avatarRequests.set(id,avatarThumbnail(id).catch(()=>({reason:'request'})))
+    avatarRequests.get(id).then(result=>{
       if(!slot.isConnected)return
-      const {src,version}=result
-      if(!src){
-        avatarThumbs.delete(bot.id)
+      if(!result.src){
+        avatarThumbs.delete(id)
         return avatarProblem(slot,result.reason)
       }
-      if(version&&!avatarThumbs.has(bot.id)&&avatarThumbs.size>=32)avatarThumbs.delete(avatarThumbs.keys().next().value)
-      if(version)avatarThumbs.set(bot.id,result)
-      const svg=slot.localName==='g'
-      const image=svg?document.createElementNS(slot.namespaceURI,'image'):new Image()
-      image.addEventListener('load',()=>slot.classList.add('loaded'))
-      image.addEventListener('error',()=>{
+      if(result.version&&!avatarThumbs.has(id)&&avatarThumbs.size>=32)avatarThumbs.delete(avatarThumbs.keys().next().value)
+      if(result.version)avatarThumbs.set(id,result)
+      const image=new Image()
+      image.alt=''
+      image.onload=()=>slot.classList.add('loaded')
+      image.onerror=()=>{
         image.remove()
         if(!slot.isConnected)return
-        avatarThumbs.delete(bot.id)
+        avatarThumbs.delete(id)
         avatarProblem(slot,'decode')
-      })
-      if(svg){
-        image.setAttribute('width','18')
-        image.setAttribute('height','18')
-        image.setAttribute('clip-path','url(#g-avatar-circle)')
-        image.setAttribute('href',src)
-      }else{
-        image.alt=''
-        image.src=src
       }
-      slot.append(image)
+      image.src=result.src
+      slot.querySelector('.ck-face').append(image)
     })
   }
 }
 const stageFor=id=>data?.stages.find(s=>s.tasks.includes(id))
 const unassigned=()=>data?data.tasks.filter(t=>!stageFor(t.id)):[]
-const jobsFor=a=>data?data.tasks.filter(t=>t.agentId===a.id):[]
-const currentAttempt=job=>{
-  if(!job||!Array.isArray(job.attempts)||!job.attempts.length) return null
-  return job.attempts.find(d=>d.id===job.current)||job.attempts[0]
-}
-// Deterministic winning task/dispatch selector (matches src/core.ts selectWinningTask).
-function winningJobFor(a){
-  const jobs=jobsFor(a)
-  if(!jobs.length) return null
-  const ranked=jobs.map(t=>{
-    const attempt=currentAttempt(t)
-    const activeOrAttn=
-      busy(t.status)||need(t.status)||
-      busy(attempt?.state||'')||need(attempt?.state||'')||
-      attempt?.liveness==='live'||Boolean(attempt?.attention?.requiresAction)
-    const tier=activeOrAttn?0:(!good(t.status)?1:2)
-    const created=parseIsoMs(t.created)
-    const ts=Math.max(attempt?.livenessObservedAt||0,parseIsoMs(t.finished),created)
-    return {task:t,attempt,tier,ts,created}
-  })
-  ranked.sort((x,y)=>{
-    if(x.tier!==y.tier) return x.tier-y.tier
-    if(x.ts!==y.ts) return y.ts-x.ts
-    const dc=y.created-x.created
-    if(dc!==0) return dc
-    return String(x.task.id).localeCompare(String(y.task.id))
-  })
-  return {task:ranked[0].task,attempt:ranked[0].attempt}
-}
-function cohesiveTelemetry(a){
-  const win=winningJobFor(a)
-  const att=win?.attempt
-  const hasAttLiveness=Boolean(att&&(att.liveness!==undefined||att.livenessObservedAt!==undefined||att.livenessSource!==undefined))
-  // Never borrow telemetry from a different dispatch; only fall back to agent-level fields when no winning dispatch exists
-  // or when the winning task matches linkBoard's primaryTaskId (or legacy fixture without primaryTaskId).
-  const canFallback=!att||!a.primaryTaskId||win.task.id===a.primaryTaskId
-  const stageRaw=(att&&att.stage)||(canFallback?a.stage:'')
-  return {
-    job:win?.task||null,
-    attempt:att||null,
-    model:(att&&att.model)||(canFallback?a.model:'')||'',
-    liveness:hasAttLiveness?att.liveness:(canFallback?a.liveness:undefined),
-    livenessObservedAt:hasAttLiveness?att.livenessObservedAt:(canFallback?a.livenessObservedAt:undefined),
-    livenessSource:hasAttLiveness?att.livenessSource:(canFallback?a.livenessSource:undefined),
-    stage:safeGraphStage(stageRaw),
-    attention:(att&&att.attention)||(canFallback?a.attention:undefined),
-    nextAction:(att&&att.nextAction)||(canFallback?a.nextAction:'')||''
-  }
-}
-const agentModel=a=>cohesiveTelemetry(a).model
-const isLivenessStale=a=>{
-  const tel=cohesiveTelemetry(a)
-  if(tel.liveness==='stale') return true
-  if(tel.liveness==='live'&&tel.livenessObservedAt>0&&Date.now()-tel.livenessObservedAt>STALE_ACTIVITY_MS) return true
-  return false
-}
-const isFailedAgent=a=>{
-  const tel=cohesiveTelemetry(a)
-  return Boolean(['failed','interrupted'].includes(a.state)||a.interrupted||a.mainOutcome==='failure'||(tel.attention?.categories||[]).includes('failure'))
-}
-const isAttentionAgent=a=>{
-  const tel=cohesiveTelemetry(a)
-  return Boolean(need(a.state)||isFailedAgent(a)||tel.attention?.requiresAction)
-}
-// Stale/unconfirmed liveness=live or terminal work state never counts as 运行中.
-const isLiveAgent=a=>{
-  if(a.historyOnly||a.activityUnknown||a.interrupted||a.mainOutcome==='failure'||['exited','dead'].includes(a.liveness)||isLivenessStale(a))return false
-  if(busy(a.state)) return true
-  return false
-}
-const isIdleAgent=a=>Boolean(explicitIdle(a.state)&&!isAttentionAgent(a)&&!isLiveAgent(a))
-const agentTone=a=>isAttentionAgent(a)?'warn':isLiveAgent(a)?'live':good(a.state)?'ok':'neutral'
-
-// Honest separation of Work State vs Connection/Liveness Observation (never fabricates heartbeat or substitutes refresh time).
-const hasReportedState=s=>Boolean(s&&s!=='unknown')
-function describeLiveness(a){
-  const tel=cohesiveTelemetry(a)
-  const obsAt=typeof tel.livenessObservedAt==='number'&&tel.livenessObservedAt>0?tel.livenessObservedAt:0
-  const obsTime=obsAt?'观测 '+time(obsAt):''
-  const src=tel.livenessSource?(' · '+tel.livenessSource):''
-  if(tel.liveness==='live'){
-    if(obsAt&&Date.now()-obsAt>STALE_ACTIVITY_MS){
-      return {text:'待确认（久未更新）',tone:'warn',detail:obsTime+src}
-    }
-    return {text:'在线',tone:'live',detail:obsTime+src}
-  }
-  if(tel.liveness==='stale'){
-    return {text:'待确认（失联）',tone:'warn',detail:obsTime+src}
-  }
-  if(tel.liveness==='exited'){
-    return {text:'已退出',tone:'neutral',detail:obsTime+src}
-  }
-  if(tel.liveness&&tel.liveness!=='unknown'){
-    return {text:labels[tel.liveness]||tel.liveness,tone:'neutral',detail:obsTime+src}
-  }
-  const lastActivity=a.updated||a.stateStartedAt||0
-  if(busy(a.state)&&lastActivity&&Date.now()-lastActivity>STALE_ACTIVITY_MS){
-    return {text:'待确认（久未更新）',tone:'warn',detail:''}
-  }
-  return null
-}
-
-const attentionText=a=>{
-  const tel=cohesiveTelemetry(a)
-  const parts=[]
-  if(a.interrupted) parts.push('已中断')
-  if(a.mainOutcome==='failure') parts.push('执行失败')
-  if(tel.attention?.reason) parts.push(tel.attention.reason)
-  else if(tel.attention?.categories?.length) parts.push(tel.attention.categories.map(c=>labels[c]||c).join('/'))
-  if(tel.nextAction&&tel.nextAction!=='none') parts.push('建议: '+(labels[tel.nextAction]||tel.nextAction))
-  return parts.join(' · ')
-}
-const sortAgents=list=>[...list].sort((a,b)=>{
-  const dp=Number(pinnedAgentIds.has(b.id))-Number(pinnedAgentIds.has(a.id))
-  if(dp!==0) return dp
-  const rank=x=>isAttentionAgent(x)?0:isLiveAgent(x)?1:isIdleAgent(x)?2:3
-  const dr=rank(a)-rank(b)
-  if(dr!==0) return dr
-  const dt=(b.updated||b.stateStartedAt||0)-(a.updated||a.stateStartedAt||0)
-  if(dt!==0) return dt
-  return String(a.name||'').localeCompare(String(b.name||''))
-})
-const metric = (value,label,op,id) => btn(op,id,'<strong>'+value+'</strong><span>'+label+'</span>','metric')
-
 function syncHeaderOffset(){
   const hdr=document.querySelector('header')
   if(!hdr) return
@@ -532,162 +315,227 @@ function syncHeaderOffset(){
   const tall=h>window.innerHeight*.35
   hdr.classList.toggle('tall',tall)
   if(h>0) document.documentElement.style.setProperty('--header-h',tall?'0px':Math.ceil(h+4)+'px')
-  const foot=bottomNav?.matches?el('nav').getBoundingClientRect().height:0
-  document.documentElement.style.setProperty('--nav-h',Math.ceil(foot+12)+'px')
 }
 
-function pending(){
-  const kinds={overdue:'已逾期',decision:'待拍板',dirty:'未提交',unmerged:'未合并',behind:'落后上游',ahead:'领先上游',idle_24h:'闲置超 24 小时',attention:'需关注',failure:'失败'}
-  // One destination counts once. Keep other reasons visible under its highest-priority action.
-  const priority=a=>isDecision(a)?0:isBlocked(a)?1:a.tone==='warn'?2:3
+
+function numberedNames(rows,field,id){
+  const count=new Map(),order=new Map()
+  for(const r of rows)count.set(r[field],(count.get(r[field])||0)+1)
+  return new Map(rows.map(r=>{
+    const name=r[field]
+    order.set(name,(order.get(name)||0)+1)
+    return [r[id],count.get(name)>1?name+'（'+order.get(name)+'）':name]
+  }))
+}
+function teamFor(snapshot,now){
+  if(!snapshot||!window.BoardData.team)return null
+  const group=BoardData.team(snapshot,now)
+  for(const m of group.members)if(m.botId&&m.name)botNames.set(m.botId,m.name)
+  return group
+}
+function projectStatus(row,snapshot){
+  if(row.error)return ['暂不可读','warn']
+  if(row.summary.decisions)return ['待拍板','warn']
+  if(row.summary.main||row.summary.children||row.summary.workingBots||snapshot?.tasks?.some(t=>busy(t.status))||
+    snapshot?.stages?.some(s=>busy(s.state)&&!stageDone(s)))return ['推进中','ok']
+  if(row.summary.blocked)return ['有阻塞','warn']
+  if(row.partial)return ['待核实','neutral']
+  if(snapshot?.project?.status==='已稳定')return ['已稳定','neutral']
+  return ['暂无运行','neutral']
+}
+function projectPhase(snapshot){
+  if(snapshot?.project?.phase)return label(snapshot.project.phase)
+  const running=snapshot?.stages?.filter(s=>busy(s.state)&&!stageDone(s))||[]
+  if(running.length===1)return '进行中 · '+label(running[0].name)
+  return running.length?running.length+' 项里程碑进行中':''
+}
+function tag(text,tone='neutral',dot=false){
+  return '<span class="ck-tag ck-'+tone+'">'+(dot?'<i aria-hidden="true"></i>':'')+esc(text)+'</span>'
+}
+function branchTags(summary){
+  const labels={merge:['待整合','accent'],clean:['可清理','teal'],review:['先核对','warn']}
+  const tags=Object.entries(labels).map(([key,[name,tone]])=>summary?.[key]>0?tag(num(summary[key])+' '+name,tone):'').join('')
+  if(tags)return tags
+  if(summary?.actionable==null)return '<span>处置待核实</span>'
+  return '<span>'+(summary.active?num(summary.active)+' 个作业中':'暂无待处置记录')+'</span>'
+}
+// 首页只读取轻量清单。曾打开的项目可以暂用带时间的详情，手动刷新或清单有变化时失效。
+const treeReadings=new Map()
+function rememberTrees(id,report){
+  treeReadings.delete(id)
+  if(report?.summary?.actionable==null)return
+  const scope=report.online===false?'仅本地 Git 状态':report.partial?'远端清单不全':''
+  const occupied=report.trees?.some(t=>!t.main&&t.action!=='active'&&team?.occupants(t.id).some(n=>n.active))
+  const summary=occupied?{total:report.summary.total}:report.summary
+  treeReadings.set(id,{summary,scope:occupied?'占用需核对':scope,at:Date.now()})
+}
+function recentTrees(id,summary,now){
+  const last=treeReadings.get(id)
+  if(!last||summary?.actionable!=null||summary?.total==null||summary.total!==last.summary.total||
+    summary.active!==last.summary.active||now-last.at>=30000)return {summary}
+  return {summary:last.summary,note:['上次详情 '+time(last.at),last.scope].filter(Boolean).join(' · ')}
+}
+function treeGlance(summary,overview=false,note=''){
+  const total=summary?.total==null?'工作树数量待核实':num(summary.total)+' 个工作树'
+  return '<span class="ck-trees"><span>'+icon('tree')+total+'</span><span class="ck-tags">'+
+    (overview&&summary?.active&&summary?.actionable?tag(num(summary.active)+' 作业中','ok'):'')+branchTags(summary)+'</span>'+
+    (note?'<small>'+esc(note)+'</small>':'')+'</span>'
+}
+function face(person,size){
+  return avatar({...person,size})
+}
+function personLine(person,lead=false){
+  return face(person,lead?36:26)+'<span class="ck-person-info"><b>'+esc(label(person.name))+'</b>'+
+    (person.role?'<span>'+esc(label(person.role))+'</span>':'')+'</span>'
+}
+function projectTeam(group){
+  const lead=group?.lead
+  const people=group?.members.filter(m=>!lead||m.botId!==lead.botId)||[]
+  const control='<span class="ck-lead">'+(lead?personLine(lead,true):'<span>暂无已核实的总控</span>')+
+    tag('项目总控','accent')+'</span>'
+  const chips=people.map(p=>'<span class="ck-member">'+personLine(p)+'</span>').join('')
+  return control+(chips?'<span class="ck-team">'+chips+'</span>':'')
+}
+function projectCard({row,name,group,status,phase,summary,note}){
+  const s=row.summary
+  const live=[s.workingBots?num(s.workingBots)+' 个 Bot 工作中':'',s.children?num(s.children)+' 个子智能体运行中':'',
+    s.decisions?num(s.decisions)+' 项待拍板':'',s.blocked?num(s.blocked)+' 项阻塞':'',s.delivered?num(s.delivered)+' 项今日交付':''].filter(Boolean)
+  if(row.partial&&!row.error)live.push('仅展示已核实记录')
+  const text=row.error?'进入项目重新读取':live.join(' · ')||'暂无运行或今日交付记录'
+  return btn('drill',JSON.stringify([row.projectId]),
+    '<span class="ck-project-head"><span><strong>'+esc(name)+'</strong>'+(phase?'<small>'+esc(phase)+'</small>':'')+'</span>'+
+    tag(...status,true)+'</span>'+(row.error?'':projectTeam(group)+treeGlance(summary,false,note))+
+    '<span class="ck-project-foot"><span>'+esc(text)+'</span><b>进入 ›</b></span>','ck-project')
+}
+
+// 只使用已有汇总。首页不逐仓扫描，也不将未查的 Git 统计累加为零。
+function metrics(cards){
+  const {summary}=portfolio.model
+  const partial=portfolio.partial
+  const count=key=>known(summary[key],partial)
+  const active=cards.filter(c=>c.status[0]==='推进中').length
+  const sum=key=>cards.length&&cards.every(c=>c.summary?.[key]!=null)?cards.reduce((n,c)=>n+c.summary[key],0):null
+  const metric=(key,value,name,note='')=>'<div class="ck-metric" data-metric="'+key+'"><strong>'+value+'</strong><span>'+name+'</span>'+
+    (note?'<small>'+note+'</small>':'')+'</div>'
+  return '<section class="ck-metrics" aria-label="全局指标">'+
+    metric('projects',count('projects'),'名下项目',known(active,partial)+' 个推进中')+
+    metric('workingBots',count('workingBots'),'工作中 Bot')+
+    metric('children',count('children'),'运行中子智能体')+
+    metric('worktrees',num(sum('actionable')),'待处置工作树',num(sum('merge'))+' 整合 · '+num(sum('clean'))+' 清理 · '+num(sum('review'))+' 核对')+
+    '</section>'
+}
+function decisions(cards){
+  const rows=portfolio.model.details.decisions
+  if(!rows.length)return ''
+  const byId=new Map(cards.map(c=>[c.row.projectId,c]))
+  return '<div class="ck-decisions" role="region" aria-label="需你拍板">'+rows.map(r=>{
+    const {name,group}=byId.get(r.projectId)
+    const who=group?.[r.op](r.id)
+    return btn('drill',JSON.stringify([r.projectId,r.op,r.id]),face(who,30)+
+      '<span class="ck-decision-text"><strong>需你拍板 · '+esc(name)+'</strong><span>'+word([label(who?.name),label(r.title)])+
+      '</span></span><b>查看 ›</b>','ck-decision')
+  }).join('')+'</div>'
+}
+function portfolioPage(){
+  const {model,projects,projectNames}=portfolio
+  // 与 BoardData.build 一致，重复项目只取首条，不能用后一条的成员覆盖前一条。
   const rows=new Map()
-  for(const a of [...(data?.alerts||[])].sort((a,b)=>priority(a)-priority(b))){
-    if(a.op==='tree'&&a.tone==='neutral')continue
-    const key=a.op+':'+a.id
-    const label=kinds[a.kind]||labels[a.kind]||a.kind
-    const first=rows.get(key)
-    if(!first)rows.set(key,{...a,label,also:new Set()})
-    else if(a.kind!==first.kind||a.summary!==first.summary){
-      first.also.add(a.summary===first.summary?label:label+' · '+a.summary)
-    }
-  }
-  return [...rows.values()]
-}
-
-const isDecision=a=>['needs_you','needs-you','decision','approval_needed','permission','input_required'].includes(a.kind)
-const isBlocked=a=>['blocked','failure','failed','error','interrupted','overdue','timeout','stalled','conflict','rate_limited'].includes(a.kind)
-function actionNote(a){
-  const step={
-    decision:'查看决策问题并答复',needs_you:'打开事项确认选择','needs-you':'打开事项确认选择',
-    permission:'核对授权范围',approval_needed:'核对授权范围',overdue:'核实进度或调整截止日',
-    waiting:'核对等待条件',blocked:'查看依赖并解除阻塞',behind:'核对上游差异',
-    interrupted:'核对中断记录，再决定是否重试',failure:'查看失败原因',failed:'查看失败原因'
-  }
-  const agent=a.op==='agent'&&agentById(a.id)
-  const task=a.op==='task'&&taskById(a.id)
-  const blockers=task&&a.kind==='blocked'?task.deps.map(taskById).filter(t=>t&&!good(t.status)):[]
-  const reason=agent?attentionText(agent):a.op==='stage'&&a.kind!=='overdue'?stageById(a.id)?.detail:
-    blockers.length?'未完成依赖 '+blockers.map(t=>t.name).join('、'):task&&isBlocked(a)?task.result:''
-  return [truncateText(reason||'',92),step[a.kind]||'打开详情核对'].filter(Boolean).join(' · ')
-}
-const partialModule=k=>Boolean(data.modules?.[k]&&(!data.modules[k].ok||data.modules[k].partial))
-function overviewRows(){
-  const today=localDay(new Date())
-  const onDay=value=>{const d=eventDate(value);return d&&localDay(d)===today}
-  const delivered=data.stages.filter(s=>stageDone(s)&&(onDay(s.finished)||(s.accepted&&onDay(s.acceptedAt)))).sort((a,b)=>lastEvent(b)-lastEvent(a))
-  const running=[...dedupedAgents().values()].filter(isLiveAgent)
-  const active=data.stages.filter(s=>busy(s.state)&&!stageDone(s))
-  const tasks=data.tasks.filter(t=>busy(t.status))
-  return {delivered,running,active,tasks,review:data.stages.filter(awaiting)}
-}
-function overviewList(id){
-  const {delivered,running,active,tasks,review}=overviewRows()
-  if(id==='review')return hint('完成后待核对的记录。自动事项没有验收字段，不能据此判断项目验收结果。')+
-    (review.map(s=>stageRow(s)).join('')||empty('暂无待核对记录'))
-  if(id==='delivered')return hint('按今天实际完成、关闭或验收的事项与本地里程碑去重，不计单次派发。')+
-    (delivered.map(s=>stageRow(s)).join('')||empty('今天暂无已记录交付'))
-  return title('运行中会话 · '+running.length)+(running.map(a=>agentRow(a,{compact:true})).join('')||hint('未观测到运行中会话。'))+
-    title('进行中事项 · '+active.length)+active.map(s=>stageRow(s)).join('')+
-    title('进行中派发 · '+tasks.length)+tasks.map(taskRow).join('')
-}
-const linkButton=()=>btn('links','','管理关联'+(data.links?.length?' · '+data.links.length:''),'secondary')
-function sourceSummary(){
-  const c=data.coverage
-  if(!c)return '<div class="source-bar">'+linkButton()+'</div>'
-  const count=c.pending||c.gap
-  const message=c.gap?'本机另有 '+c.gap+' 条未归属事项，需核对项目。':
-    count?'可核对其他成员会话，确认后跟进该会话的新事项。':
-    c.members?'仅统计能确认归属的记录，运行状态以实时观测为准。':'暂无已确认的群成员，可按事项编号查找。'
-  const cta=count?btn('links','pending','待核对'+(c.pending?' · '+c.pending+' 个会话':''),'primary'):''
-  return '<section class="source-summary"><div class="fill"><b>'+icon('agent')+'群成员会话 '+c.members+
-    '</b> <span>跟进新事项 '+c.followed+'</span><small>'+esc(message)+'</small></div>'+
-    '<div class="source-actions">'+cta+linkButton()+'</div></section>'
-}
-function workToday(){
-  const {delivered,running,active,tasks}=overviewRows()
-  const work=active.slice(0,2).map(s=>stageRow(s)).join('')+
-    running.slice(0,2).map(a=>agentRow(a,{compact:true})).join('')
-  return '<div class="columns"><section>'+title('运行中',btn('overview','running','查看全部'+icon('right')))+
-    hint(running.length+' 个会话 · '+active.length+' 项事项 · '+tasks.length+' 条派发')+
-    (work||tasks.slice(0,2).map(taskRow).join('')||hint('暂无已确认的进行中记录。'))+'</section>'+
-    '<section>'+title('今日项目交付',data.coverage?'':linkButton())+
-    (delivered.slice(0,3).map(s=>stageRow(s)).join('')||hint('暂无今天完成、关闭或验收的项目记录。'))+
-    (delivered.length>3?btn('overview','delivered','全部 '+delivered.length+' 项'+icon('right')):'')+
-    hint('仅统计已关联的事项与本地里程碑，可按事项编号补充。')+'</section></div>'
-}
-function versionHints(){
-  const rows=data.trees.flatMap(w=>{
-    const g=w.git
-    if(!g)return []
-    const notes=[g.ahead?'领先上游 '+g.ahead+' 个提交':'',g.localAhead?'分支独有 '+g.localAhead+' 个提交':'',
-      g.changes?g.changes+' 项未提交修改':'',!w.main&&w.state==='inactive'&&w.updated&&Date.now()-w.updated>86400000?'闲置超 24 小时':''].filter(Boolean)
-    return notes.length?[btn('tree',w.id,'<span class="fill">'+esc(w.name)+'<small>'+word(notes)+'</small></span>'+icon('right'),'row')]:[]
+  for(const row of projects)if(!rows.has(row.projectId))rows.set(row.projectId,row)
+  const now=Date.now()
+  const cards=model.projects.map(row=>{
+    const project=rows.get(row.projectId)
+    const snapshot=row.error?null:project.snapshot
+    return {row,name:label(projectNames.get(row.projectId)),status:projectStatus(row,snapshot),phase:projectPhase(snapshot),
+      group:teamFor(snapshot,now),...recentTrees(row.projectId,row.error?null:project.branchSummary,now)}
   })
-  return rows.length?'<section class="version-notes">'+title('版本提示')+hint('按本机跟踪记录比较，不计入待办。')+rows.join('')+'</section>':''
-}
-function sharingFacts(){
-  const file={ok:'已核实',error:'缺失或异常',disabled:'未检查',unknown:'未检测'}[data.shareFile]||'未检测'
-  if(currentPanel())return '<details class="sharing-info"'+foldAttr('sharing')+'><summary>共享与发布信息 · 本机共享'+(data.shared?'允许':'关闭')+'</summary>'+
-    hint('共享文件 · '+file+'。外部工具连接与发布状态请在对应客户端和发布页核对。')+
-    btn('goto','stage','查看里程碑与共享设置'+icon('right'),'link')+'</details>'
-  return '<div class="separate-status"><span>本机共享 · '+(data.shared?'允许':'关闭')+'</span><span>共享文件 · '+file+
-    '</span><span>外部工具连接 · 未检测</span><span>版本发布 · 未核实</span></div>'
-}
-function hero(){
-  const {delivered,running,review}=overviewRows()
-  const all=pending(), decisions=all.filter(isDecision).length
-  const incomplete=['orchestration','bots','agents','worktrees','git'].some(partialModule)
-  const first=all.filter(a=>a.tone==='warn').slice(0,3)
-  if(currentPanel()){
-    const todo=first.map(todoRow).join('')||hint(incomplete?'部分记录未能读取，风险待核实。':
-      all.length?'可在待办与风险中查看跟进项。':'已读记录中暂无需要决定的事项或风险。')
-    return '<section class="focus-box"><div class="quick-grid">'+
-      metric(all.length,'待办与风险','goto','todo')+metric(review.length,'待验收','overview','review')+
-      metric(delivered.length,'今日成果','overview','delivered')+metric(running.length,'运行中会话','overview','running')+
-      '</div><div class="priority-list">'+title('等我处理',btn('goto','todo','待拍板 '+decisions+icon('right'),'link'))+todo+'</div></section>'
-  }
-  return '<section class="focus-box"><div class="quick-grid">'+
-    metric(all.length,'待办与风险','goto','todo')+metric(delivered.length,'今日成果','overview','delivered')+
-    metric(running.length,'运行中会话','overview','running')+metric(review.length,'待验收','overview','review')+
-    '</div><div class="focus-band"><div><small>'+esc(data.project.name)+'</small>'+
-    '<h2>全部待办 '+all.length+'</h2></div>'+btn('goto','todo','查看全部'+icon('right'),'focus-go')+
-    '<div class="focus-split">其中待拍板 '+decisions+'、其余待跟进 '+(all.length-decisions)+'</div></div>'+
-    (first.length?'<div class="priority-list">'+first.map(todoRow).join('')+'</div>':hint(incomplete?'部分记录未能读取，风险待核实。':'已读记录中暂无需要决定的事项或风险。'))+
-    (incomplete?'<div class="focus-foot">数据不全，仅统计已读记录</div>':'')+'</section>'
-}
-const groupingHint='停用自动事项后，没有其他里程碑的任务会变为未归组。派发完成率不受影响。'
-function progressSummary(){
-  const total=data.tasks.length, done=countDone(data.tasks)
-  const accepted=data.stages.filter(s=>s.editable&&s.accepted).length
-  const partial=partialModule('orchestration')
-  const text=total?done+' / '+total+' · '+pct(done,total)+'%':partial?'读取不完整':'暂无任务'
-  return '<section class="dispatch-summary"><div class="progress-key"><strong>派发任务完成率</strong><b>'+text+'</b></div>'+
-    (total?'<progress value="'+done+'" max="'+total+'" aria-label="派发任务完成率"></progress>':'')+
-    '<small>'+(partial?'仅部分记录 · ':'')+'按本项目任务去重 · '+unassigned().length+' 未归组 · '+data.dispatchCount+' 次派发</small>'+
-    (data.hiddenLinks?.some(o=>o.number!=null)?hint(groupingHint):'')+
-    '<div class="separate-status"><span>里程碑验收　'+(accepted?accepted+' 项已标记':'无明确记录')+'</span><span>派发完成不等于验收或发布</span></div>'+sharingFacts()+
-    '<div class="metrics">'+metric(partial&&!total?'—':total,'派发任务','goto','task')+metric(partialModule('agents')&&!data.agents.length?'—':dedupedAgents().size,'项目会话','goto','agent')+
-    metric(partialModule('worktrees')&&!data.trees.length?'—':data.trees.length,data.project.kind==='git'?'工作树':'工作区','goto','tree')+metric(partialModule('bots')&&!data.stages.length?'—':data.stages.length,'里程碑','goto','stage')+'</div></section>'
+  return decisions(cards)+metrics(cards)+
+    '<div class="section-title ck-projects-title"><h2>我的项目与 Bot 团队</h2>'+
+    (portfolio.partial?'<small>仅读取到部分数据，— 表示待核实</small>':'')+'</div>'+
+    (cards.length?'<div class="ck-projects">'+cards.map(projectCard).join('')+'</div>':empty(portfolio.partial?'项目列表未能读全，请刷新':'暂无可汇总的项目','home'))
 }
 
-function auditContext(t){
-  if(!/(?:巡检|审计|审查|复核|\baudit\b|\breview\b)/i.test(t.name+' '+t.result))return ''
-  const evidence=[...String(t.result||'').matchAll(/(?:\bHEAD\b|检查版本|巡检版本|检查提交|被审提交)\s*[:：=]?\s*[`"']?([\da-f]{7,40})\b/gi)]
-  const versions=new Set(evidence.map(m=>m[1].toLowerCase()))
-  const head=data.trees.find(w=>w.main)?.git?.head
-  const checked=versions.size===1?[...versions][0]:''
-  const prefix=checked?'检查版本 '+checked.slice(0,10):'检查版本未知'
-  return prefix+(head?' · 当前主干 '+head.slice(0,8):' · 主干版本未知')+
-    (head&&checked&&!head.startsWith(checked)?' · 版本不同':'')+' · 仅为当时记录，当前状态待复核'
+function roster(){
+  const people=team?.members||[]
+  const head=title('项目团队与职责'+(people.length?' · '+num(people.length)+' 个 Bot':''),
+    btn('goto','agent','查看协作 ›'))
+  const rows=people.map(p=>{
+    const lead=team.lead?.botId===p.botId
+    const content=personLine(p,true)+(lead?tag('总控','accent'):'')
+    return p.id?btn('agent',p.id,content,'ck-roster-item'):'<div class="ck-roster-item">'+content+'</div>'
+  })
+  return '<section>'+head+(rows.length?'<div class="ck-roster">'+rows.join('')+'</div>':hint(team?.partial||!team?'团队数据暂未读全。':'暂无已核实的项目成员。'))+
+    (people.length&&team.partial?hint('部分归属待核实，仅显示已确认成员。'):'')+'</section>'
 }
-function conclusion(raw){
-  return truncateText(String(raw||'').replace(/^[#>*\s-]+/gm,'').replace(/\*\*|`/g,'').replace(/<\/?[a-z][^>]*>/gi,'').trim(),180)
+function executions(){
+  const running=team?.nodes.filter(n=>n.active)||[]
+  const rows=running.map(n=>btn('agent',n.id,face(n,32)+'<span class="fill"><b>'+esc(label(n.name))+'</b>'+
+    '<small>'+word([label(n.source),label(n.role)])+'</small></span>'+tag('工作中','ok',true),'row')).join('')
+  return '<section>'+title('正在执行 · '+known(running.length,!team||team.partial),btn('goto','agent','全部协作 ›'))+
+    (rows||hint(!team||team.partial?'未读到可确认的运行记录。':'暂无正在执行的记录。'))+'</section>'
+}
+function deliveries(){
+  const ranges={today:'今天',yesterday:'昨天',week:'近 7 天'}
+  const choices=Object.entries(ranges).map(([id,name])=>'<button'+attr('range',id)+' aria-pressed="'+(id===deliveryRange)+'">'+name+'</button>').join('')
+  const inRange=value=>{
+    const day=eventDate(value)
+    if(!day)return false
+    const age=(overviewDay-localDay(day))/86400000
+    return deliveryRange==='week'?age>=0&&age<=6:age===(deliveryRange==='today'?0:1)
+  }
+  const records=matchingDeliveries((s,finished)=>inRange(finished))
+  const body=records.map(({stage,latest})=>{
+    const who=team?.stage(stage.id)
+    return btn('stage',stage.id,face(who,30)+'<span class="fill"><b>'+esc(label(stage.name))+'</b>'+
+      '<small>'+word([label(who?.name),label(who?.source)])+' '+updateTime(latest)+'</small></span>'+stageLabel(stage),'row')
+  }).join('')
+  return '<section>'+title('项目交付','<div class="ck-range" role="group" aria-label="交付时间范围">'+choices+'</div>')+
+    (body||hint(partialModule('bots')?'事项读取不全，暂无可核实交付。':'此时间范围内暂无交付记录。'))+
+    btn('deliveries','','交付时间线 ›')+'</section>'
+}
+function home(){
+  overviewDay=localDay(new Date())
+  const last=treeReadings.get(activeProjectId)
+  return roster()+'<section class="ck-glance"><h2>分支与工作树</h2>'+treeGlance(last?.summary||data.branches?.summary,true,last?.scope)+
+    btn('goto','tree','查看处置建议 ›')+'</section>'+
+    '<div class="ck-columns">'+executions()+deliveries()+'</div>'
+}
+
+
+const partialModule=k=>Boolean(data.modules?.[k]&&(!data.modules[k].ok||data.modules[k].partial))
+const groupingHint='停用自动事项后，没有其他里程碑的任务会变为未归组。派发完成率不受影响。'
+function readingNotes(){
+  const c=data.coverage
+  return (c?.conflicts?hint('已排除 '+num(c.conflicts)+' 条归属冲突的事项。'):'')+
+    (c?.partial?hint('部分来源读取不全，仅统计已核实记录。'):'')+
+    (data.agents.some(a=>a.ownerSource==='归属冲突')?hint('部分会话归属冲突，已排除相应的 Bot 归属。'):'')
+}
+function settings(){
+  const health=Object.entries(moduleNames).filter(([key])=>partialModule(key)).map(([key,name])=>
+    hint(name+(data.modules[key].partial?'仅读取到部分数据':'暂不可用')))
+  return title('项目来源')+readingNotes()+health.join('')+btn('links','','管理本项目关联','secondary')+
+    hint('只在本机维护当前项目的关联，不改动原群聊与事项。')
+}
+function closeSettings(){
+  el('settings').open=false
+  el('settings-content').replaceChildren()
+}
+function progressSummary(){
+  const total=data.tasks.length,done=countDone(data.tasks),partial=partialModule('orchestration')
+  const summary=total?done+' / '+total+' · '+pct(done,total)+'%':partial?'待核实':'暂无派发'
+  return '<div class="progress-key"><strong>派发任务完成率</strong><b>'+summary+'</b></div>'+
+    (total?'<progress value="'+done+'" max="'+total+'" aria-label="派发任务完成率"></progress>':'')+
+    hint((partial?'编排数据不全，仅含已知记录。':'')+'按任务去重 · '+known(unassigned().length,partial)+' 未归组 · '+known(data.dispatchCount,partial)+' 次派发。完成不代表验收或发布。')+
+    (data.hiddenLinks?.some(o=>o.number!=null)?hint(groupingHint):'')
+}
+function recordHeading(record,person,badgeHtml){
+  const who=person?face(person,28):''
+  return '<span class="record-head">'+who+'<b>'+esc(label(record.name))+'</b>'+badgeHtml+'</span>'+
+    (person?.name?'<small class="record-owner">'+word([label(person.name),label(person.source)])+'</small>':'')
 }
 function taskRow(t){
-  const audit=auditContext(t)
-  const source=word([t.spaceName,t.attempts.length>1?t.attempts.length+' 次派发':'',t.historical?'历史工作区':'',t.agentLinkInferred?'按标题推断关联':''])
-  return btn('task',t.id,'<span class="record-head"><b>'+esc(t.name)+'</b>'+badge(t.status)+'</span>'+
-    timeline(t)+(audit?'<small class="audit-note">'+esc(audit)+'</small>':'')+(source?'<small class="record-meta">'+source+'</small>':''),'row dated')
+  const source=word([label(t.spaceName),t.attempts.length>1?t.attempts.length+' 次派发':'',t.historical?'历史工作区':'',t.agentLinkInferred?'按标题推断关联':''])
+  return btn('task',t.id,recordHeading(t,team?.task(t.id),badge(t.status))+timeline(t)+
+    (source?'<small class="record-meta">'+source+'</small>':''),'row dated')
 }
 const awaiting=s=>!s.accepted&&(s.editable?s.completed:good(s.state))
 const stageLabel=s=>s.accepted?badge('accepted'):awaiting(s)?'<span class="badge live">已完成 · 待验收</span>':badge(s.state==='local'?'planned':s.state)
@@ -698,9 +546,8 @@ function stageRow(s,editing=false){
   const stats=n?done+'/'+n+' 任务完成':''
   const bar=n?'<progress value="'+done+'" max="'+n+'" aria-label="已完成 '+done+' 项"></progress>':''
   const moves=editing?'<div class="moves">'+small('up',s.id,'up','上移')+small('down',s.id,'down','下移')+'</div>':''
-  return '<div class="milestone">'+btn('stage',s.id,'<span class="record-head"><b>'+esc(s.name)+'</b>'+
-    stageLabel(s)+'</span>'+timeline(s)+
-    '<small class="record-meta">'+word([s.origin,stats])+'</small>'+bar,'row dated')+moves+'</div>'
+  return '<div class="milestone">'+btn('stage',s.id,recordHeading(s,team?.stage(s.id),stageLabel(s))+timeline(s)+
+    '<small class="record-meta">'+word([label(s.origin),stats])+'</small>'+bar,'row dated')+moves+'</div>'
 }
 function stageList(editing=false){
   const rows=data.stages
@@ -712,1018 +559,17 @@ function stageList(editing=false){
     (complete.length?'<details class="completed-group"'+foldAttr('completed',complete.length<=3)+'>'+
       '<summary>已完成及已关闭 · '+complete.length+'</summary>'+complete.map(s=>stageRow(s)).join('')+'</details>':'')
 }
-function memberPill(a,job){
-  if(a.historyOnly)return '<span class="pill">历史会话</span>'
-  return a.source==='group-chat'&&a.job&&!job?'<span class="pill">'+esc(truncateText(a.job,50))+'</span>':''
-}
-function agentRow(a,opts={}){
-  const owner=agentOwner(a)
-  const tree=treeById(a.workspace), jobs=jobsFor(a), tel=cohesiveTelemetry(a), primaryJob=tel.job, stage=primaryJob?stageFor(primaryJob.id):null
-  const model=tel.model, dur=elapsed(a.stateStartedAt), reason=attentionText(a), liveInfo=describeLiveness(a)
-  const pills=[memberPill(a,primaryJob)].filter(Boolean)
-  if(opts.auxiliary) pills.push('<span class="pill">上下文（非命中）</span>')
-  if(opts.missingParent) pills.push('<span class="pill warn">父节点缺失</span>')
-  if(opts.cyclic) pills.push('<span class="pill warn">循环已截断</span>')
-  if(liveInfo) pills.push('<span class="pill '+liveInfo.tone+'">连接: '+esc(liveInfo.text)+(liveInfo.detail?' · '+esc(liveInfo.detail):'')+'</span>')
-  if(a.toolName) pills.push('<span class="pill live">工具 '+esc(a.toolName)+'</span>')
-  else if(tel.stage) pills.push('<span class="pill">阶段 '+esc(labels[tel.stage]||tel.stage)+'</span>')
-  if(dur) pills.push('<span class="pill">停留 '+esc(dur)+'</span>')
-  if(reason) pills.push('<span class="pill warn">'+esc(reason)+'</span>')
-  if(primaryJob&&!opts.hideJob){
-    const taskLabel=truncateText(primaryJob.name,26)+(jobs.length>1?' +'+ (jobs.length-1):'')
-    const msLabel=stage?' · '+truncateText(stage.name,18):''
-    pills.push('<span class="pill">任务 '+esc(taskLabel+msLabel)+(primaryJob.agentLinkInferred?'（推断）':'')+'</span>')
-  }
-  const subline=[word([a.provider,tree?.name,model]),'更新 '+updateTime(a.updated)].filter(Boolean).join(' · ')
-  const pinned=pinnedAgentIds.has(a.id)
-  const selected=!opts.auxiliary&&selectedAgentId===a.id
-  const cls=['row',selected?'is-selected':'',opts.auxiliary?'auxiliary':''].filter(Boolean).join(' ')
-  const dataMark=opts.auxiliary?' data-auxiliary="true"':' data-matched="true"'
-  const focusKey='row-agent:'+a.id
-  const rowBtn='<button class="'+cls+'"'+attr('agent',a.id)+dataMark+' data-agent-id="'+esc(a.id)+'" data-focus-key="'+esc(focusKey)+'">'+avatarStamp(owner.bot)+'<span class="fill"><b>'+esc(memberTitle(a))+'</b>'+ownerLabel(owner)+'<small>'+
-    subline+'</small>'+(pills.length?'<div class="meta-pills">'+pills.join('')+'</div>':'')+'</span>'+(hasReportedState(a.state)?badge(a.state):'')+'</button>'
-  if(opts.compact) return rowBtn
-  const pinBtn='<button class="pin-btn'+(pinned?' pinned':'')+'"'+attr('agent-pin',a.id)+' aria-pressed="'+(pinned?'true':'false')+'" aria-label="'+(pinned?'取消置顶':'置顶会话')+'" title="'+(pinned?'取消置顶':'置顶会话')+'">'+(pinned?'★':'☆')+'</button>'
-  return '<div class="agent-item-wrap">'+rowBtn+pinBtn+'</div>'
-}
-function treeStatus(w){
-  const state=hasReportedState(w.state)?stateText(w.state):''
-  if(data.project.kind==='folder')return state
-  if(w.main)return '主工作树'
-  const g=w.git
-  if(g?.localAhead==null||g.localBehind==null)return g?.divergenceUnavailable?'差异不可用':state
-  if(g.localAhead)return '未合并'
-  if(g.changes)return '未提交'
-  return g.localBehind?'落后主干':'与主干一致'
-}
-function treeRow(w){
-  const g=w.git
-  const last=treeStatus(w)
-  return btn('tree',w.id,icon('tree')+'<span class="fill"><b>'+esc(w.name)+'</b><small>'+
-    word([w.branch,g?g.changes?g.changes+' 项改动':'干净':'',g?.ahead?'↑ '+g.ahead:'',g?.behind?'↓ '+g.behind:'',w.terminals?w.terminals+' 个终端':''])+
-    '</small></span>'+(last?'<span class="badge '+(last==='与主干一致'?'ok':'neutral')+'">'+esc(last)+'</span>':'')+icon('right'),'row')
-}
-function todoRow(a){
-  const record=a.op==='stage'?stageById(a.id):a.op==='task'&&a.kind!=='decision'?taskById(a.id):null
-  const also=a.also.size?'<small>'+word([...a.also])+'</small>':''
-  const next=a.tone==='warn'?'<small>'+esc(actionNote(a))+'</small>':''
-  return btn(a.op,a.id,'<span class="badge '+a.tone+'"><span class="cue" aria-hidden="true">'+(a.tone==='warn'?'▲':'○')+'</span>'+esc(a.label)+'</span><span class="fill">'+esc(a.summary)+also+(record?timeline(record,a.kind!=='overdue'):'')+next+'</span>'+icon('right'),'row todo-row')
-}
-function deliverySummary(){
-  const entries=[
-    ...data.stages.filter(s=>s.outcome&&stageDone(s)).map(s=>({row:s,op:'stage',source:s.origin,result:s.outcome})),
-    ...data.tasks.filter(t=>good(t.status)&&t.result).map(t=>{
-      const owner=(data.items||[]).find(i=>t.ownerIds?.includes(i.id))
-      return {row:t,op:'task',source:owner?owner.owner+' #'+owner.number+' · 任务结果':'派发任务结果',result:t.result}
-    })
-  ].sort((a,b)=>lastEvent(b.row)-lastEvent(a.row))
-  const cards=entries.slice(0,3).map(({row,op,source,result})=>
-    btn(op,row.id,'<small class="result-source">'+esc(source)+'</small><b>'+esc(row.name)+'</b>'+timeline(row)+
-      '<span class="outcome">'+esc((op==='task'&&auditContext(row))||truncateText(conclusion(result),140))+'</span>','result-card')).join('')
-  return '<section>'+title('近期事项与任务结论')+(cards||hint('暂无可核对的完成结论。'))+
-    hint('仅展示可追溯到本项目的记录。任务完成不代表已验收或发布。')+'</section>'
-}
-const stackedHome=window.matchMedia?.('(max-width:679px)')
-stackedHome?.addEventListener('change',()=>{if(data&&page==='home')render()})
-function home(){
-  const sorted=[...data.tasks].sort((a,b)=>lastEvent(b)-lastEvent(a))
-  const more=(tab,label='全部')=>btn('goto',tab,label+icon('right'))
-  const botFail=data.modules?.bots&&!data.modules.bots.ok
-  const orchFail=data.modules?.orchestration&&!data.modules.orchestration.ok
-  const stages='<section>'+title('里程碑',more('stage','整理与排序'))+
-    (stageList()||(botFail?empty('机器人事项暂不可读，可新建本地里程碑','alert'):btn('new','','＋ 新建本地里程碑','callout')))+
-    (unassigned().length?btn('unassigned','','未归组任务 · '+unassigned().length+icon('right'),'callout'):'')+'</section>'
-  const tasks='<section>'+title('近期任务',more('task'))+
-    (sorted.slice(0,4).map(taskRow).join('')||empty(orchFail?'编排任务读取失败，请点击重试':'暂无与项目关联的派发',orchFail?'alert':'task'))+'</section>'
-  const team='<section>'+title('协作概况',more('agent'))+agentSummary()+usageSummary()+'</section>'
-  if(currentPanel()){
-    return projectOverview()+
-      '<details class="more-home"'+foldAttr('more-home')+'><summary>里程碑、近期任务与协作概况</summary>'+stages+tasks+deliverySummary()+team+'</details>'+versionHints()
-  }
-  const intro=hero()+(data.coverage?sourceSummary():'')+workToday()+progressSummary()
-  if(stackedHome?.matches)return intro+stages+tasks+deliverySummary()+team+versionHints()
-  return intro+'<div class="columns"><div>'+stages+team+'</div><div>'+tasks+deliverySummary()+versionHints()+'</div></div>'
-}
-function projectOverview(){
-  const {delivered,running}=overviewRows()
-  const children=running.filter(a=>a.parent&&agentById(a.parent)).length
-  const bots=new Map()
-  for(const a of running){
-    const id=agentOwner(a).bot?.id||a.id
-    if(!bots.has(id)||!a.parent)bots.set(id,a)
-  }
-  const receipts='<section>'+title('今日交付',btn('deliveries','','交付时间线'+icon('right'),'link'))+
-    (delivered.slice(0,3).map(s=>stageRow(s)).join('')||hint('今天暂无已记录交付。'))+'</section>'
-  const team='<section>'+title('正在工作',btn('goto','agent','查看全部'+icon('right'),'link'))+
-    ([...bots.values()].slice(0,4).map(a=>workButton(a)).join('')||hint('未观测到运行中会话。'))+
-    hint((running.length?'主会话 '+num(running.length-children)+' · 子级 '+num(children)+'。':'')+
-      '运行数仅统计可观测的主子会话，历史会话单列。同一 Bot 在此显示一次。')+'</section>'
-  return '<div class="dashboard">'+hero()+sourceSummary()+receipts+team+'</div>'+progressSummary()
-}
-function agentSummary(){
-  const all=[...dedupedAgents().values()]
-  if(!all.length&&partialModule('agents'))return hint('会话数据不可用，无法确认运行数量。')
-  const ended=all.filter(a=>good(a.state)||['failed','stopped','interrupted','cancelled','canceled'].includes(a.state)).length
-  const live=all.filter(isLiveAgent).length
-  const history=all.filter(a=>a.historyOnly).length
-  return '<div class="agent-summary"><strong>'+live+' 运行中</strong><span>'+ended+' 已结束</span>'+(history?'<span>'+history+' 历史</span>':'')+'<span>'+all.length+' 个会话</span></div>'+
-    hint('运行数仅统计可观测的主子会话，历史会话单列。')
-}
-function historyScopeNotes(){
-  const notes=[]
-  if(data.historyTruncated) notes.push('已触发 100 条/工作区上限，统计可能不完整。')
-  if(data.workspaceListTruncated) notes.push('工作区索引列表不完整，部分工作区历史可能未计入。')
-  if(!notes.length&&data.modules?.history&&!data.modules.history.ok&&data.modules.history.partial){
-    notes.push('部分工作区历史不可读，仅统计可用工作区。')
-  }
-  return notes.length?(' '+notes.join(' ')):''
-}
-function usageSummary(){
-  if(!data.usage.length&&partialModule('history'))return hint('历史用量未获取。'+historyScopeNotes())
-  const records=data.usage.filter(s=>s.tokens!=null)
-  const tokens=records.length?records.reduce((n,s)=>n+s.tokens,0):null
-  const all=data.usage.reduce((n,s)=>n+s.count,0)
-  const truncNote=historyScopeNotes()
-  const uniqueAgents=[...dedupedAgents().values()]
-  return '<details class="history-note"'+foldAttr('history')+'><summary>历史用量与覆盖范围</summary><div class="stats">'+
-    '<div><strong>'+uniqueAgents.filter(a=>a.parent).length+'</strong><small>子会话</small></div>'+
-    '<div><strong>'+data.dispatchCount+'</strong><small>派发次数</small></div>'+
-    '<div><strong title="'+num(tokens)+'">'+compact(tokens)+'</strong><small>历史 Token</small></div></div>'+
-    hint('共读取 '+all+' 个历史会话，'+records.reduce((n,s)=>n+s.recorded,0)+' 个有 Token 记录（未记录记为 —，不估算费用）。'+truncNote)+hint('每个工作区最多 100 个历史会话，不含 Antigravity 对话、子会话转录及 SSH 工作区。')+'</details>'
-}
 function stagePage(){
   return '<section>'+title('项目里程碑','<span>'+btn('sort-stages','',sortStages?'完成排序':'调整排序','secondary')+btn('new','',icon('plus')+'新建','primary')+'</span>')+
-    linkButton()+hint('事项按派发或手动关联显示。计划和验收在本地里程碑维护，不回写原事项。')+
+    hint('事项按派发或手动关联显示。计划和验收在本地里程碑维护，不回写原事项。')+
     (data.layoutCorrupt?'<div class="warning">'+icon('alert')+'<span>本地分组记录已损坏，当前已回退为自动归属。重新保存分组即可恢复。</span></div>':'')+
     (stageList(true)||empty('尚未设置里程碑','stage'))+
-    btn('unassigned','','未归组任务 · '+unassigned().length+icon('right'),'callout')+'</section>'+
+    btn('unassigned','','未归组任务 · '+known(unassigned().length,partialModule('orchestration'))+icon('right'),'callout')+'</section>'+
     hint('本地分组优先，移出后恢复自动归属。验收与任务完成率分别记录。')+
     '<section>'+title('通过 MCP 共享本地分组',btn('share','',data.shared?'关闭共享':'开启共享',data.shared?'secondary':'primary'))+
-    sharingFacts()+hint('手动关联不共享，不会安装外部工具。')+
+    hint('共享文件 · '+({ok:'已核实',error:'缺失或异常',disabled:'未检查'}[data.shareFile]||'待核实'))+hint('手动关联不共享，不会安装外部工具。')+
     hint(data.shared?'已允许读取本地分组、截止日和验收状态。关闭后删除共享副本。':
       '已关闭。MCP 只显示自动里程碑。开启后，分组、任务归属、截止日和验收状态将供本机 MCP 客户端读取。')+'</section>'
-}
-
-function dedupedAgents(){
-  const map=new Map()
-  for(const a of (data?.agents||[])){
-    if(a&&a.id&&!map.has(a.id)) map.set(a.id,a)
-  }
-  return map
-}
-
-function hasActiveAgentFilters(){
-  return Boolean(agentQuery.trim()||agentFilter!=='all'||agentProvider||agentTree)
-}
-
-function filterAgentsResult(){
-  const allMap=dedupedAgents()
-  const all=[...allMap.values()]
-  const q=agentQuery.toLowerCase().trim()
-  const matched=sortAgents(all.filter(a=>{
-    if(agentFilter==='attention'&&!isAttentionAgent(a)) return false
-    if(agentFilter==='live'&&!isLiveAgent(a)) return false
-    if(agentFilter==='idle'&&!isIdleAgent(a)) return false
-    if(agentFilter==='failed'&&!isFailedAgent(a)) return false
-    if(agentFilter==='history'&&!a.historyOnly) return false
-    if(agentFilter==='unknown'&&(a.historyOnly||!isUnknownState(a.state))) return false
-    if(agentProvider&&a.provider!==agentProvider) return false
-    if(agentTree&&a.workspace!==agentTree) return false
-    if(q){
-      const jobs=jobsFor(a)
-      const tel=cohesiveTelemetry(a)
-      const liveInfo=describeLiveness(a)
-      const group=agentOwner(a)
-      const hay=[a.name,a.id,a.provider,a.job,a.historyOnly?'历史会话':'',group?.role,group?.bot?.name,tel.model,a.toolName,tel.stage,tel.liveness,liveInfo?.text,attentionText(a),
-        treeById(a.workspace)?.name,...jobs.map(j=>j.name),...jobs.map(j=>stageFor(j.id)?.name)].filter(Boolean).join(' ').toLowerCase()
-      if(!hay.includes(q)) return false
-    }
-    return true
-  }))
-  const matchedIds=new Set(matched.map(a=>a.id))
-  if(selectedAgentId&&!matchedIds.has(selectedAgentId)){
-    selectedAgentId=''
-    selectedGraphKey=''
-  }
-  return {allMap,matched,matchedIds,totalUnique:all.length,hasFilters:hasActiveAgentFilters()}
-}
-
-function collectContextAgents(allMap,matched,matchedIds){
-  // Include non-matching ancestor agents only for structural context (never counted as hits).
-  const contextIds=new Set()
-  for(const a of matched){
-    let cur=a.parent
-    const seen=new Set([a.id])
-    while(cur&&allMap.has(cur)&&!seen.has(cur)){
-      seen.add(cur)
-      if(!matchedIds.has(cur)) contextIds.add(cur)
-      cur=allMap.get(cur).parent
-    }
-  }
-  const combined=[...matched,...[...contextIds].map(id=>allMap.get(id))]
-  return {combined,contextIds}
-}
-
-function renderEmptyAgents(totalUnique,hasFilters){
-  if(totalUnique===0){
-    return '<section data-empty-kind="no-data">'+empty(partialModule('agents')?'会话数据不可用':'当前项目暂无登记的智能体会话','agent')+'</section>'
-  }
-  return '<section data-empty-kind="no-match">'+empty('没有匹配的智能体会话','search',hasFilters?btn('agent-clear-filters','','清除筛选','secondary'):'')+'</section>'
-}
-
-function renderCoordinatorBadge(p){
-  const parts=[]
-  if(p.kind) parts.push('<span class="pill">'+esc(p.kind)+'</span>')
-  if(p.paused) parts.push('<span class="pill warn">已暂停</span>')
-  else if(hasReportedState(p.state)) parts.push('<span class="pill">'+esc(labels[p.state]||p.state)+'</span>')
-  if(p.updated) parts.push('<small>更新 '+updateTime(p.updated)+'</small>')
-  if(p.specialty) parts.push('<span class="pill">'+esc(truncateText(p.specialty,40))+'</span>')
-  return parts.length?'<div class="coord-meta">'+parts.join('')+'</div>':''
-}
-
-function renderAgentCards(res){
-  if(!res.matched.length) return renderEmptyAgents(res.totalUnique,res.hasFilters)
-  const parentIds=new Set((data.parents||[]).map(p=>p.id))
-  const cards=res.matched.map(a=>{
-    const owner=agentOwner(a)
-    const tree=treeById(a.workspace), tel=cohesiveTelemetry(a), primaryJob=tel.job, stage=primaryJob?stageFor(primaryJob.id):null
-    const model=tel.model, dur=elapsed(a.stateStartedAt), reason=attentionText(a), liveInfo=describeLiveness(a)
-    const missingParent=Boolean(a.parent&&!res.allMap.has(a.parent)&&!parentIds.has(a.parent))
-    const pinned=pinnedAgentIds.has(a.id), selected=selectedAgentId===a.id
-    const focusKey='card-agent:'+a.id
-    const pills=[
-      hasReportedState(a.state)?badge(a.state):'',
-      memberPill(a,primaryJob),
-      liveInfo?'<span class="pill '+liveInfo.tone+'">连接: '+esc(liveInfo.text)+'</span>':'',
-      a.toolName?'<span class="pill live">工具 '+esc(a.toolName)+'</span>':(tel.stage?'<span class="pill">阶段 '+esc(labels[tel.stage]||tel.stage)+'</span>':''),
-      dur?'<span class="pill">停留 '+esc(dur)+'</span>':'',
-      missingParent?'<span class="pill warn">父节点缺失</span>':'',
-      reason?'<span class="pill warn">'+esc(reason)+'</span>':'',
-      primaryJob?btn('task',primaryJob.id,'任务 '+esc(truncateText(primaryJob.name,20))+(stage?' · '+esc(truncateText(stage.name,12)):'')+(primaryJob.agentLinkInferred?'（推断）':'')+icon('right'),'pill task-link'):''
-    ].filter(Boolean).join('')
-    return '<article class="agent-card'+(selected?' is-selected':'')+'" data-matched="true" data-agent-id="'+esc(a.id)+'">'+
-      '<div class="agent-card-top">'+
-        '<button class="agent-card-main"'+attr('agent',a.id)+' data-focus-key="'+esc(focusKey)+'">'+avatarStamp(owner.bot)+'<span class="fill"><b>'+esc(memberTitle(a))+'</b>'+ownerLabel(owner)+'<small>'+word([a.provider,tree?.name,model])+'</small></span></button>'+
-        '<button class="pin-btn'+(pinned?' pinned':'')+'"'+attr('agent-pin',a.id)+' aria-pressed="'+(pinned?'true':'false')+'" aria-label="'+(pinned?'取消置顶':'置顶会话')+'">'+(pinned?'★':'☆')+'</button>'+
-      '</div>'+
-      (pills?'<div class="meta-pills">'+pills+'</div>':'')+
-      '<small>更新 '+updateTime(a.updated)+(liveInfo?.detail?' · '+esc(liveInfo.detail):'')+'</small>'+
-    '</article>'
-  }).join('')
-  return '<section>'+title('平铺卡片视图','<small>'+res.matched.length+' 个命中会话</small>')+'<div class="agent-cards">'+cards+'</div></section>'
-}
-
-function renderAgentTree(res,vertical=false){
-  if(!res.matched.length) return renderEmptyAgents(res.totalUnique,res.hasFilters)
-  const {combined,contextIds}=collectContextAgents(res.allMap,res.matched,res.matchedIds)
-  const uniqueMap=new Map(combined.map(a=>[a.id,a]))
-  const uniqueList=[...uniqueMap.values()]
-  const rendered=new Set()
-  const childrenOf=id=>{
-    const seen=new Set()
-    const out=[]
-    for(const a of uniqueList){
-      if(a.parent===id&&!seen.has(a.id)){seen.add(a.id);out.push(a)}
-    }
-    return out
-  }
-  const parentIds=new Set((data.parents||[]).map(p=>p.id))
-  const branch=(a,ancestors,depth,opts={})=>{
-    if(ancestors.has(a.id)){
-      return '<div class="cycle-ref" data-cycle-truncated="true">↻ 已截断回边：'+esc(a.name)+'</div>'
-    }
-    if(rendered.has(a.id)) return ''
-    rendered.add(a.id)
-    const nextAnc=new Set(ancestors)
-    nextAnc.add(a.id)
-    const kids=childrenOf(a.id)
-    const selfLoop=a.parent===a.id
-    const rowOpts={
-      auxiliary:contextIds.has(a.id),
-      missingParent:opts.missingParent||Boolean(a.parent&&!res.allMap.has(a.parent)&&!parentIds.has(a.parent)),
-      cyclic:opts.cyclic||selfLoop
-    }
-    const jobs=vertical&&!rowOpts.auxiliary?jobsFor(a):[]
-    const node=agentRow(a,{...rowOpts,hideJob:jobs.length>0})+jobs.map(job=>btn('task',job.id,
-      '<small>'+(job.agentLinkInferred?'按标题推断':'关联任务')+'</small>'+esc(job.name),'attached-job')).join('')
-    if(!kids.length){
-      return node+(selfLoop?'<div class="cycle-ref" data-cycle-truncated="true">↻ 自环回边已截断：'+esc(a.name)+'</div>':'')
-    }
-    const kidHtml=kids.map(k=>{
-      if(nextAnc.has(k.id)) return '<div class="cycle-ref" data-cycle-truncated="true">↻ 检测到父子循环（回边已截断）：'+esc(k.name)+'</div>'
-      return branch(k,nextAnc,depth+1)
-    }).filter(Boolean).join('')
-    const subCls=depth>=2?'sub capped':'sub'
-    return node+(kidHtml?'<div class="'+subCls+'" data-depth="'+(depth+1)+'">'+kidHtml+'</div>':'')
-  }
-
-  let html=''
-  for(const p of (data.parents||[])){
-    const kids=childrenOf(p.id)
-    if(!kids.length) continue
-    const bot=botById(p.botId||p.id)
-    const label=bot&&bot.name!==p.name?'协调方 · '+esc(bot.name):'协调会话'
-    html+='<section>'+title(p.name,'<small>'+label+' · '+kids.length+' 个子会话</small>',bot?avatarStamp(bot):'')+
-      renderCoordinatorBadge(p)+'<div class="sub" data-depth="1">'+kids.map(k=>branch(k,new Set([p.id]),1)).join('')+'</div></section>'
-  }
-  const roots=uniqueList.filter(a=>!a.parent&&!rendered.has(a.id))
-  if(roots.length){
-    html+='<section>'+title('独立及主会话','<small>'+roots.length+' 项</small>')+roots.map(a=>branch(a,new Set(),0)).join('')+'</section>'
-  }
-  const missingParentOrphans=uniqueList.filter(a=>a.parent&&!uniqueMap.has(a.parent)&&!parentIds.has(a.parent)&&!rendered.has(a.id))
-  if(missingParentOrphans.length){
-    html+='<section>'+title('孤立会话（父节点缺失）','<small>'+missingParentOrphans.length+' 项</small>')+
-      missingParentOrphans.map(a=>branch(a,new Set(),0,{missingParent:true})).join('')+'</section>'
-  }
-  const cyclicLeftovers=uniqueList.filter(a=>!rendered.has(a.id))
-  if(cyclicLeftovers.length){
-    html+='<section>'+title('循环依赖会话（已自动断开）','<small>'+cyclicLeftovers.length+' 项</small>')+
-      cyclicLeftovers.map(a=>branch(a,new Set(),0,{cyclic:true})).join('')+'</section>'
-  }
-  return html
-}
-
-function buildRelationshipGraph(res){
-  const {combined,contextIds}=collectContextAgents(res.allMap,res.matched,res.matchedIds)
-  const totalAgents=res.matched.length
-  const capped=!graphShowAll&&totalAgents>MAX_GRAPH_AGENTS
-  const visibleMatched=capped?res.matched.slice(0,MAX_GRAPH_AGENTS):res.matched
-  const visibleMatchedIds=new Set(visibleMatched.map(a=>a.id))
-  const visibleAgents=capped?collectContextAgents(res.allMap,visibleMatched,visibleMatchedIds).combined:combined
-  const agentMap=new Map(visibleAgents.map(a=>[a.id,a]))
-  const parentMetaMap=new Map((data.parents||[]).map(p=>[p.id,p]))
-
-  const layerOf=new Map()
-  const missingParentSet=new Set()
-  const hasChildSet=new Set()
-  for(const a of visibleAgents){
-    if(a.parent&&a.parent!==a.id&&agentMap.has(a.parent)) hasChildSet.add(a.parent)
-  }
-  const brokenCycleEdges=[]
-  const stateMap=new Map()
-
-  function resolveLayer(id,chain){
-    if(layerOf.has(id)) return layerOf.get(id)
-    const a=agentMap.get(id)
-    if(!a) return 1
-    const p=a.parent
-    if(!p){layerOf.set(id,1);return 1}
-    if(p===id){
-      brokenCycleEdges.push({from:opaqueGraphKey('agent:'+id),to:opaqueGraphKey('agent:'+id),kind:'cycle',label:'自环'})
-      layerOf.set(id,1)
-      return 1
-    }
-    if(!agentMap.has(p)){
-      if(!parentMetaMap.has(p)) missingParentSet.add(id)
-      layerOf.set(id,1)
-      return 1
-    }
-    if(chain.has(p)){
-      brokenCycleEdges.push({from:opaqueGraphKey('agent:'+p),to:opaqueGraphKey('agent:'+id),kind:'cycle',label:'循环边已断开'})
-      layerOf.set(id,1)
-      return 1
-    }
-    if(stateMap.get(id)===1){layerOf.set(id,1);return 1}
-    stateMap.set(id,1)
-    const nextChain=new Set(chain)
-    nextChain.add(id)
-    const parentLayer=resolveLayer(p,nextChain)
-    stateMap.set(id,2)
-    const myLayer=parentLayer>=1?2:1
-    layerOf.set(id,myLayer)
-    return myLayer
-  }
-  for(const a of visibleAgents) resolveLayer(a.id,new Set())
-
-  const nodes=[]
-  const nodeByKey=new Map()
-  const edges=[]
-  const edgeByPair=new Map()
-  const lookup=new Map()
-  const addNode=node=>{
-    if(nodeByKey.has(node.opaqueKey)) return nodeByKey.get(node.opaqueKey)
-    nodes.push(node)
-    nodeByKey.set(node.opaqueKey,node)
-    lookup.set(node.opaqueKey,{op:node.op,id:node.id,logicalKey:node.logicalKey})
-    return node
-  }
-  const addEdge=(fromKey,toKey,kind='normal',extra={})=>{
-    if(currentPanel()&&kind!=='spawn')return
-    const pairKey=fromKey+'->'+toKey
-    if(edgeByPair.has(pairKey)){
-      const existing=edgeByPair.get(pairKey)
-      if(kind==='cycle') existing.kind='cycle'
-      return
-    }
-    const edge={from:fromKey,to:toKey,kind,...extra}
-    edgeByPair.set(pairKey,edge)
-    edges.push(edge)
-  }
-
-  for(const a of visibleAgents){
-    const tree=treeById(a.workspace)
-    const jobs=jobsFor(a)
-    const tel=cohesiveTelemetry(a)
-    const dur=elapsed(a.stateStartedAt)
-    const liveInfo=describeLiveness(a)
-    const isAux=contextIds.has(a.id)
-    const missingParent=missingParentSet.has(a.id)
-    const groupChat=a.source==='group-chat'
-    const standaloneOrphan=!groupChat&&!a.parent&&!treeCoordinatorId(tree)&&!hasChildSet.has(a.id)&&(!jobs.length||isAux)
-    const isOrphan=missingParent||standaloneOrphan
-    const col=layerOf.get(a.id)||1
-    const logicalKey='agent:'+a.id
-    const agentOKey=opaqueGraphKey(logicalKey)
-    const safeName=redactGraphText(memberTitle(a))
-    const safeReason=redactGraphText(attentionText(a))
-    const safeTool=redactGraphText(a.toolName)
-    const safeTree=redactGraphText(tree?.name)
-    const safeModel=redactGraphText(tel.model)
-    const safeLiveText=liveInfo?redactGraphText(liveInfo.text):''
-    const safeLiveDetail=liveInfo?.detail?redactGraphText(liveInfo.detail):''
-    const safeStage=safeGraphStage(tel.stage)
-    const owner=agentOwner(a),sessionBot=owner.bot
-    const tipParts=[
-      safeName,
-      groupChat&&!sessionBot?'群聊关联':'',
-      a.historyOnly?'历史会话':groupChat&&a.job?redactGraphText(a.job):'',
-      sessionBot?owner.role+': '+redactGraphText(sessionBot.name):'',
-      isAux?'非命中上下文祖先':'',
-      hasReportedState(a.state)?'工作状态: '+safeGraphStateText(a.state):'',
-      safeLiveText?'连接: '+safeLiveText+(safeLiveDetail?' ('+safeLiveDetail+')':''):'',
-      a.provider?'提供方: '+redactGraphText(a.provider):'',
-      safeModel?'模型: '+safeModel:'',
-      safeTree?'工作区: '+safeTree:'',
-      safeTool?'工具: '+safeTool:safeStage?'阶段: '+(labels[safeStage]||safeStage):'',
-      dur?'停留: '+dur:'',
-      safeReason?'关注: '+safeReason:'',
-      missingParent?'父节点缺失':standaloneOrphan?'独立孤立会话':''
-    ].filter(Boolean)
-    addNode({
-      opaqueKey:agentOKey,logicalKey,op:'agent',id:a.id,col,orphan:isOrphan,missingParent,auxiliary:isAux,
-      title:safeName,bot:sessionBot,updated:eventDate(a.updated),
-      sub:groupChat?word([a.historyOnly?'历史会话':'群聊关联',redactGraphText(sessionBot?.name),redactGraphText(a.provider)]):
-        word([a.parent&&sessionBot&&!a.botId?owner.role+' · '+redactGraphText(sessionBot.name):'',redactGraphText(a.provider),safeTool?'工具:'+safeTool:safeLiveText,dur]),
-      state:a.state,
-      tone:agentTone(a),
-      tip:tipParts.join(' · ')
-    })
-
-    // Coordinator / Bot parent (col 0) — never default missing state to 'active'; always sanitize state via safeGraphStateText
-    const p=a.parent?parentMetaMap.get(a.parent):!groupChat&&parentById(treeCoordinatorId(tree))
-    if(p){
-      const bot=botById(p.botId||p.id)
-      const cLogical='coord:'+p.id
-      const cOKey=opaqueGraphKey(cLogical)
-      const cState=p.paused===true?'paused':(p.state||'unknown')
-      const safeCoordName=redactGraphText(p.name)
-      const safeSpec=redactGraphText(p.specialty)
-      const safeCState=safeGraphStateText(cState)
-      addNode({
-        opaqueKey:cOKey,logicalKey:cLogical,op:'coordinator',id:p.id,col:0,orphan:false,auxiliary:true,
-        title:safeCoordName,bot,updated:eventDate(p.updated),
-        sub:a.parent?redactGraphText(p.kind)||'协调会话':'工作区负责人',
-        state:cState,
-        tone:p.paused===true?'warn':color(cState),
-        tip:[safeCoordName,bot?'协调方: '+redactGraphText(bot.name):'',p.kind?'类型: '+redactGraphText(p.kind):'',p.paused===true?'已暂停':hasReportedState(cState)?'状态: '+safeCState:'',safeSpec].filter(Boolean).join(' · ')
-      })
-      addEdge(cOKey,agentOKey,'coord')
-    }else if(a.parent&&agentMap.has(a.parent)&&a.parent!==a.id){
-      const parentOKey=opaqueGraphKey('agent:'+a.parent)
-      const isBroken=brokenCycleEdges.some(e=>e.from===parentOKey&&e.to===agentOKey)
-      if(!isBroken) addEdge(parentOKey,agentOKey,'spawn')
-    }
-
-    // Linked tasks (col 3) — strictly for matched agents only (never pull unrelated tasks onto non-matching ancestors!)
-    if(!isAux){
-      for(const j of jobs){
-        const tLogical='task:'+j.id
-        const tOKey=opaqueGraphKey(tLogical)
-        const ms=stageFor(j.id)
-        const safeTaskName=redactGraphText(j.name)
-        const safeMs=redactGraphText(ms?.name)
-        const safeSpace=redactGraphText(j.spaceName)
-        addNode({
-          opaqueKey:tOKey,logicalKey:tLogical,op:'task',id:j.id,col:3,orphan:false,auxiliary:true,
-          title:safeTaskName,
-          sub:word([safeMs||'未归组',safeSpace,j.agentLinkInferred?'推断':'']),
-          state:j.status,
-          tone:color(j.status),
-          tip:[safeTaskName,'状态: '+safeGraphStateText(j.status),safeMs?'里程碑: '+safeMs:'未归组',safeSpace?'工作区: '+safeSpace:'',j.agentLinkInferred?'按标题推断关联':'ID 精确关联'].filter(Boolean).join(' · ')
-        })
-        addEdge(agentOKey,tOKey,j.agentLinkInferred?'inferred':'exec')
-      }
-    }
-  }
-
-  for(const cyc of brokenCycleEdges){
-    addEdge(cyc.from,cyc.to,'cycle',{label:cyc.label})
-  }
-
-  const colOrder=[0,1,2,3].filter(c=>nodes.some(n=>n.col===c))
-  const colIndexByCol=new Map(colOrder.map((c,i)=>[c,i]))
-  const colNames={0:'协调方 / 机器人',1:'主会话 / 独立会话',2:'子会话 / Worker',3:'关联任务'}
-  const vertical=currentPanel()&&narrowGraph?.matches
-  const nodeW=graphCompact?154:192
-  const nodeH=graphCompact?74:82
-  const colGap=graphCompact?36:52
-  const rowGap=vertical?8:graphCompact?10:14
-  const padX=14, headerH=vertical?8:32, padY=16
-
-  let maxNodesBottom=headerH+nodeH
-  const colMeta=[]
-  let orphanSeparatorY=null
-  colOrder.forEach((col,idx)=>{
-    const x=padX+idx*(nodeW+colGap)
-    const normalNodes=nodes.filter(n=>n.col===col&&!n.orphan)
-    const orphanNodes=nodes.filter(n=>n.col===col&&n.orphan)
-    let y=headerH
-    for(const n of normalNodes){
-      n.x=x; n.y=y; n.w=nodeW; n.h=nodeH; n.colIdx=idx
-      y+=nodeH+rowGap
-    }
-    if(orphanNodes.length){
-      if(normalNodes.length){
-        orphanSeparatorY=y+4
-        y+=24
-      }
-      for(const n of orphanNodes){
-        n.x=x; n.y=y; n.w=nodeW; n.h=nodeH; n.colIdx=idx
-        y+=nodeH+rowGap
-      }
-    }
-    maxNodesBottom=Math.max(maxNodesBottom,y)
-    colMeta.push({col,x,title:colNames[col]})
-  })
-
-  // Count bypass edges (spanning across an intermediate column) to allocate clear routing lanes below all nodes.
-  const bypassEdges=edges.filter(e=>{
-    if(e.kind==='cycle') return false
-    const a=nodeByKey.get(e.from), b=nodeByKey.get(e.to)
-    return a&&b&&(b.colIdx-a.colIdx>1)
-  })
-  const bypassLaneBase=maxNodesBottom+12
-  const bypassExtraH=bypassEdges.length?(16+bypassEdges.length*12):0
-  if(vertical){
-    const children=new Map()
-    for(const edge of edges){
-      if(!children.has(edge.from))children.set(edge.from,[])
-      children.get(edge.from).push(nodeByKey.get(edge.to))
-    }
-    let index=0
-    const placed=new Set()
-    function place(n){
-      if(!n||placed.has(n))return
-      placed.add(n)
-      n.x=32
-      n.y=headerH+index++*(nodeH+rowGap)
-      for(const child of children.get(n.opaqueKey)||[])place(child)
-    }
-    const childIds=new Set(edges.map(e=>e.to))
-    for(const n of nodes)if(!childIds.has(n.opaqueKey))place(n)
-    for(const n of nodes)place(n)
-    orphanSeparatorY=null
-    colMeta.length=0
-  }
-  const width=vertical?nodeW+40:Math.max(260,padX*2+colOrder.length*nodeW+Math.max(0,colOrder.length-1)*colGap)
-  const height=vertical?headerH+nodes.length*(nodeH+rowGap):maxNodesBottom+padY+bypassExtraH
-  graphNodeLookup=lookup
-  return {nodes,nodeByKey,edges,colMeta,colIndexByCol,width,height,vertical,orphanSeparatorY,bypassLaneBase,capped,totalAgents,shownAgents:visibleMatched.length,cycleCount:brokenCycleEdges.length,missingParentCount:missingParentSet.size}
-}
-
-function renderRelationshipGraph(res){
-  if(!res.matched.length){
-    currentGraphState=null
-    graphNodeLookup=new Map()
-    return renderEmptyAgents(res.totalUnique,res.hasFilters)
-  }
-  const g=buildRelationshipGraph(res)
-  currentGraphState=g
-  const preferredKey=selectedGraphKey||(selectedAgentId?opaqueGraphKey('agent:'+selectedAgentId):'')
-  const activeKey=preferredKey&&g.nodeByKey.has(preferredKey)?preferredKey:''
-  const connectedNodes=new Set()
-  if(activeKey){
-    connectedNodes.add(activeKey)
-    for(const e of g.edges){
-      if(e.from===activeKey||e.to===activeKey){connectedNodes.add(e.from);connectedNodes.add(e.to)}
-    }
-  }
-  let bypassIdx=0
-  const edgeSvg=g.edges.map(e=>{
-    const a=g.nodeByKey.get(e.from), b=g.nodeByKey.get(e.to)
-    if(!a||!b) return ''
-    const isActive=activeKey&&(e.from===activeKey||e.to===activeKey)
-    const isDimmed=activeKey&&!isActive
-    const cls=['g-edge',e.kind==='inferred'?'inferred':'',e.kind==='cycle'?'cycle':'',isActive?'active':'',isDimmed?'dimmed':''].filter(Boolean).join(' ')
-    let d='', isBypass=false
-    if(g.vertical){
-      d='M '+a.x+' '+(a.y+a.h/2)+' H 14 V '+(b.y+b.h/2)+' H '+b.x
-    }else if(a.opaqueKey===b.opaqueKey){
-      const sx=a.x+a.w-8, sy=a.y+8
-      d=`M ${sx} ${sy} C ${sx+26} ${sy-22}, ${sx+26} ${sy+a.h-4}, ${sx} ${sy+a.h-16}`
-    }else if(e.kind==='cycle'){
-      const x1=a.x+a.w/2, y1=a.y, x2=b.x+b.w/2, y2=b.y
-      const lift=Math.max(8,Math.min(y1,y2)-24)
-      d=`M ${x1} ${y1} C ${x1} ${lift}, ${x2} ${lift}, ${x2} ${y2}`
-    }else if(a.x===b.x){
-      const rx=a.x+a.w, y1=a.y+a.h/2, y2=b.y+b.h/2
-      d=`M ${rx} ${y1} C ${rx+28} ${y1}, ${rx+28} ${y2}, ${rx} ${y2}`
-    }else if(b.colIdx-a.colIdx>1){
-      // Route bypass edge around intermediate column below all nodes so curves never cross behind child nodes!
-      isBypass=true
-      const laneY=g.bypassLaneBase+(bypassIdx++)*12
-      const x1=a.x+a.w, y1=a.y+a.h/2, x2=b.x, y2=b.y+b.h/2
-      const outX=x1+18, inX=x2-18
-      d=`M ${x1} ${y1} C ${outX} ${y1}, ${outX} ${laneY}, ${outX+16} ${laneY} L ${inX-16} ${laneY} C ${inX} ${laneY}, ${inX} ${y2}, ${x2} ${y2}`
-    }else{
-      const x1=a.x+a.w, y1=a.y+a.h/2, x2=b.x, y2=b.y+b.h/2
-      const cx=(x1+x2)/2
-      d=`M ${x1} ${y1} C ${cx} ${y1}, ${cx} ${y2}, ${x2} ${y2}`
-    }
-    const marker=e.kind==='cycle'?'url(#arrow-warn)':isActive?'url(#arrow-accent)':'url(#arrow-std)'
-    return '<path class="'+cls+'" data-from="'+esc(e.from)+'" data-to="'+esc(e.to)+'"'+(e.kind==='cycle'?' data-cycle="true"':'')+(e.kind==='inferred'?' data-inferred="true"':'')+(isBypass?' data-bypass="true"':'')+' d="'+d+'" marker-end="'+marker+'"/>'
-  }).join('')
-
-  const maxTitleUnits=graphCompact?16:21
-  const maxSubUnits=graphCompact?20:25
-  const nodeSvg=g.nodes.map(n=>{
-    const isSel=activeKey===n.opaqueKey
-    const isConn=activeKey&&connectedNodes.has(n.opaqueKey)
-    const isDim=activeKey&&!isConn
-    const cls=['g-node','tone-'+n.tone,n.auxiliary?'auxiliary':'',isSel?'selected':'',isConn?'connected':'',isDim?'dimmed':''].filter(Boolean).join(' ')
-    const stateStr=[n.op==='task'||hasReportedState(n.state)?stateCue(n.state)+' '+safeGraphStateText(n.state):'',
-      n.auxiliary&&n.op==='agent'?'上下文':n.missingParent?'父缺失':n.orphan?'独立':''].filter(Boolean).join(' · ')
-    const matchAttr=n.op==='agent'?(n.auxiliary?' data-auxiliary="true"':' data-matched="true"'):''
-    const avatar=n.bot?'<g class="g-avatar" aria-hidden="true" transform="translate(12,6)"'+avatarAttr(n.bot)+'><path transform="scale(.75)" d="'+symbols.agent+'"/></g>':''
-    const stamp=n.op==='task'?'':n.updated?
-      '更新 <tspan data-day="'+n.updated.getTime()+'">'+dayLabel(n.updated)+'</tspan> '+hm(n.updated):'更新时间未记录'
-    const bottom=stamp?n.h-15:n.h
-    // Opaque key only — zero raw orcaSessionId/paneKey/paths in SVG DOM attributes!
-    return '<g class="'+cls+'" tabindex="0" role="button" data-graph-node="'+esc(n.opaqueKey)+'" data-node-kind="'+esc(n.op)+'"'+matchAttr+' data-tip="'+esc(n.tip)+'" aria-label="'+esc(n.tip)+'" transform="translate('+n.x+','+n.y+')">'+
-      '<title>'+esc(n.tip)+'</title>'+
-      '<rect class="g-node-box" width="'+n.w+'" height="'+n.h+'" rx="9"/>'+
-      '<rect class="g-node-bar" x="0" y="0" width="5" height="'+n.h+'" rx="2"/>'+
-      avatar+'<text class="g-node-title" x="'+(avatar?36:13)+'" y="20">'+esc(truncateVisual(n.title,maxTitleUnits-(avatar?4:0)))+'</text>'+
-      (stateStr?'<text class="g-node-state" x="13" y="'+(bottom-22)+'">'+esc(truncateVisual(stateStr,maxSubUnits))+'</text>':'')+
-      '<text class="g-node-sub" x="13" y="'+(bottom-8)+'">'+esc(truncateVisual(n.sub||'—',maxSubUnits))+'</text>'+
-      (stamp?'<text class="g-node-sub g-update" x="13" y="'+(n.h-8)+'">'+stamp+'</text>':'')+
-    '</g>'
-  }).join('')
-
-  const headersSvg=g.colMeta.map(c=>'<text class="g-col-title" x="'+c.x+'" y="18">'+esc(c.title)+'</text>').join('')
-  const sepSvg=g.orphanSeparatorY?'<line class="g-sep" x1="12" y1="'+g.orphanSeparatorY+'" x2="'+(g.width-12)+'" y2="'+g.orphanSeparatorY+'"/><text class="g-col-title" x="14" y="'+(g.orphanSeparatorY+14)+'">孤立 / 独立会话</text>':''
-  const selectedTip=activeKey?g.nodeByKey.get(activeKey)?.tip:'悬停、聚焦或点击节点可查看摘要、高亮连线并打开详情（支持 Tab / Enter / Space / Esc）。'
-  const capBanner=g.capped?'<div class="graph-cap"><span>节点较多，已优先展示前 '+g.shownAgents+' / '+g.totalAgents+' 个命中会话（按置顶、需关注与活跃度排序）</span>'+btn('graph-expand','','展开全部','secondary')+'</div>':''
-  const warnBanners=(g.cycleCount?'<div class="cycle-ref">检测到 '+g.cycleCount+' 条循环父子关系，已自动以虚线断开避免死循环。</div>':'')+
-    (g.missingParentCount?'<div class="cycle-ref">检测到 '+g.missingParentCount+' 个会话父节点缺失，已隔离展示并标注「父缺失」。</div>':'')
-
-  return '<div class="graph-wrap">'+capBanner+warnBanners+
-    '<div class="graph-legend">'+
-      '<span><strong>方向：父 → 子</strong></span><span class="warn">▲ 需关注</span><span class="live">● 运行中</span><span class="ok">✓ 已完成</span><span class="neutral">○ 空闲</span><span>┄ 推断/循环边</span>'+
-    '</div>'+
-    '<div class="graph-scroll'+(g.vertical?' vertical-detail':'')+'" role="region" aria-label="智能体关系图"><svg class="rel-graph" width="'+g.width+'" height="'+g.height+'" viewBox="0 0 '+g.width+' '+g.height+'" role="img" aria-label="协调方、会话与任务分层有向关系图（箭头方向由父指向子）">'+
-      '<defs>'+
-        '<clipPath id="g-avatar-circle"><circle cx="9" cy="9" r="9"/></clipPath>'+
-        '<marker id="arrow-std" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 1 L7 4 L0 7 z" fill="var(--secondary)"/></marker>'+
-        '<marker id="arrow-accent" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 1 L7 4 L0 7 z" fill="var(--accent)"/></marker>'+
-        '<marker id="arrow-warn" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 1 L7 4 L0 7 z" fill="var(--warn)"/></marker>'+
-      '</defs>'+
-      headersSvg+sepSvg+edgeSvg+nodeSvg+
-    '</svg></div>'+
-    '<div id="graphTip" class="graph-tip" role="status">'+esc(selectedTip)+'</div></div>'
-}
-
-const narrowGraph=window.matchMedia?.('(max-width:560px)')
-narrowGraph?.addEventListener('change',()=>{
-  if(data&&page==='agent'&&agentView==='graph')updateAgentBody()
-})
-const splitScreen=window.matchMedia?.('(min-width:960px)')
-const bottomNav=window.matchMedia?.('(max-width:520px)')
-const collapsedAgents=new Set()
-const agentScroll=new Map()
-const currentPanel=()=>Boolean(data?.coverage&&data.linkRevision!=null)
-function memberMetrics(){
-  const rows=[...dedupedAgents().values()]
-  const bots=new Set(),working=new Set(),history=new Set(),present=new Set()
-  let children=0,roots=0
-  for(const a of rows){
-    const bot=agentOwner(a).bot?.id
-    if(bot)bots.add(bot)
-    if(a.historyOnly){if(bot)history.add(bot);continue}
-    if(bot)present.add(bot)
-    if(a.parent&&agentById(a.parent))children++
-    else roots++
-    if(bot&&isLiveAgent(a))working.add(bot)
-  }
-  for(const id of present)history.delete(id)
-  return {bots:bots.size,working:working.size,history:history.size,roots,children}
-}
-function memberTitle(a){
-  if(a.parent&&currentPanel()){
-    const task=jobTitle(a)
-    if(task)return task
-  }
-  if(a.source!=='group-chat'&&!(currentPanel()&&a.id.startsWith('observed-')&&a.parent))return a.name
-  if(!a.parent)return agentOwner(a).bot?.name||'主会话'
-  const siblings=currentPanel()?data.agents.filter(c=>c.parent===a.parent):[]
-  return siblings.length>1?'子智能体 '+(siblings.findIndex(c=>c.id===a.id)+1):'子智能体'
-}
-function jobTitle(a){
-  const t=cohesiveTelemetry(a).job
-  return (t?.agentLinkSource==='id'&&!t.agentLinkInferred?t.name:'')||a.job?.replace(/^会话中进行的事项 · /,'')||''
-}
-function confirmedWork(a){
-  const ids=new Set(data.agentItems?.[a.id]||[])
-  const tasks=jobsFor(a).filter(t=>t.agentLinkSource==='id'&&!t.agentLinkInferred)
-  for(const task of tasks){
-    const stage=stageFor(task.id)
-    if(stage)ids.add(stage.id)
-    for(const id of task.ownerIds||[])ids.add(id)
-  }
-  const records=[...ids].map(stageById).filter(Boolean).sort((a,b)=>lastEvent(b)-lastEvent(a))
-  return {tasks,records}
-}
-function memberActions(a,compact=false,alerts=pending()){
-  const {tasks,records}=confirmedWork(a)
-  const actions=[],job=jobTitle(a)
-  const attention=alerts.find(row=>row.op==='agent'&&row.id===a.id)
-  for(const t of tasks){
-    const gate=alerts.find(row=>row.op==='task'&&row.id===t.id)
-    const label=gate?gate.label+' · '+gate.summary:job===t.name?'查看派发任务':t.name
-    actions.push(btn('task',t.id,esc(label)+icon('right'),'card-action'))
-  }
-  if(compact&&attention&&!tasks.some(t=>alerts.some(row=>row.op==='task'&&row.id===t.id))){
-    actions.push(btn('agent-more',a.id,esc(attention.label)+' · 查看待办'+icon('right'),'card-action'))
-  }
-  const ordered=[...records.filter(s=>!stageDone(s)),...records.filter(stageDone)]
-  for(const s of ordered){
-    const editable=s.editable&&(s.completed||s.accepted)
-    const alert=alerts.find(row=>row.op==='stage'&&row.id===s.id)
-    const action=editable?(s.accepted?'查看或撤回验收':'去验收'):alert?esc(alert.label)+' · 查看事项':awaiting(s)?'待验收 · 查看交付':stageDone(s)?'查看交付':'查看事项'
-    const alreadyShown=job===s.name||job==='#'+s.origin?.split('#').at(-1)+' '+s.name
-    const content=alreadyShown?action:'<span>'+esc(s.name)+'<small>'+action+'</small></span>'
-    actions.push(btn(editable?'edit':'stage',s.id,content+icon('right'),'card-action'))
-  }
-  if(!actions.length)return ''
-  const more=compact&&actions.length>3?btn('agent-more',a.id,'全部工作 · '+actions.length+icon('right'),'card-action'):''
-  return '<div class="member-actions">'+(compact?actions.slice(0,3):actions).join('')+more+'</div>'
-}
-function localProgress(){
-  const groups=data.stages.filter(s=>s.editable)
-  if(!groups.length)return ''
-  return '<small class="local-progress">本地里程碑已验收 '+groups.filter(s=>s.accepted).length+' / '+groups.length+'</small>'
-}
-function workButton(a,cls=''){
-  const owner=agentOwner(a),child=a.parent&&agentById(a.parent)
-  const label=memberTitle(a)
-  const work=jobTitle(a)
-  const recent=a.historyOnly&&confirmedWork(a).records[0]
-  const info=a.historyOnly?['历史会话',recent?.name].filter(Boolean).join(' · '):(label!==work&&work)||[child?'子会话':'主会话',a.provider].filter(Boolean).join(' · ')
-  const state=a.historyOnly?'':isLiveAgent(a)?'工作中':hasReportedState(a.state)?stateText(a.state):''
-  const conflict=a.ownerSource==='归属冲突'
-  const source=conflict?'归属冲突，未认定 Bot':a.ownerSource&&owner.bot?word([a.ownerSource,owner.bot.name]):''
-  return '<button class="work-button '+cls+(a.id===selectedAgentId?' is-selected':'')+'"'+attr('agent',a.id)+
-    ' data-agent-id="'+esc(a.id)+'" data-focus-key="work:'+esc(a.id)+'" aria-current="'+(a.id===selectedAgentId)+'">'+
-    avatarStamp(owner.bot)+'<span class="fill"><b>'+esc(label)+'</b>'+
-    (state?'<span class="work-state '+agentTone(a)+'">'+esc(state)+'</span>':'')+
-    (info&&info!==label?'<small>'+esc(info)+'</small>':'')+
-    (source?'<small class="'+(conflict?'needs-review':'')+'">'+source+'</small>':'')+
-    (attentionText(a)?'<small class="needs-review">'+esc(attentionText(a))+'</small>':'')+'</span></button>'
-}
-// Measure the cards after layout. Parent and child rows can have different heights and wrap independently.
-let connectorObserver
-function connectMembers(){
-  connectorObserver?.disconnect()
-  const graph=view.querySelector('.members.graph')
-  if(!graph)return
-  const layer=graph.querySelector('.member-edges')
-  function draw(){
-    const origin=layer.getBoundingClientRect()
-    const paths=[]
-    for(const parent of graph.querySelectorAll('.member-line:has(+.branches)')){
-      const kids=parent.nextElementSibling
-      const box=parent.getBoundingClientRect()
-      const column=getComputedStyle(kids).flexDirection==='column'
-      const horizontal=splitScreen?.matches
-      for(const child of kids.querySelectorAll(':scope > .branch > .member-line')){
-        const b=child.getBoundingClientRect()
-        const x=box.right-origin.left,y=(box.top+box.bottom)/2-origin.top
-        const left=b.left-origin.left,cy=(b.top+b.bottom)/2-origin.top
-        let path
-        if(horizontal){
-          const mid=(x+left)/2
-          path='M '+x+' '+y+' H '+mid+' V '+cy+' H '+left
-        }else{
-          const center=(box.left+box.right)/2-origin.left,bottom=box.bottom-origin.top
-          const mid=(bottom+kids.getBoundingClientRect().top-origin.top)/2
-          const entry=column?left-9:(b.left+b.right)/2-origin.left
-          path='M '+center+' '+bottom+' V '+mid+' H '+entry+
-            (column?' V '+cy+' H '+left:' V '+(b.top-origin.top))
-        }
-        paths.push('<path d="'+path+'"/>')
-      }
-    }
-    layer.innerHTML=paths.join('')
-  }
-  draw()
-  if(typeof ResizeObserver==='function'){
-    connectorObserver=new ResizeObserver(draw)
-    connectorObserver.observe(graph)
-    for(const node of graph.querySelectorAll('.member-line'))connectorObserver.observe(node)
-  }
-}
-function memberList(res){
-  const all=res.matched,live=all.filter(a=>!a.historyOnly)
-  const alerts=agentView==='cards'?pending():[]
-  const seen=new Set(),rows=new Map(live.map(a=>[a.id,a]))
-  const kids=new Map()
-  for(const a of live)if(a.parent!==a.id&&rows.has(a.parent)){
-    if(!kids.has(a.parent))kids.set(a.parent,[])
-    kids.get(a.parent).push(a)
-  }
-  function branch(a,depth=0){
-    if(seen.has(a.id))return ''
-    seen.add(a.id)
-    const children=(kids.get(a.id)||[]).filter(c=>!seen.has(c.id))
-    const folded=agentView==='tree'&&collapsedAgents.has(a.id)
-    const toggle=children.length&&agentView==='tree'?'<button class="disclose"'+attr('fold-agent',a.id)+
-      ' aria-expanded="'+(!folded)+'" aria-label="'+esc((folded?'展开':'收起')+memberTitle(a)+'的子会话')+'">'+icon(folded?'right':'down')+'</button>':''
-    const parts=children.map(c=>branch(c,depth+1)).join('')
-    const childList=parts?'<div class="branches"'+(folded?' hidden':'')+'>'+parts+'</div>':''
-    const action=agentView==='cards'?memberActions(a,true,alerts):''
-    return '<div class="branch'+(depth?' branch-child':'')+'"><div class="member-line">'+
-      workButton(a,agentView==='cards'?'agent-card-main':'')+toggle+'</div>'+action+childList+'</div>'
-  }
-  const roots=live.filter(a=>!rows.has(a.parent)||a.parent===a.id)
-  const first=rows.get(selectedAgentId)||all.find(a=>a.id===selectedAgentId)||roots[0]||live[0]
-  if(first&&splitScreen?.matches&&agentView==='tree')selectedAgentId=first.id
-  const content=roots.map(a=>branch(a)).join('')+live.filter(a=>!seen.has(a.id)).map(a=>branch(a)).join('')
-  const grouped=new Map()
-  for(const a of all.filter(a=>a.historyOnly)){
-    const key=agentOwner(a).bot?.id||a.id
-    if(!grouped.has(key))grouped.set(key,[])
-    grouped.get(key).push(a)
-  }
-  const pastRow=a=>workButton(a)+(agentView==='cards'?memberActions(a,true,alerts):'')
-  const history=[...grouped].map(([key,list])=>'<div class="past-member">'+pastRow(list[0])+
-    (list.length>1?'<details'+foldAttr('past:'+key)+'><summary>另有 '+(list.length-1)+' 个历史会话</summary>'+list.slice(1).map(pastRow).join('')+'</details>':'')+'</div>').join('')
-  const pastWaiting=new Set(all.filter(a=>a.historyOnly).flatMap(a=>confirmedWork(a).records.filter(awaiting).map(s=>s.id)))
-  const archive=history?'<details class="past"'+foldAttr(res.hasFilters?'past-filtered':'past',res.hasFilters)+
-    '><summary>历史成员　'+grouped.size+(pastWaiting.size?' · 待验收 '+pastWaiting.size:'')+'</summary>'+history+'</details>':''
-  const advanced=agentView==='graph'?btn('full-graph','','展开会话与任务明细','secondary'):''
-  const preview=previewOpen&&first&&splitScreen?.matches&&agentView==='tree'?memberPreview(first):''
-  const layer=agentView==='graph'?'<svg class="member-edges" aria-hidden="true"></svg>':''
-  const section=content?'<div class="members '+agentView+'">'+layer+content+'</div>':''
-  return '<div class="member-layout'+(preview?' split':'')+'"><div>'+section+archive+advanced+'</div>'+preview+'</div>'
-}
-function memberPreview(a){
-  const owner=agentOwner(a)
-  const children=data.agents.filter(c=>c.parent===a.id&&c!==a)
-  const work=jobTitle(a)
-  const parent=agentById(a.parent),label=memberTitle(a)
-  const state=a.historyOnly?'历史会话':isLiveAgent(a)?'工作中':hasReportedState(a.state)?stateText(a.state):''
-  return '<aside id="agent-preview" aria-label="会话详情"><div class="person-head">'+avatarStamp(owner.bot)+'<div><h2>'+esc(label)+'</h2>'+
-    (state?'<small>'+esc(state)+'</small>':'')+'</div></div>'+
-    (work&&work!==label?'<div class="work-description"><small>'+(parent?'子会话':'主会话')+'</small><b>'+esc(work)+'</b></div>':'')+
-    (a.ownerSource==='归属冲突'?hint('归属冲突，未认定 Bot。'):'')+
-    (parent?btn('agent',parent.id,'父会话 · '+esc(memberTitle(parent))+icon('right'),'card-action'):'')+
-    memberActions(a,true)+(owner.bot&&owner.bot.name!==label?hint([owner.role,owner.bot.name].filter(Boolean).join(' · ')):'')+
-    (children.length?title('子智能体 · '+children.length)+children.map(c=>workButton(c)).join(''):'')+
-    btn('agent-more',a.id,'查看详情与来源'+icon('right'),'card-action')+'</aside>'
-}
-function memberHeader(toggle){
-  const m=memberMetrics()
-  const count=partialModule('agents')||data.coverage?.partial?'已知 ':''
-  const pane='<button class="pane-toggle"'+attr('toggle-preview')+' aria-expanded="'+previewOpen+'" title="'+(previewOpen?'收起详情':'展开详情')+'">'+icon('pane')+
-    '<span>'+(previewOpen?'收起详情':'展开详情')+'</span></button>'
-  return '<div class="member-heading"><div><h1 id="bot-summary">'+count+m.bots+' 个 Bot · '+m.working+' 个工作中 · '+m.children+
-    ' 个子智能体</h1><small>'+m.roots+' 个主会话'+(m.history?' · '+m.history+' 个仅有历史的成员':'')+'</small>'+localProgress()+'</div>'+
-    '<div class="member-switch">'+toggle+pane+'</div></div>'
-}
-splitScreen?.addEventListener('change',()=>{if(page==='agent')updateAgentBody()})
-function renderAgentViewContent(res){
-  if(currentPanel()&&!fullGraph){
-    if(!res.matched.length)return renderEmptyAgents(res.totalUnique,res.hasFilters)
-    return memberList(res)
-  }
-  if(agentView==='graph'){
-    if(!res.matched.length) return renderEmptyAgents(res.totalUnique,res.hasFilters)
-    const toggle=narrowGraph?.matches||currentPanel()?btn('full-graph','',fullGraph?(currentPanel()?'返回':'切回纵向关系'):'查看完整关系图','secondary'):''
-    if(toggle&&!fullGraph){
-      graphNodeLookup=new Map()
-      currentGraphState=null
-      return '<div class="vertical-graph">'+title('纵向关系',toggle)+renderAgentTree(res,true)+'</div>'
-    }
-    const controls='<div class="graph-controls">'+toggle+btn('graph-compact','',graphCompact?'标准缩放':'紧凑缩放','secondary')+'</div>'
-    return '<section>'+title('协作关系图',controls)+renderRelationshipGraph(res)+'</section>'
-  }
-  if(agentView==='cards') return renderAgentCards(res)
-  return renderAgentTree(res)
-}
-
-const shortSearch=window.matchMedia?.('(max-width:390px)')
-const agentSearchHint=()=>shortSearch?.matches?'搜索会话、模型或任务':'搜索会话、提供方、模型、工具、任务、工作区'
-shortSearch?.addEventListener('change',()=>{
-  const input=el('agentQuery')
-  if(input)input.placeholder=agentSearchHint()
-})
-function agents(){
-  const res=filterAgentsResult()
-  const providers=[...new Set([...res.allMap.values()].map(a=>a.provider).filter(Boolean))].sort()
-  const filterChoices={all:'全部',attention:'需关注',live:'运行中',idle:'空闲',failed:'失败/中断',history:'历史会话',unknown:'未上报'}
-  const toggle='<div class="view-toggle" role="group" aria-label="智能体视图切换">'+
-    btn('agent-view','tree','层级',agentView==='tree'?'chosen':'')+
-    btn('agent-view','graph','关系图',agentView==='graph'?'chosen':'')+
-    btn('agent-view','cards','卡片',agentView==='cards'?'chosen':'')+
-  '</div>'
-  const modern=currentPanel()
-  const controls='<div class="agent-filter-bar">'+(modern?'':title('智能体协作',toggle))+agentSummary()+
-    '<div class="find">'+icon('search')+'<input type="search" id="agentQuery" aria-label="搜索智能体" placeholder="'+agentSearchHint()+'" value="'+esc(agentQuery)+'"></div>'+
-    '<div class="chips">'+Object.entries(filterChoices).map(([k,v])=>btn('agent-filter',k,v,k===agentFilter?'chip chosen':'chip')).join('')+
-      (res.hasFilters?btn('agent-clear-filters','','清除筛选','link'):'')+'</div>'+
-    '<div class="agent-controls">'+
-      '<select id="agentProvider" aria-label="按提供方筛选"><option value="">全部提供方</option>'+
-        providers.map(p=>'<option value="'+esc(p)+'"'+(p===agentProvider?' selected':'')+'>'+esc(p)+'</option>').join('')+'</select>'+
-      '<select id="agentTree" aria-label="按工作区筛选"><option value="">全部工作区</option>'+
-        data.trees.map(w=>'<option value="'+esc(w.id)+'"'+(w.id===agentTree?' selected':'')+'>'+esc(w.name)+'</option>').join('')+'</select>'+
-      '<small id="agentCount">'+res.matched.length+' / '+res.totalUnique+' 个会话</small>'+
-    '</div></div>'
-  const head=modern?memberHeader(toggle)+'<details class="agent-options"'+foldAttr('filters',res.hasFilters)+'><summary>搜索与筛选<span id="filter-count">'+(res.hasFilters?res.matched.length+' / '+res.totalUnique:'')+'</span></summary>'+controls+'</details>':sourceSummary()+controls
-  return head+'<div id="agentBody">'+renderAgentViewContent(res)+'</div>'+(modern?sourceSummary():'')+
-    '<section>'+title('工作区用量')+usageSummary()+data.usage.filter(u=>u.count||u.messages||u.tokens).map(u=>btn('tree',u.id,'<span class="fill">'+esc(treeById(u.id)?.name)+
-      '<small>'+u.count+' 个历史会话 · '+num(u.messages)+' 条消息</small></span><b>'+num(u.tokens)+' Token</b>','row')).join('')+
-    hint('每个工作区最多读取最近 100 个历史会话。没有记录时显示 —，不估算费用。'+historyScopeNotes())+'</section>'
-}
-
-function updateAgentBody(){
-  const body=el('agentBody')
-  if(!body||!data) return
-  const res=filterAgentsResult()
-  if(el('filter-count'))el('filter-count').textContent=res.hasFilters?res.matched.length+' / '+res.totalUnique:''
-  const countEl=el('agentCount')
-  if(countEl) countEl.textContent=res.matched.length+' / '+res.totalUnique+' 个会话'
-  const clearBtn=view.querySelector('[data-op="agent-clear-filters"]')
-  const chipsEl=view.querySelector('.chips')
-  if(res.hasFilters&&!clearBtn&&chipsEl){
-    chipsEl.insertAdjacentHTML('beforeend',btn('agent-clear-filters','','清除筛选','link'))
-  }else if(!res.hasFilters&&clearBtn){
-    clearBtn.remove()
-  }
-  const previous=capturePosition(body)
-  body.innerHTML=renderAgentViewContent(res)
-  syncPreviewToggle()
-  connectMembers()
-  loadAvatars(body)
-  restorePosition(previous)
-}
-
-function syncPreviewToggle(){
-  const button=view.querySelector('[data-op=toggle-preview]')
-  if(!button)return
-  button.hidden=agentView!=='tree'||!view.querySelector('.member-layout')
-  button.setAttribute('aria-expanded',String(previewOpen))
-  button.title=button.querySelector('span').textContent=previewOpen?'收起详情':'展开详情'
-}
-
-function highlightGraphSelection(opaqueKey){
-  selectedGraphKey=opaqueKey||''
-  const info=graphNodeLookup.get(selectedGraphKey)
-  if(info&&info.op==='agent') selectedAgentId=info.id
-  const svg=view.querySelector('.rel-graph')
-  if(!svg||!currentGraphState) return
-  const g=currentGraphState
-  const connected=new Set()
-  if(selectedGraphKey){
-    connected.add(selectedGraphKey)
-    for(const e of g.edges){
-      if(e.from===selectedGraphKey||e.to===selectedGraphKey){connected.add(e.from);connected.add(e.to)}
-    }
-  }
-  for(const edgeEl of svg.querySelectorAll('.g-edge')){
-    const from=edgeEl.getAttribute('data-from'), to=edgeEl.getAttribute('data-to')
-    const act=selectedGraphKey&&(from===selectedGraphKey||to===selectedGraphKey)
-    edgeEl.classList.toggle('active',Boolean(act))
-    edgeEl.classList.toggle('dimmed',Boolean(selectedGraphKey&&!act))
-  }
-  for(const nodeEl of svg.querySelectorAll('.g-node')){
-    const k=nodeEl.getAttribute('data-graph-node')
-    nodeEl.classList.toggle('selected',k===selectedGraphKey)
-    nodeEl.classList.toggle('connected',Boolean(selectedGraphKey&&connected.has(k)))
-    nodeEl.classList.toggle('dimmed',Boolean(selectedGraphKey&&!connected.has(k)))
-  }
-  const tipEl=el('graphTip')
-  if(tipEl&&selectedGraphKey){
-    const tip=g.nodeByKey.get(selectedGraphKey)?.tip
-    if(tip) tipEl.textContent=tip
-  }
-}
-
-function todo(){
-  const rows=pending(), decisions=rows.filter(isDecision), rest=rows.filter(a=>!isDecision(a))
-  return '<section>'+title('全部待办 '+rows.length)+hint('同一对象只计一次，需要你做决定的归入待拍板。')+
-    title('待拍板','<small>'+decisions.length+' 项</small>')+(decisions.map(todoRow).join('')||empty('暂无待拍板事项'))+
-    '</section><section>'+title('其余待跟进','<small>'+rest.length+' 项</small>')+(rest.map(todoRow).join('')||empty('暂无其他待办'))+
-    '</section>'+versionHints()+hint('上游比较使用本机已有的跟踪记录。分支仅作提示，看板不会停止任务或删除工作树。')
 }
 
 const resetDates=()=>({basis:'created',range:'all',start:'',end:''})
@@ -1765,202 +611,141 @@ function taskMatcher(){
     return words.every(w=>text.includes(w))
   }
 }
+function taskNotes(){
+  const recent=[...data.tasks].sort((a,b)=>lastEvent(b)-lastEvent(a)).slice(0,4)
+  const finished=[...data.tasks].filter(t=>good(t.status)).sort((a,b)=>lastEvent(b)-lastEvent(a)).slice(0,3)
+  const attention=pending()
+  if(!attention.length&&!recent.length)return ''
+  const alerts=attention.map(a=>{
+    const row=a.op==='task'?taskById(a.id):a.op==='stage'?stageById(a.id):team?.agent(a.id)
+    return row?btn(a.op,a.id,face(team?.[a.op](a.id),26)+tag(a.label,'warn')+esc(label(row.name)),'row'):''
+  }).filter(Boolean)
+  return '<details class="task-notes"'+foldAttr('task-notes')+'><summary>近期记录'+
+    (attention.length?' · '+num(attention.length)+' 项需跟进':'')+'</summary>'+
+    (alerts.length?'<div class="priority-list">'+title('需跟进')+alerts.slice(0,3).join('')+'</div>':'')+
+    (alerts.length>3?'<details'+foldAttr('more-alerts')+'><summary>其余 '+num(alerts.length-3)+' 项</summary>'+alerts.slice(3).join('')+'</details>':'')+
+    (recent.length?'<div class="recent">'+title('近期任务')+recent.map(taskRow).join('')+'</div>':'')+
+    (finished.length?'<div class="finished">'+title('近期完成')+finished.map(taskRow).join('')+'</div>':'')+'</details>'
+}
 function searchPage(){
-  const tasks=page==='task'
-  const toggles=tasks?'<div class="view-toggle task-tabs">'+btn('timeline','tasks','派发任务',deliveryView?'':'chosen')+
-    btn('timeline','deliveries','交付时间线',deliveryView?'chosen':'')+'</div>':''
-  const choices=tasks&&deliveryView?{all:'全部',waiting:'待验收',accepted:'已验收'}:tasks?{all:'全部',live:'进行中',warn:'需处理',ok:'已完成',free:'未归组'}:
-    {all:'全部',dirty:'有改动',ahead:'未合并',idle:'闲置'}
-  const amount='<small id="amount"></small>'
-  const head=tasks?'<div class="section-title">'+toggles+amount+'</div>':title(data.project.kind==='git'?'工作树与分支':'本地工作区',amount)
-  return '<section>'+head+
+  const choices=deliveryView?{all:'全部',waiting:'待验收',accepted:'已验收'}:{all:'全部',live:'进行中',warn:'需处理',ok:'已完成',free:'未归组'}
+  return '<section>'+progressSummary()+
+    '<div class="section-title"><div class="view-toggle task-tabs" role="group" aria-label="任务与交付">'+
+    btn('timeline','tasks','派发任务',deliveryView?'':'chosen')+btn('timeline','deliveries','交付时间线',deliveryView?'chosen':'')+
+    '</div><small id="amount"></small></div>'+
     '<div class="find">'+icon('search')+'<input type="search" id="query" aria-label="搜索" placeholder="'+
-    (tasks?(deliveryView?'搜索交付、事项编号或负责人':'搜索任务、编号、里程碑、工作区'):'搜索名称、分支、路径')+'" value="'+esc(query)+'"></div>'+
-    '<div class="chips">'+Object.entries(choices).filter(([k])=>tasks||data.project.kind==='git'||['all','idle'].includes(k))
-      .map(([k,v])=>btn('filter',k,v,k===filter?'chip chosen':'chip')).join('')+'</div>'+
-    (tasks?dateControls():'')+'<div id="rows"></div></section>'+hint(tasks?(deliveryView?'按实际完成、关闭或验收时间统计，补入时间不计入交付。':'仅统计派发到本项目的编排任务。多次派发的任务只计一次。'):
-      data.project.kind==='git'?'「有改动」指尚未提交的文件。「未合并」指分支有本地主干未包含的提交。两种情况可以同时存在。':'点开工作区可查看会话。')
+    (deliveryView?'搜索交付、事项编号或负责人':'搜索任务、编号、里程碑、工作区')+'" value="'+esc(query)+'"></div>'+
+    '<div class="chips">'+Object.entries(choices).map(([k,v])=>btn('filter',k,v,k===filter?'chip chosen':'chip')).join('')+'</div>'+
+    dateControls()+'<div id="rows"></div></section>'+
+    hint(deliveryView?'按实际完成、关闭或验收时间统计，补入时间不计入交付。':'仅统计派发到本项目的编排任务。多次派发的任务只计一次。')+
+    taskNotes()
+}
+function work(){
+  const tabs='<div class="ck-work-tabs">'+btn('goto','task','任务与交付',page==='task'?'chosen':'')+
+    btn('goto','stage','里程碑',page==='stage'?'chosen':'')+'</div>'
+  return tabs+readingNotes()+(partialModule('bots')?hint('事项读取不全，请在项目设置中核对来源。'):'')+
+    (page==='stage'?stagePage():searchPage())
+}
+
+// 完成与验收可能跨天。按范围内最后一次命中事件排序，同一里程碑只列一次。
+function matchingDeliveries(match){
+  return data.stages.filter(stageDone).flatMap(stage=>{
+    const events=[stage.finished]
+    if(stage.accepted&&stage.acceptedAt)events.push(stage.acceptedAt)
+    const hits=events.filter(finished=>match(stage,finished))
+    if(!hits.length)return []
+    return [{stage,latest:Math.max(...hits.map(value=>Number(eventDate(value))))}]
+  }).sort((a,b)=>b.latest-a.latest)
 }
 function updateRows(){
-  const matches=values=>values.join(' ').toLowerCase().includes(query.toLowerCase().trim())
-  const test=page==='task'&&taskMatcher()
-  if(page==='task'&&deliveryView){
-    const stages=data.stages.filter(stageDone)
-    const matched=stages.filter(s=>filter==='all'||(filter==='waiting'?awaiting(s):s.accepted)).flatMap(stage=>{
-      // Completion and acceptance can be on different days. Show one row at the latest matching event.
-      const events=[stage.finished]
-      if(stage.accepted&&stage.acceptedAt)events.push(stage.acceptedAt)
-      const hits=events.filter(finished=>test({...stage,status:'done',finished}))
-      if(!hits.length)return []
-      return [{stage,latest:Math.max(...hits.map(value=>Number(eventDate(value))))}]
-    }).sort((a,b)=>b.latest-a.latest)
-    el('rows').innerHTML=matched.map(({stage})=>stageRow(stage)).join('')||empty('没有匹配的交付记录')
-    el('amount').textContent='命中 '+matched.length+' / '+stages.length+' 项'
-    return
+  const test=taskMatcher()
+  const partial=partialModule('orchestration')||deliveryView&&partialModule('bots')
+  let rows,total
+  if(deliveryView){
+    total=data.stages.filter(stageDone).length
+    const matches=matchingDeliveries((s,finished)=>(filter==='all'||(filter==='waiting'?awaiting(s):s.accepted))&&
+      test({...s,status:'done',finished}))
+    rows=matches.map(({stage})=>stageRow(stage))
+  }else{
+    total=data.tasks.length
+    rows=[...data.tasks].reverse().filter(t=>(filter==='all'||filter===color(t.status)||filter==='free'&&!stageFor(t.id))&&test(t)).map(taskRow)
   }
-  const rows=page==='task'?[...data.tasks].reverse().filter(t=>
-    (filter==='all'||filter===color(t.status)||filter==='free'&&!stageFor(t.id))&&
-    test(t)).map(taskRow):
-    data.trees.filter(w=>(filter==='all'||filter==='dirty'&&w.git?.changes||filter==='ahead'&&w.git?.localAhead||
-      filter==='idle'&&w.state==='inactive')&&matches([w.name,w.path,w.branch])).map(treeRow)
-  const hasFilter=Boolean(query.trim()||filter!=='all'||dates.range!=='all')
-  el('rows').innerHTML=rows.join('')||empty(hasFilter?'没有匹配的记录':'当前项目暂无记录','search',hasFilter&&page!=='task'?btn('clear-search','','清除筛选','secondary'):'')
-  el('amount').textContent=page==='task'?'命中 '+rows.length+' / '+data.tasks.length+' 项':rows.length+' 条'
+  el('rows').innerHTML=rows.join('')||empty(partial?'读取不全，暂无可确认的匹配记录':'没有匹配的记录','search')
+  el('amount').textContent='命中 '+known(rows.length,partial)+' / '+known(total,partial)+' 项'
+  loadAvatars(el('rows'))
 }
-function degradedModulesStrip(){
-  if(!data?.modules) return ''
-  const pills=[]
-  for(const [key,status] of Object.entries(data.modules)){
-    if(!status||(status.ok&&!status.partial)) continue
-    const labelName=moduleNames[key]||key
-    const lastOk=status.updatedAt||moduleLastSuccess[key]||0
-    // Explicitly distinguish partial/incomplete vs completely unavailable.
-    const statusLabel=status.ok?'部分数据':(status.partial?'部分不可用':'不可用')
-    const isPartialTone=Boolean(status.ok||status.partial)
-    const lastStr=lastOk?'上次成功 '+time(lastOk):'从未成功'
-    pills.push('<span class="module-pill'+(isPartialTone?' partial':'')+'">'+esc(labelName+'：'+statusLabel+' · '+lastStr)+'</span>')
+function pending(){
+  const kinds={overdue:'已逾期',decision:'待拍板',attention:'需关注',failure:'失败'}
+  // 同一条记录只计一次，优先列出待拍板事项。
+  const priority=a=>isDecision(a)?0:isBlocked(a)?1:a.tone==='warn'?2:3
+  const rows=new Map()
+  for(const a of [...(data?.alerts||[])].sort((a,b)=>priority(a)-priority(b))){
+    if(a.op==='tree'||a.op==='agent'&&!team?.agent(a.id))continue
+    const key=a.op+':'+a.id
+    const label=kinds[a.kind]||labels[a.kind]||'需跟进'
+    const first=rows.get(key)
+    if(!first)rows.set(key,{op:a.op,id:a.id,label})
   }
-  return pills.length?'<div class="module-strip" aria-label="模块健康状态">'+pills.join('')+'</div>':''
-}
-function notice(){
-  const c=data?.coverage
-  const warnings=[...new Set([alertText,...(data?.warnings||[]),
-    portfolio?.partial?'部分数据未读全，缺失的数量显示为「—」。':'',
-    portfolio?.conflicts?'已排除归属冲突的记录。':'',
-    c?.partial?'部分来源读取不全，仅统计已核实记录。':'',
-    c?.mixed?'来源涉及多个项目，请按事项编号核对。':'',
-    c?.conflicts?c.conflicts+' 条事项归属冲突，已排除。':'',
-    data?.agents?.some(a=>a.ownerSource==='归属冲突')?'部分会话归属冲突，未认定 Bot。':''
-  ].filter(Boolean))]
-  const strip=degradedModulesStrip()
-  el('notice').innerHTML=(warnings.length||strip)
-    ?'<div class="warning">'+icon('alert')+'<span>'+esc(warnings.join(' ')||'部分模块处于降级状态')+'</span>'+btn('retry','','重试')+strip+'</div>'
-    :''
+  return [...rows.values()]
 }
 
-// The portfolio and report modules ship separately from the single-project worker response.
-const canAggregate=typeof BoardData!=='undefined'
-const reportPreview=typeof BoardReport!=='undefined'?BoardReport.createPreview():null
-let allProjectsId='',portfolio=null,returnToPortfolio=null,report=null
-const isPortfolio=()=>Boolean(allProjectsId&&activeProjectId===allProjectsId)
-const aggregateNames={home:'项目汇总',agent:'Bot 负载',todo:'待办与风险'}
+const isDecision=a=>['needs_you','needs-you','decision','approval_needed','permission','input_required'].includes(a.kind)
+const isBlocked=a=>['blocked','failure','failed','error','interrupted','overdue','timeout','stalled','conflict','rate_limited'].includes(a.kind)
+
+
+function notice(){
+  el('notice').innerHTML=alertText?'<div class="warning">'+icon('alert')+'<span>'+esc(alertText)+'</span>'+btn('retry','','重试')+'</div>':''
+}
 function renderNavigation(){
-  const nav=el('nav'),all=isPortfolio()
-  if(nav.dataset.scope!==String(all)){
-    nav.dataset.scope=String(all)
-    nav.innerHTML=Object.entries(all?aggregateNames:names).map(([id,label])=>
-      btn('goto',id,icon(id)+'<span>'+label+'</span>','tab')).join('')
+  const single=Boolean(activeProjectId&&!isPortfolio())
+  const nav=el('nav')
+  if(!nav.childElementCount)nav.innerHTML=Object.entries(names).map(([id,name])=>btn('goto',id,'<span>'+name+'</span>','tab')).join('')
+  for(const b of nav.children){
+    b.setAttribute('aria-current',b.dataset.id===(page==='stage'?'task':page)?'page':'false')
+    const n=b.dataset.id==='agent'&&team?known(team.nodes.filter(a=>a.active).length,team.partial):
+      b.dataset.id==='tree'?treeReadings.get(activeProjectId)?.summary.actionable:null
+    b.querySelector('small')?.remove()
+    if(n!=null&&n!=='—')b.insertAdjacentHTML('beforeend','<small>'+esc(n)+'</small>')
   }
-  for(const button of nav.children)button.setAttribute('aria-current',button.dataset.id===page?'page':'false')
-  el('inbox').setAttribute('aria-current',page==='todo'?'page':'false')
-  el('top-links').hidden=el('inbox').hidden=all
+  nav.hidden=!single||!data
+  el('cockpit').hidden=single
+  for(const id of ['back-home','divider','project'])el(id).hidden=!single
+  el('settings').hidden=!data
+  if(!data)closeSettings()
+  else if(el('settings').open)el('settings-content').innerHTML=settings()
+  el('reports').hidden=!reportPreview||!data&&!portfolio
   project.title=project.selectedOptions[0]?.textContent||''
 }
-function renderScopeTools(){
-  const bar=el('scope-tools')
-  const back=returnToPortfolio?btn('portfolio-back','','返回全部项目','link'):''
-  const scope=isPortfolio()?'<span>本机只读汇总 · 不含 Git、用量及共享设置</span>':page==='home'&&lastSuccessAt?'<span>'+time(lastSuccessAt)+' 更新</span>':''
-  const preview=reportPreview&&(portfolio||data&&page==='home')?btn('report','day',icon('report')+'日报与周报','secondary'):''
-  bar.hidden=!(scope||back||preview)
-  bar.innerHTML=scope+back+preview
-}
 
-const categories={risks:'待拍板与阻塞',review:'待验收',delivered:'今日交付',dispatchTotal:'派发任务',mainRecords:'主会话记录',childRecords:'子级记录'}
-const known=(value,partial)=>partial&&!value?'—':num(value)
-function dispatchLabel(s,partial,byBot=false){
-  if(!s.dispatchTotal)return partial?'派发情况待核实':byBot?'暂无可确认归属的派发任务':'暂无派发任务'
-  return '派发完成 '+num(s.dispatchDone)+' / '+num(s.dispatchTotal)+' · '+pct(s.dispatchDone,s.dispatchTotal)+'%'
-}
-function summaryLine(row){
-  const s=row.summary
-  const amount=key=>known(s[key],row.partial)
-  return (row.partial?'已知 · ':'')+'主会话运行 '+amount('main')+' · 子级运行 '+amount('children')+
-    ' · 待拍板 '+amount('decisions')+' · 阻塞 '+amount('blocked')+' · 待验收 '+amount('review')+' · 今日交付 '+amount('delivered')
-}
-function portfolioDetails(row,keys,scope='risks'){
-  return keys.map(key=>{
-    const records=row.details[key]
-    if(!records.length)return ''
-    return title(categories[key]+' · '+num(records.length))+records.map(r=>{
-      const name=portfolio.projectNames.get(r.projectId)
-      const kind=({overdue:'逾期',decision:'待拍板',review:'待验收'})[r.kind]||(isKnownState(r.kind)?stateText(r.kind):'')
-      const label=[name,kind].filter(Boolean).join(' · ')
-      const target=JSON.stringify([r.projectId,r.op,r.id])
-      const focusKey=JSON.stringify([scope,key,target])
-      return '<button class="row"'+attr('drill',target)+' data-focus-key="'+esc(focusKey)+'"><span class="fill"><b>'+esc(r.title)+'</b><small>'+esc(label)+'</small></span>'+icon('right')+'</button>'
-    }).join('')
-  }).join('')
-}
-function fillPortfolioEntry(entry){
-  const content=entry.querySelector('.portfolio-records')
-  if(!content||content.childElementCount)return
-  const row=portfolio.model[entry.dataset.group][entry.dataset.index]
-  content.innerHTML=hint('记录总量含运行中 · 主会话 '+known(row.summary.mainRecords,row.partial)+' · 子级 '+known(row.summary.childRecords,row.partial))+
-    portfolioDetails(row,Object.keys(categories),entry.dataset.fold)
-}
-function numberedNames(rows,field,id){
-  const count=new Map(),order=new Map()
-  for(const r of rows)count.set(r[field],(count.get(r[field])||0)+1)
-  return new Map(rows.map(r=>{
-    const name=r[field]
-    order.set(name,(order.get(name)||0)+1)
-    return [r[id],count.get(name)>1?name+'（'+order.get(name)+'）':name]
-  }))
-}
-function portfolioPage(){
-  const {model,partial}=portfolio
-  const {projects,bots,summary}=model
-  const total=key=>known(summary[key],partial)
-  const totals='<section class="portfolio-summary">'+title((partial?'已知 · ':'')+(partial&&!summary.workingBots?'工作中 Bot 待核实':total('workingBots')+' 个 Bot 工作中'))+
-    '<p>'+summaryLine(model)+'</p><p>'+dispatchLabel(summary,partial)+'</p>'+
-    hint(total('projects')+' 个项目 · '+total('bots')+' 个不同的 Bot · 按项目计 '+total('memberships')+' 人次'+(summary.overdue?' · 阻塞中有 '+total('overdue')+' 条逾期':''))+'</section>'
-  if(page==='todo'){
-    const risks=portfolioDetails(model,['risks','review'])
-    return totals+'<section>'+(risks||empty(partial?'读取不全，无法确认全部待办':'已读项目暂无待办'))+'</section>'
-  }
-  const byBot=page==='agent'
-  const rows=byBot?bots:projects
-  const status={working:'工作中',unknown:'状态未知',history:'仅历史',observed:'有观测记录'}
-  const names=byBot?numberedNames(rows,'name','botId'):portfolio.projectNames
-  const entries=rows.map((row,index)=>{
-    const key=byBot?'bot:'+row.botId:'project:'+row.projectId
-    const name=names.get(byBot?row.botId:row.projectId)
-    const head=byBot?'<b>'+esc(name)+'</b>':btn('drill',JSON.stringify([row.projectId]),esc(name)+icon('right'),'link')
-    const caption=byBot?status[row.activity]:row.error?'读取失败':'工作中 '+known(row.summary.workingBots,row.partial)
-    const scope=byBot?hint(row.projectIds.map(id=>portfolio.projectNames.get(id)).join('、')):''
-    const info=row.error?'<p class="needs-review">'+esc(row.error)+'</p>':
-      scope+'<p>'+summaryLine(row)+'</p><details data-group="'+(byBot?'bots':'projects')+'" data-index="'+index+'"'+foldAttr(key)+'>'+
-      '<summary>'+dispatchLabel(row.summary,row.partial,byBot)+' · 查看明细</summary><div class="portfolio-records"></div></details>'
-    return '<article class="portfolio-entry"><div class="portfolio-head">'+head+'<b>'+esc(caption)+'</b></div>'+info+'</article>'
-  }).join('')
-  return totals+'<section>'+title(byBot?'Bot 负载与风险':'项目进度')+(entries||empty(partial?'仅显示已读记录，当前无数据':'暂无可汇总的记录'))+'</section>'
-}
 async function drill(target,trigger){
   const [projectId,op,id]=JSON.parse(target)
-  if(!Array.from(project.options).some(option=>option.value===projectId)){
+  if(!Array.from(project.options).some(o=>routeId(o.value)===projectId)){
     alertText='项目列表已变化，请刷新全部项目。'
     return notice()
   }
   returnToPortfolio=viewState()
   returnToPortfolio.position.selector=stableSelectorFor(trigger)
-  project.value=projectId
+  project.value=routeKey(projectId)
   resetProjectState(projectId)
+  el('back-home').focus({preventScroll:true})
   const current=await loadBoard()
   if(!current||!op||activeProjectId!==projectId)return
-  const lookup={agent:agentById,stage:stageById,task:taskById}
-  if(!Object.hasOwn(lookup,op)||!lookup[op](id)){
-    alertText='该项目已无法核对这条记录，请返回汇总刷新。'
+  const record=op==='agent'?team?.agent(id):op==='stage'?stageById(id):taskById(id)
+  if(!record){
+    alertText='该项目已无法核对这条记录，请返回驾驶舱刷新。'
     return notice()
   }
+  if(op==='agent')return openAgent(id)
   go(op)
-  openDetail(op,id,false,el('scope-tools').querySelector('[data-op=portfolio-back]'))
+  openDetail(op,id,false,el('back-home'))
 }
 async function portfolioBack(){
   const saved=returnToPortfolio
   returnToPortfolio=null
-  project.value=allProjectsId
+  project.value=routeKey(allProjectsId)
   resetProjectState(allProjectsId)
-  if(await loadBoard()&&isPortfolio())resumeView(saved)
+  if(await loadBoard()&&isPortfolio()&&saved)resumeView(saved)
+  if(isPortfolio()&&document.activeElement===document.body)view.querySelector('.ck-project')?.focus({preventScroll:true})
 }
 
 function invalidateReport(){
@@ -1988,7 +773,7 @@ function generateReport(){
   const partial=Boolean(alertText||portfolio?.partial||data?.partial)
   try{
     const now=Date.now()
-    const model=canAggregate?BoardData.build({projects,now,partial}):null
+    const model=BoardData.build({projects,now,partial})
     report=reportPreview.generate({projects,period:el('report-period').value,date,now,partial:partial||model?.partial,activity:model?.summary})
     el('report-text').value=report.text
     status.textContent=report.partial?'读取不全，报告仅含已知数据。':'请核对内容后再复制。'
@@ -2011,8 +796,8 @@ async function copyReport(button){
 function capturePosition(root=view){
   for(const d of root.querySelectorAll('details[data-fold]'))foldState.set(d.dataset.fold,d.open)
   const active=document.activeElement
-  const selector=root.contains(active)||root===view&&el('scope-tools').contains(active)?stableSelectorFor(active):null
-  const scrollers=['#agent-preview','.graph-scroll'].flatMap(key=>{
+  const selector=root.contains(active)?stableSelectorFor(active):null
+  const scrollers=['[data-team-scroll]','[data-branch-scroll]'].flatMap(key=>{
     const node=root.querySelector(key)
     return node?[{key,top:node.scrollTop,left:node.scrollLeft}]:[]
   })
@@ -2031,55 +816,72 @@ function restorePosition(saved){
   }
   document.documentElement.scrollTop=saved.top
 }
+function openAgent(id){
+  if(sheet.open)closeDetail(true)
+  teamState.teamSelected=id
+  go('agent')
+}
+function openTree(id){
+  if(sheet.open)closeDetail(true)
+  treeTarget=id
+  go('tree')
+}
+function teamContext(){
+  return {data,team,root:view,state:teamState,esc,avatar,api,openAgent,openTree,
+    openTask:id=>openDetail('task',id),render:()=>render()}
+}
+function agents(){
+  if(!team||!window.BoardTeam)return empty('协作组件暂不可用，请刷新后重试。','alert')
+  return readingNotes()+BoardTeam.render(teamContext())
+}
+function branches(){
+  return window.Board85Branches?'<div id="branches"></div>':empty('工作树组件暂不可用，请刷新后重试。','alert')
+}
+function mountBranches(){
+  const current=team,worktreeId=treeTarget
+  treeTarget=''
+  const options={state:branchState,
+    avatar:(person,size)=>avatar({...person,child:person.sub??person.child,size:size??person.size}),
+    afterRender:loadAvatars,occupants:id=>current?.occupants(id)||[]}
+  if(worktreeId)options.worktreeId=worktreeId
+  Board85Branches.mount(el('branches'),data.branches,options)
+}
 function render(position=capturePosition()){
   notice()
   renderNavigation()
-  renderScopeTools()
-  if(portfolio){
-    view.innerHTML=portfolioPage()
-    for(const entry of view.querySelectorAll('details[open][data-group]'))fillPortfolioEntry(entry)
-    syncHeaderOffset()
-    restorePosition(position)
-    return
+  if(portfolio)view.innerHTML=portfolioPage()
+  else if(data){
+    view.innerHTML=({home,stage:work,task:work,agent:agents,tree:branches})[page]()
+    for(const b of view.querySelectorAll('.task-tabs button,.ck-work-tabs button,.chip'))b.setAttribute('aria-pressed',String(b.classList.contains('chosen')))
+    if(page==='agent'&&team)window.BoardTeam?.afterRender?.(teamContext())
+    if(page==='tree'&&el('branches'))mountBranches()
+    if(page==='task')updateRows()
   }
-  if(!data){connectorObserver?.disconnect();syncHeaderOffset();return}
-  const show={home,stage:stagePage,task:searchPage,agent:agents,tree:searchPage,todo}
-  view.innerHTML=show[page]()
-  for(const b of view.querySelectorAll('.view-toggle button,.chip'))b.setAttribute('aria-pressed',String(b.classList.contains('chosen')))
-  syncPreviewToggle()
-  connectMembers()
-  loadAvatars(view)
-  if(el('rows'))updateRows()
+  if(portfolio||data)loadAvatars(view)
   syncHeaderOffset()
   restorePosition(position)
 }
 function go(tab,selected='all',deliveries=false){
-  if(page==='agent'||tab==='agent')agentScroll.clear()
+  if(!Object.hasOwn(names,tab)&&tab!=='stage')return
+  const focusNav=view.contains(document.activeElement)||document.activeElement===document.body
   dates=resetDates()
   page=tab
   deliveryView=deliveries
   if(deliveries)dates.basis='finished'
   filter=selected
   query=''
-  render(null)
   document.documentElement.scrollTop=0
+  render(null)
+  if(focusNav&&document.activeElement===document.body)el('nav').querySelector('[aria-current=page]')?.focus({preventScroll:true})
 }
-
 function viewState(){
-  const position=capturePosition()
-  return {page,query,filter,dates:{...dates},deliveryView,sortStages,agentView,agentFilter,agentQuery,agentProvider,agentTree,
-    fullGraph,graphCompact,graphShowAll,selectedAgentId,selectedGraphKey,previewOpen,
-    folds:new Map(foldState),collapsed:new Set(collapsedAgents),scrolls:new Map(agentScroll),position}
+  return {page,query,filter,dates:{...dates},deliveryView,sortStages,deliveryRange,
+    teamState:{...teamState},branchState:{...branchState},folds:new Map(foldState),position:capturePosition()}
 }
 function resumeView(saved){
-  ;({page,query,filter,dates,deliveryView,sortStages,agentView,agentFilter,agentQuery,agentProvider,agentTree,
-    fullGraph,graphCompact,graphShowAll,selectedAgentId,selectedGraphKey,previewOpen}=saved)
+  ;({page,query,filter,dates,deliveryView,sortStages,deliveryRange,teamState,branchState}=saved)
   foldState.clear()
   for(const [key,open] of saved.folds)foldState.set(key,open)
-  collapsedAgents.clear()
-  for(const id of saved.collapsed)collapsedAgents.add(id)
-  agentScroll.clear()
-  for(const [key,top] of saved.scrolls)agentScroll.set(key,top)
   render(saved.position)
 }
 
@@ -2138,92 +940,34 @@ document.addEventListener('fullscreenchange',()=>{
 
 const line=(name,value)=>'<div class="pair"><dt>'+esc(name)+'</dt><dd>'+value+'</dd></div>'
 const field=(name,value)=>line(name,esc(value||'—'))
-const description=text=>text?'<p class="note">'+esc(text)+'</p>':''
 const related=tasks=>tasks.map(taskRow).join('')||empty('未关联任务','task')
 function stageInfo(s){
   const stageTasks=s.tasks.map(taskById).filter(Boolean)
-  return title(s.origin,stageLabel(s))+(data.itemSources?.[s.id]?hint('归属依据 · '+data.itemSources[s.id]):'')+eventDetails(s,true)+
-    (s.outcome?title('事项结论')+description(s.outcome):'')+description(s.detail)+
+  return title(label(s.origin),stageLabel(s))+(data.itemSources?.[s.id]?hint('归属依据 · '+data.itemSources[s.id]):'')+eventDetails(s,true)+
     (s.editable?'':hint('事项状态单独记录，验收和发布需另行核对。'))+(s.editable?btn('edit',s.id,icon('edit')+'编辑本地里程碑','primary'):'')+
     title('关联任务','<small>'+countDone(stageTasks)+' / '+stageTasks.length+' 已完成</small>')+related(stageTasks)
 }
 function taskInfo(t){
-  const s=stageFor(t.id), a=agentById(t.agentId), w=treeById(t.space)
-  const deps=t.deps.map(taskById).filter(Boolean), after=data.tasks.filter(job=>job.deps.includes(t.id))
-  const linkHint=a?(t.agentLinkInferred?'（按标题推断）':'（ID 关联）'):''
+  const s=stageFor(t.id),person=team?.task(t.id)
+  const deps=t.deps.map(taskById).filter(Boolean),after=data.tasks.filter(job=>job.deps.includes(t.id))
   const sources=(t.ownerIds||[]).map(stageById).filter(o=>o&&o.id!==s?.id)
-  const audit=auditContext(t)
-  return title('任务结论',badge(t.status))+
-    (audit?'<p class="audit-note">'+esc(audit)+'</p>':'')+
-    (t.result?description(conclusion(t.result))+'<details class="original"><summary>查看结果原文'+(t.resultTruncated?'（节选）':'')+'</summary>'+
-      description(t.result)+(t.resultTruncated?hint('仅展示前 500 个字符，请在原派发记录核对全文。'):'')+'</details>':hint('暂无结果记录。'))+
-    hint('结果仅反映该次派发。当前版本和发布状态需另行核实。')+eventDetails(t)+
-    (sources.length?title('关联事项')+sources.map(o=>btn('stage',o.id,esc(o.origin+' · '+o.name))).join(''):'')+
-    '<dl>'+
-    line('里程碑',s?btn('stage',s.id,esc(s.name)):'未归组')+
-    field('协调方',t.coordinator)+line('执行会话',a?btn('agent',a.id,esc(a.name))+' <small style="display:inline">'+esc(linkHint)+'</small>':'未关联')+
-    line('工作区',w?btn('tree',w.id,esc(w.name)):t.spaceName?esc(t.spaceName)+'（历史）':'未记录')+
-    '</dl>'+
-    data.gates.filter(g=>g.task===t.id).map(g=>description('决策 · '+(labels[g.state]||g.state)+' · '+g.title)).join('')+
+  const decisions=data.gates.filter(g=>g.task===t.id)
+  return title('派发状态',badge(t.status))+eventDetails(t)+
+    (sources.length?title('关联事项')+sources.map(o=>btn('stage',o.id,esc(label(o.origin+' · '+o.name)))).join(''):'')+
+    '<dl>'+line('里程碑',s?btn('stage',s.id,esc(label(s.name))):'未归组')+
+    (person?line('执行者',btn('agent',person.id,face(person,28)+esc(label(person.name)))):'')+
+    (t.agentLinkInferred?field('关联依据','按标题推断，执行者待核实'):'')+
+    (person?.worktreeId?line('工作树',btn('tree',person.worktreeId,'查看所在工作树 ›')):'')+
+    (t.historical?field('工作区','历史工作区'):'')+
+    decisions.map(g=>field('决策状态',isKnownState(g.state)?labels[g.state]:g.state==='open'?'待拍板':'请在原任务核对')).join('')+'</dl>'+
     (deps.length?title('依赖任务')+related(deps):'')+(after.length?title('后续任务')+related(after):'')+
-    '<details class="original"><summary>技术编号与派发记录 · '+t.attempts.length+' 次</summary><dl>'+
-    field('编排',t.runName)+field('任务 ID',t.id)+'</dl>'+
-    t.attempts.map(d=>'<div class="row">'+(t.attempts.length===1&&d.state===t.status?'':badge(d.state))+'<span class="fill">'+
-      word([d.agent,d.model||'模型未记录',d.liveness?labels[d.liveness]||d.liveness:'',treeById(d.space)?.name||d.space.split(/[\\/]/).pop()])+'<small>'+esc(d.id)+'</small></span></div>').join('')+'</details>'
+    '<details class="original"><summary>派发记录 · '+t.attempts.length+' 次</summary>'+
+    t.attempts.map((d,i)=>'<div class="row"><span>第 '+(i+1)+' 次</span>'+
+      (t.attempts.length===1&&d.state===t.status?'':badge(d.state))+
+      '<span class="fill">'+word([label(d.model),labels[d.liveness]])+'</span></div>').join('')+
+    '</details>'+hint('派发结果与决策请在原记录核对。任务完成不代表验收或发布。')
 }
-function agentInfo(a){
-  const owner=agentOwner(a)
-  const parent=agentById(a.parent), external=(data.parents||[]).find(p=>p.id===a.parent), w=treeById(a.workspace)
-  const children=data.agents.filter(other=>other.parent===a.id&&other.id!==a.id), jobs=jobsFor(a)
-  const tel=cohesiveTelemetry(a), dur=elapsed(a.stateStartedAt), reason=attentionText(a), liveInfo=describeLiveness(a)
-  const detail=(name,value)=>!value?'':field(name,value)
-  const updated=eventDate(a.updated)
-  const otherTasks=currentPanel()?jobs.filter(t=>t.agentLinkInferred):jobs
-  const tools=currentPanel()?btn('agent-pin',a.id,pinnedAgentIds.has(a.id)?'取消置顶':'置顶会话','secondary'):''
-  return tools+'<dl>'+(hasReportedState(a.state)?line('工作状态',badge(a.state)):'')+
-    (a.source==='group-chat'?line('来源',word([owner.role,owner.bot?.name,a.ownerSource,data.agentSources?.[a.parent||a.id],
-      currentPanel()?'成员 '+(a.parent||a.id).slice(-6):''])):owner.bot?field(owner.role,owner.bot.name):'')+
-    (a.ownerSource==='归属冲突'?field('身份核对','归属冲突，未认定 Bot。'):'')+
-    (a.historyOnly?field('记录类型','历史会话'):'')+
-    detail('当前工作',currentPanel()?(jobTitle(a)!==memberTitle(a)?jobTitle(a):''):tel.job?.name||a.job)+
-    (liveInfo?field('连接/活跃观测',liveInfo.text+(liveInfo.detail?'（'+liveInfo.detail+'）':'')):'')+
-    detail('智能体',a.provider)+detail('模型',tel.model)+
-    (a.toolName?field('当前工具',a.toolName):'')+
-    (tel.stage?field('执行阶段',labels[tel.stage]||tel.stage):'')+
-    detail('状态停留',dur)+
-    (a.mainOutcome?field('主结果',labels[a.mainOutcome]||a.mainOutcome):'')+
-    (reason?field('关注说明',reason):'')+
-    (!a.parent?'':line('父会话',parent?btn('agent',parent.id,esc(parent.source==='group-chat'?'主会话 · '+memberTitle(parent):parent.name)):external?btn('coordinator',external.id,esc(external.name)):'缺失父节点（孤立）'))+
-    (w?line('工作区',btn('tree',w.id,esc(w.name))):'')+
-    (updated?field('更新时间',fullTime(updated)):'')+'</dl>'+
-    (currentPanel()?memberActions(a):'')+
-    (children.length?title('子会话')+children.map(c=>agentRow(c,{compact:true})).join(''):'')+
-    (otherTasks.length||(!currentPanel()&&!a.historyOnly)?title(currentPanel()?'按标题推断的任务':'关联任务')+related(otherTasks):'')
-}
-function coordinatorInfo(c){
-  const kids=data.agents.filter(a=>a.parent===c.id||(!a.parent&&treeCoordinatorId(treeById(a.workspace))===c.id))
-  const cState=c.paused?'paused':(c.state||'unknown')
-  return '<dl>'+(hasReportedState(cState)?line('状态',badge(cState)):'')+
-    field('类型',c.kind||c.agent||'协调会话')+
-    field('暂停',c.paused===true?'是':c.paused===false?'否':'未知')+
-    (c.specialty?field('专长',c.specialty):'')+
-    (c.updated?line('更新时间',updateTime(c.updated,true)):'')+'</dl>'+
-    title('关联子会话','<small>'+kids.length+' 个</small>')+(kids.map(k=>agentRow(k,{compact:true})).join('')||empty('暂无关联会话','agent'))
-}
-function treeInfo(w){
-  const g=w.git, people=data.agents.filter(a=>a.workspace===w.id), tasks=data.tasks.filter(t=>t.attempts.some(d=>d.space===w.id))
-  const usage=data.usage.find(u=>u.id===w.id)
-  const folded=g&&g.changes>g.dirtyFiles.length?g.changes-g.dirtyFiles.length:0
-  const updated=eventDate(w.updated)
-  return '<dl>'+(hasReportedState(w.state)?line('工作区状态',badge(w.state)):'')+field('路径',w.path)+field('最近活跃',updated?fullTime(updated):'未记录')+
-    field('活跃终端',num(w.terminals))+(w.branch?field('分支',w.branch):'')+
-    (g?field('上游',g.upstream||'未设置')+(g.ahead!=null?field('对比上游','领先 '+g.ahead+' · 落后 '+g.behind):'')+
-      (g.localAhead!=null?field('对比 '+g.base,'领先 '+g.localAhead+' · 落后 '+g.localBehind):g.divergenceUnavailable?field('对比 '+g.base,'不可用（已保留改动列表）'):'')+
-      field('工作区改动',g.changes+' 项'):'')+
-    (usage?field('历史 Token',usage.tokens==null?'未记录（—）':num(usage.tokens)):'')+'</dl>'+
-    (g?.dirtyFiles.length?title('未提交路径','<small>前 '+g.dirtyFiles.length+' 项'+(folded?'，其余 '+folded+' 项已折叠':'')+'</small>')+description(g.dirtyFiles.join('\n')):'')+
-    (people.length?title('智能体')+people.map(a=>agentRow(a,{compact:true})).join(''):'')+title('关联任务')+related(tasks)
-}
+
 function linkManager(pending){
   if(data.linkRevision==null)return hint('关联存储暂不可用，请刷新重试。')
   const c=data.coverage
@@ -2231,9 +975,9 @@ function linkManager(pending){
   const jump=c&&!pending?'<div class="view-toggle link-jump" role="group" aria-label="快速定位">'+
     btn('source-section','group-name','按群查找')+btn('source-section','item-number','单条事项')+
     btn('source-section','linked-sources','已关联')+'</div>':''
-  return '<div class="link-scroll">'+jump+hint('仅本机「'+data.project.name+'」，不进入共享或 MCP。')+
+  return '<div class="link-scroll">'+jump+hint('仅本机「'+label(data.project.name)+'」，不进入共享或 MCP。')+
     (warning?'<div class="audit-note">'+esc(warning)+'</div>':'')+
-    (c?.conflicts?hint('有 '+c.conflicts+' 条事项归属冲突，已排除。'):'')+
+    readingNotes()+
     (c?'<div class="group-lookup"><div class="link-search"><input id="group-name" type="text" autocomplete="off" spellcheck="false" autocorrect="off" autocapitalize="off" placeholder="输入已知完整群名" aria-label="完整群名">'+
       btn('lookup','group','精确查找','primary')+'</div>'+
       hint('仅在本机临时比对，不保存、不列出群名，不按名称自动归属。')+'</div>':'')+
@@ -2258,9 +1002,9 @@ function optionInfo(o){
     text,o.size!=null?o.size+' 个未关闭成员会话':'',o.examples?o.count+' 项未归属':'',
     o.examples?.length?'事项 #'+o.examples.join('、#'):''
   ].filter(Boolean).join(' · ')
-  return '<b>'+esc(o.label)+'</b><small>'+esc(summary)+(o.updated?' · 更新 '+updateTime(o.updated):'')+'</small>'+
-    (o.roster?'<small>'+esc(o.roster.join('，'))+'</small>':'')+
-    (o.records?.length?'<small>已覆盖 · '+esc(o.records.join('、'))+'</small>':'')
+  return '<b>'+esc(label(o.label))+'</b><small>'+esc(label(summary))+(o.updated?' · 更新 '+updateTime(o.updated):'')+'</small>'+
+    (o.roster?'<small>'+esc(o.roster.map(label).join('，'))+'</small>':'')+
+    (o.records?.length?'<small>已覆盖 · '+esc(o.records.map(label).join('、'))+'</small>':'')
 }
 function linkOption(o,mode){
   const room=o.key.startsWith('room-'),member=o.key.startsWith('member-')
@@ -2279,7 +1023,7 @@ function memberChoices(choices,byName){
     rooms.length?title('可按稳定群标识确认')+rooms.map(o=>linkOption(o)).join(''):
     hint(data.coverage?.rooms?'当前没有可整群确认的来源。':'无统一群标识，新成员需另行确认。')
   if(!members.length)return warning+roomInfo
-  const picks=members.map(o=>'<label class="pick member-pick"><input type="checkbox" data-member="'+esc(o.key)+'"'+(o.disabled?' disabled':'')+'><span>'+
+  const picks=members.map(o=>'<label class="pick member-pick"><input type="checkbox" data-member="'+esc(routeKey(o.key))+'"'+(o.disabled?' disabled':'')+'><span>'+
     optionInfo(o)+(o.disabled?'<small class="needs-review">'+word(['需核对来源',o.disabledReason])+'</small>':'')+'</span></label>').join('')
   const locked=members.every(o=>o.disabled)
   return warning+(locked?'':roomInfo)+title('选择成员会话 · '+members.length)+
@@ -2304,7 +1048,7 @@ let pendingLink=null
 function cancelPlan(){
   const box=el('link-plan')
   if(!box)return
-  const trigger=pendingLink?.keys?'[data-op=add-members]':pendingLink?.key?'[data-id="'+cssEscapeAttr(pendingLink.key)+'"]':''
+  const trigger=pendingLink?.keys?'[data-op=add-members]':pendingLink?.key?'[data-id="'+cssEscapeAttr(routeKey(pendingLink.key))+'"]':''
   pendingLink=null
   box.hidden=true
   el('heading').textContent='管理本项目关联'
@@ -2320,9 +1064,9 @@ function impactMarkup(impact,{remove,key}){
     '跟进所选会话的后续未归属事项，新成员需另行确认。'
   const {names,added,kept,removed,bots,sessions,followed}=impact
   const list=(name,rows)=>!rows.length?'':'<section><b>'+name+' '+rows.length+' 条记录</b>'+
-    rows.map(r=>'<p>'+esc(r.title)+' <small>#'+r.number+'</small></p>').join('')+'</section>'
+    rows.map(r=>'<p>'+esc(label(r.title))+' <small>#'+esc(r.number)+'</small></p>').join('')+'</section>'
   const delta=(n,label)=>n?(n>0?'新增 ':'减少 ')+Math.abs(n)+' 个'+label:label+'数不变'
-  return '<div class="plan-scroll" tabindex="0" aria-label="影响清单"><strong>'+names.map(esc).join('、')+'</strong>'+
+  return '<div class="plan-scroll" tabindex="0" aria-label="影响清单"><strong>'+names.map(label).map(esc).join('、')+'</strong>'+
     '<p>'+[delta(sessions,'成员会话'),delta(bots,'Bot'),delta(followed,'跟进来源')].join('，')+'</p>'+
     list('将补入',added)+list('将移出',removed)+list('仍保留',kept)+
     (!added.length&&!removed.length?hint('已有记录不会重复计入。'):'')+
@@ -2402,8 +1146,8 @@ async function findLinks(mode){
 }
 function editor(id){
   const group=data.layout.groups.find(s=>s.id===id)
-  const taskList=data.tasks.map(t=>'<label class="pick"><input name="task" type="checkbox" value="'+esc(t.id)+'" '+
-    (group?.tasks.includes(t.id)?'checked':'')+'><span>'+esc(t.name)+'<small>'+esc(stageFor(t.id)?.name||'未归组')+'</small></span></label>').join('')
+  const taskList=data.tasks.map(t=>'<label class="pick"><input name="task" type="checkbox" value="'+esc(routeKey(t.id))+'" '+
+    (group?.tasks.includes(t.id)?'checked':'')+'><span>'+esc(label(t.name))+'<small>'+esc(label(stageFor(t.id)?.name)||'未归组')+'</small></span></label>').join('')
   return '<div class="editor-fields"><label class="form">名称<input id="name" maxlength="70" required placeholder="例如 联调验收" value="'+esc(group?.name)+'"></label>'+
     '<label class="form">原计划截止日（可选）<input id="due" type="date" value="'+esc(group?.originalDue||group?.due)+'"></label>'+
     '<label class="form">已确认延期至（可选）<input id="extension" type="date" value="'+esc(group?.originalDue?group.due:'')+'"></label>'+
@@ -2419,13 +1163,16 @@ function stableSelectorFor(src){
   if(!src||typeof src.getAttribute!=='function') return null
   if(src.id)return '[id="'+cssEscapeAttr(src.id)+'"]'
   if(src.matches('summary')&&src.parentElement.dataset.fold)return '[data-fold="'+cssEscapeAttr(src.parentElement.dataset.fold)+'"]>summary'
-  const scope=src.closest('#agent-preview')?'#agent-preview ':view.contains(src)?'#view ':''
+  const scope=view.contains(src)?'#view ':''
   const gNode=src.getAttribute('data-graph-node')
   if(gNode) return '[data-graph-node="'+cssEscapeAttr(gNode)+'"]'
   const fk=src.getAttribute('data-focus-key')
   if(fk) return scope+'[data-focus-key="'+cssEscapeAttr(fk)+'"]'
+  for(const name of ['data-bw-tree','data-bw-filter']){
+    if(src.hasAttribute(name))return '#branches ['+name+'="'+cssEscapeAttr(src.getAttribute(name))+'"]'
+  }
   const opAttr=src.getAttribute('data-op'), idAttr=src.getAttribute('data-id')
-  if(opAttr) return scope+'button[data-op="'+cssEscapeAttr(opAttr)+'"]'+(idAttr?'[data-id="'+cssEscapeAttr(idAttr)+'"]':'')
+  if(opAttr) return scope+'[data-op="'+cssEscapeAttr(opAttr)+'"]'+(idAttr?'[data-id="'+cssEscapeAttr(idAttr)+'"]':'')
   return null
 }
 
@@ -2436,17 +1183,14 @@ function openDetail(op,id,back=false,triggerEl=null,presetFocusSelector=null){
     lastFocusSelector=presetFocusSelector||stableSelectorFor(src)
   }
   if(!back) modalTrail.push({op,id})
-  const info={stage:[stageById,stageInfo],task:[taskById,taskInfo],tree:[treeById,treeInfo],agent:[agentById,agentInfo],coordinator:[parentById,coordinatorInfo]}
+  const info={stage:[stageById,stageInfo],task:[taskById,taskInfo]}
   let heading,body,avatar=''
   if(op==='report'){
     heading=project.selectedOptions[0].textContent+' · 日报与周报'
     body=reportForm()
-  }else if(op==='overview'){
-    heading={running:'运行中',review:'待验收',delivered:'今日成果'}[id]
-    body=overviewList(id)
   }else if(op==='links'){
     heading='管理本项目关联'
-    body=linkManager(id==='pending')
+    body=linkManager(false)
   }else if(op==='edit'||op==='new'){
     heading=id?'编辑本地里程碑':'新建本地里程碑'
     body=editor(id)
@@ -2455,24 +1199,23 @@ function openDetail(op,id,back=false,triggerEl=null,presetFocusSelector=null){
     dirtyEdit=false
     const entry=info[op]
     if(!entry) return closeDetail()
-    const [find,display]=entry, obj=find(id)
+    const [find,display]=entry,obj=find(id)
     if(!obj)return closeDetail()
-    heading=op==='agent'?memberTitle(obj):obj.name
-    if(op==='agent') avatar=avatarStamp(agentOwner(obj).bot)
-    if(op==='coordinator') avatar=avatarStamp(botById(obj.botId||obj.id))
+    heading=label(obj.name)
+    const who=team?.[op](id)
+    if(who)avatar=face(who,36)
     body=display(obj)
     if(avatar)body='<p class="hint" role="status" data-avatar-note hidden></p>'+body
   }
   sheet.classList.toggle('milestone-editor',op==='edit'||op==='new')
   sheet.classList.toggle('link-manager',op==='links')
   sheet.classList.toggle('report-preview',op==='report')
-  const backButton=modalTrail.length>1||op==='agent'&&!splitScreen?.matches?btn('back','','返回'):''
+  const backButton=modalTrail.length>1?btn('back','','返回'):''
   sheet.innerHTML='<div class="dialog-top">'+backButton+avatar+'<h2 id="heading">'+esc(heading)+
     '</h2>'+small('close','','close','关闭')+'</div><div class="body">'+body+'<div id="saveError" role="alert"></div></div>'
   loadAvatars(sheet)
   if(!sheet.open)sheet.showModal()
   if(op==='report')generateReport()
-  if(op==='links'&&id==='pending'&&el('link-results'))findLinks('members')
   sheet.scrollTop=0
   if(el('name'))el('name').focus()
   else sheet.querySelector('.dialog-top button')?.focus()
@@ -2511,7 +1254,7 @@ function order(){
 }
 function edited(id){
   const groupId=id||'local-'+crypto.getRandomValues(new Uint32Array(4)).join('-')
-  const selected=Array.from(sheet.querySelectorAll('input[name=task]:checked'),box=>box.value)
+  const selected=Array.from(sheet.querySelectorAll('input[name=task]:checked'),box=>routeId(box.value))
   const hidden=data.layout.groups.find(g=>g.id===id)?.tasks.filter(t=>!taskById(t))||[]
   const groups=data.layout.groups.filter(g=>g.id!==id).map(g=>({...g,tasks:g.tasks.filter(t=>!selected.includes(t))}))
   const original=el('due').value, extension=el('extension').value
@@ -2524,7 +1267,7 @@ async function save(layout,share=false,link=null){
   if(saving||!data)return
   // Bind mutation strictly to the active visible project so stale responses can never cause cross-project actions.
   const targetId=data.project?.id
-  if(!targetId||targetId!==activeProjectId||(project.value&&project.value!==targetId)) return
+  if(!targetId||targetId!==activeProjectId||(project.value&&selectedProject()!==targetId)) return
   const autoItem=link?.key?.startsWith('auto-item-')
   const freeBefore=autoItem?unassigned().length:0
   ++projectsSeq
@@ -2557,7 +1300,7 @@ async function save(layout,share=false,link=null){
     }
   }catch(err){
     if(targetId!==activeProjectId)return
-    const msg=link?.lookup==='group'?'来源可能已变更或保存冲突，请刷新核对结果后重新选择。':String(err?.message||'')
+    const msg=link?.lookup==='group'?'来源可能已变更或保存冲突，请刷新核对结果后重新选择。':label(String(err?.message||''))
     if(link&&sheet.open){
       if(pendingLink)cancelPlan()
       el('saveError').innerHTML=esc(msg||'保存结果未知，请刷新核对。')+' '+btn('reload-conflict','','刷新')
@@ -2588,30 +1331,18 @@ function move(id,delta){
   return save({...data.layout,order:ids})
 }
 
-function switchAgentView(button,keyboard=false){
-  const {id}=button.dataset
-  // A shorter card grid can clamp the list position. Remember when a shortcut originated below the switch.
-  const bounds=button.getBoundingClientRect()
-  const inView=keyboard&&button.contains(document.elementFromPoint?.(bounds.x+bounds.width/2,bounds.y+bounds.height/2))
-  agentScroll.set(agentView,{top:document.documentElement.scrollTop,reading:keyboard&&!inView})
-  fullGraph=false
-  agentView=['tree','graph','cards'].includes(id)?id:'tree'
-  for(const b of view.querySelectorAll('.view-toggle button')){
-    b.classList.toggle('chosen',b===button)
-    b.setAttribute('aria-pressed',String(b===button))
-  }
-  updateAgentBody()
-  const saved=agentScroll.get(agentView)
-  if(saved)document.documentElement.scrollTop=saved.top
-  if(inView&&!saved?.reading)button.scrollIntoView?.({block:'nearest'})
-}
 async function handle(button,triggerEl=null){
-  const {op,id}=button.dataset
+  const {op}=button.dataset
+  const id=routeId(button.dataset.id)
   if(saving)return
   if(op==='retry')return loadBoard(true)
   if(op==='reload-conflict'){closeDetail(true);return loadBoard(false)}
-  if(op==='portfolio-back'&&returnToPortfolio)return portfolioBack()
+  if(op==='portfolio-back'&&activeProjectId&&!isPortfolio())return portfolioBack()
   if(!data&&!portfolio)return
+  if(op==='links'&&data){
+    closeSettings()
+    return openDetail('links','',false,el('settings-toggle'))
+  }
   if(op==='report'&&reportPreview)return openDetail('report','',false,button)
   if(op==='generate-report')return generateReport()
   if(op==='copy-report')return copyReport(button)
@@ -2631,17 +1362,10 @@ async function handle(button,triggerEl=null){
     return render()
   }
   if(op==='sort-stages'){sortStages=!sortStages;return render()}
-  if(op==='full-graph'||op==='graph-compact'){
-    if(op==='full-graph')fullGraph=!fullGraph
-    else graphCompact=!graphCompact
-    updateAgentBody()
-    const control=el('agentBody').querySelector('[data-op="'+op+'"]')
-    control?.focus({preventScroll:true})
-    if(op==='full-graph'&&currentPanel()&&narrowGraph?.matches){
-      control?.scrollIntoView?.({block:fullGraph?'start':'nearest'})
-    }
-    return
-  }
+  if(op.startsWith('team-')&&page==='agent')return BoardTeam.handle(button,teamContext())
+  if(op==='agent')return openAgent(id)
+  if(op==='tree')return openTree(id)
+  if(op==='range'){deliveryRange=id;return render()}
   if(op==='unassigned')return go('task','free')
   if(op==='share')return save(null,true)
   if(op==='source-section'){
@@ -2659,7 +1383,7 @@ async function handle(button,triggerEl=null){
   }
   if(op==='lookup')return findLinks(id)
   if(op==='add-members'){
-    const keys=selectedMembers().map(el=>el.dataset.member)
+    const keys=selectedMembers().map(el=>routeId(el.dataset.member))
     if(keys.length)return previewLink({keys,remove:false,lookup:el('link-results').dataset.lookup})
     return
   }
@@ -2682,62 +1406,15 @@ async function handle(button,triggerEl=null){
     }
     return save(null,false,edit)
   }
-  if(op==='filter'||op==='agent-filter'){
+  if(op==='filter'){
     for(const chip of view.querySelectorAll('.chip')){
       chip.classList.toggle('chosen',chip===button)
       chip.setAttribute('aria-pressed',String(chip===button))
     }
-    if(op==='filter'){filter=id;return updateRows()}
-    agentFilter=id
-    return updateAgentBody()
+    filter=id
+    return updateRows()
   }
   if(op==='clear-search')return go(page)
-  if(op==='agent-clear-filters'){
-    agentFilter='all'
-    agentProvider=''
-    agentTree=''
-    agentQuery=''
-    if(el('agentQuery')) el('agentQuery').value=''
-    if(el('agentProvider')) el('agentProvider').value=''
-    if(el('agentTree')) el('agentTree').value=''
-    return handle(view.querySelector('[data-op=agent-filter][data-id=all]'))
-  }
-  if(op==='toggle-preview'){
-    previewOpen=!previewOpen
-    return updateAgentBody()
-  }
-  if(op==='fold-agent'){
-    if(collapsedAgents.has(id))collapsedAgents.delete(id)
-    else collapsedAgents.add(id)
-    updateAgentBody()
-    ;[...view.querySelectorAll('[data-op=fold-agent]')].find(b=>b.dataset.id===id)?.focus({preventScroll:true})
-    return
-  }
-  if(op==='agent-more')return openDetail('agent',id,false,button)
-  if(op==='agent-pin'){
-    if(pinnedAgentIds.has(id)) pinnedAgentIds.delete(id)
-    else pinnedAgentIds.add(id)
-    if(button.dataset.op==='agent-pin')button.textContent=pinnedAgentIds.has(id)?'取消置顶':'置顶会话'
-    return updateAgentBody()
-  }
-  if(op==='agent-view')return switchAgentView(button)
-  if(op==='graph-expand'){
-    graphShowAll=true
-    return updateAgentBody()
-  }
-  // Capture stable focus selector BEFORE any re-render replaces the trigger button!
-  const stableSel=stableSelectorFor(triggerEl||button)
-  if(op==='agent'&&id){
-    selectedAgentId=id
-    selectedGraphKey=opaqueGraphKey('agent:'+id)
-    if(!sheet.open)previewOpen=true
-    if(page==='agent') updateAgentBody()
-  }
-  if(op==='agent'&&page==='agent'&&agentView==='tree'&&splitScreen?.matches&&currentPanel()&&!sheet.open){
-    const focus=[...el('agentBody').querySelectorAll('.work-button')].find(b=>b.dataset.id===id)
-    focus?.focus({preventScroll:true})
-    return
-  }
   if(op==='save'){
     if(!el('name').value.trim()){el('name').value='';el('name').reportValidity();return}
     const due=el('due'), extension=el('extension')
@@ -2752,76 +1429,51 @@ async function handle(button,triggerEl=null){
   }
   if(op==='confirm')return save({groups:data.layout.groups.filter(g=>g.id!==id),order:order().filter(k=>k!==id)})
   if(op==='up'||op==='down')return move(id,op==='up'?-1:1)
-  return openDetail(op,id,false,triggerEl||button,stableSel)
+  return openDetail(op,id,false,triggerEl||button)
 }
 
 function resetProjectState(nextId){
   if(presentation)endPresentation()
   invalidateReport()
   portfolio=null
-  data=null
+  data=team=null
+  teamState={}
+  branchState={}
+  treeTarget=''
+  deliveryRange='today'
   avatarRequests.clear()
   avatarThumbs.clear()
+  avatarSlots.clear()
+  botNames.clear()
   activeProjectId=nextId||''
-  deliveryView=false
+  deliveryView=sortStages=false
   lastSuccessAt=0
-  moduleLastSuccess={}
   alertText=''
   pendingRefresh=false
   page='home'
   dates=resetDates()
   filter='all'
   query=''
-  agentFilter='all'
-  agentProvider=''
-  agentTree=''
-  agentQuery=''
-  selectedGraphKey=''
-  selectedAgentId=''
   foldState.clear()
-  previewOpen=true
-  fullGraph=sortStages=false
-  pinnedAgentIds.clear()
-  collapsedAgents.clear()
-  agentScroll.clear()
-  graphShowAll=false
-  graphNodeLookup=new Map()
   render(null)
   document.documentElement.scrollTop=0
-  view.innerHTML=empty(nextId?'正在汇总项目…':'请先在 Orca 打开一个本机项目',nextId?'refresh':'home')
+  view.innerHTML=empty(nextId?'正在读取本机数据…':'请先在 Orca 打开一个本机项目',nextId?'refresh':'home')
 }
 
-// Pure catalog fetch: NEVER mutates #project DOM before caller verifies monotonic seq & projectsSeq!
-async function fetchCatalog(){
-  const {projects,focused}=await api('projects')
-  const storedLast=await window.orca.storage.get(prefsKey).catch(()=>'')
-  return {projects,focused,storedLast}
-}
-
-function applyCatalog({projects,focused,storedLast}){
-  const keepPortfolio=isPortfolio()
-  const last=activeProjectId||project.value||storedLast
-  const choice=projects.find(p=>p.id===last)||projects.find(p=>p.id===focused)||projects[0]
-  project.innerHTML=projects.map(p=>'<option value="'+esc(p.id)+'" title="'+esc(p.path)+'">'+esc(p.name)+'</option>').join('')
-  if(!choice){
+function applyCatalog({projects}){
+  if(!projects.length){
     project.innerHTML='<option value="">暂无项目</option>'
-    project.value=''
     return ''
   }
-  if(canAggregate){
-    allProjectsId='__all__'
-    while(projects.some(p=>p.id===allProjectsId))allProjectsId+='_'
-    project.insertAdjacentHTML('afterbegin','<option value="'+allProjectsId+'">全部项目</option>')
-  }
-  project.value=keepPortfolio?allProjectsId:choice.id
-  return project.value
-}
-
-function recordModuleSuccess(next){
-  if(!next?.modules) return
-  for(const [k,m] of Object.entries(next.modules)){
-    if(m&&m.ok&&m.updatedAt) moduleLastSuccess[k]=m.updatedAt
-  }
+  const keep=activeProjectId&&!isPortfolio()&&projects.some(p=>p.id===activeProjectId)
+  allProjectsId='__all__'
+  while(projects.some(p=>p.id===allProjectsId))allProjectsId+='_'
+  const names=numberedNames(projects,'name','id')
+  project.innerHTML='<option value="'+allProjectsId+'">全部项目</option>'+projects.map(p=>
+    '<option value="'+esc(routeKey(p.id))+'">'+esc(label(names.get(p.id)))+'</option>').join('')
+  const id=keep?activeProjectId:allProjectsId
+  project.value=routeKey(id)
+  return id
 }
 
 async function loadBoard(reload=false,background=false){
@@ -2837,9 +1489,9 @@ async function loadBoard(reload=false,background=false){
   el('stamp').textContent='更新中…'
   if(!data&&!portfolio)view.innerHTML=empty('正在读取本机数据…','refresh')
   try{
-    let id=project.value
+    let id=selectedProject()
     if(reload){
-      const cat=await fetchCatalog()
+      const cat=await api('projects')
       if(token!==seq||pToken!==projectsSeq) return
       id=applyCatalog(cat)
     }
@@ -2852,9 +1504,9 @@ async function loadBoard(reload=false,background=false){
     if(!id){resetProjectState('');el('stamp').textContent='暂无项目';return}
     const all=isPortfolio()
     const next=all?await BoardData.load(api,{force:reload}):await api('board',{id})
-    if(token!==seq||id!==activeProjectId||project.value!==id)return
+    if(token!==seq||id!==activeProjectId||selectedProject()!==id)return
     if(!all&&next.project?.id!==id)throw Error('项目不匹配')
-    const typing=document.activeElement===el('query')||document.activeElement===el('agentQuery')||document.activeElement?.dataset.date
+    const typing=view.contains(document.activeElement)&&document.activeElement.matches('input,select,textarea')
     if(sheet.open||(background&&typing)){
       pendingRefresh=true
       el('stamp').textContent=data?time(data.updated)+' 待更新':''
@@ -2862,14 +1514,17 @@ async function loadBoard(reload=false,background=false){
     }
     pendingRefresh=false
     avatarRequests.clear()
+    botNames.clear()
     invalidateReport()
     if(all){
+      if(reload)treeReadings.clear()
       const model=BoardData.build({projects:next.projects,now:Date.now(),partial:next.partial})
       portfolio={projects:next.projects,model,partial:model.partial,projectNames:numberedNames(model.projects,'projectName','projectId'),
-        conflicts:next.projects.some(p=>p.snapshot?.coverage?.conflicts||p.snapshot?.agents?.some(a=>a.ownerSource==='归属冲突'))}
+        updated:next.updated}
     }else{
       data=next
-      recordModuleSuccess(next)
+      team=teamFor(data,Date.now())
+      rememberTrees(id,data.branches)
     }
     lastSuccessAt=next.updated||Date.now()
     el('stamp').textContent=time(lastSuccessAt)+' 更新'
@@ -2877,7 +1532,7 @@ async function loadBoard(reload=false,background=false){
     return true
   }catch(err){
     if(token!==seq)return
-    const sameProject=Boolean((portfolio||data?.project?.id===activeProjectId)&&activeProjectId===project.value)
+    const sameProject=Boolean((portfolio||data?.project?.id===activeProjectId)&&activeProjectId===selectedProject())
     if(sameProject){
       const stampTime=time(lastSuccessAt)
       el('stamp').textContent=stampTime+' 缓存'
@@ -2886,9 +1541,8 @@ async function loadBoard(reload=false,background=false){
     }else{
       data=null
       el('stamp').textContent='读取失败'
-      const detail=String(err?.message||'')
-      alertText=/Orca CLI|超时|版本|不兼容/.test(detail)?detail:'无法读取本机数据，请检查 Orca 和插件状态'
-      view.innerHTML='<div class="empty error-state" role="alert">'+icon('alert')+'<strong>项目数据暂不可用</strong><small>'+esc(alertText)+'</small>'+btn('retry','','重试','secondary')+'</div>'
+      alertText=''
+      view.innerHTML='<div class="empty error-state" role="alert">'+icon('alert')+'<strong>项目数据暂不可用</strong><small>无法读取本机数据，请检查 Orca 和插件状态</small>'+btn('retry','','重试','secondary')+'</div>'
       notice()
     }
   }finally{
@@ -2903,11 +1557,11 @@ async function loadBoard(reload=false,background=false){
 }
 
 project.addEventListener('change',()=>{
-  const nextId=project.value
+  const nextId=selectedProject()
   if(sheet.open&&dirtyEdit){
     const ok=typeof window.confirm==='function'?window.confirm('当前里程碑有未保存的修改，切换项目将丢失更改，是否继续？'):false
     if(!ok){
-      project.value=activeProjectId
+      project.value=routeKey(activeProjectId)
       return
     }
     closeDetail(true)
@@ -2917,72 +1571,41 @@ project.addEventListener('change',()=>{
   ++projectsSeq
   returnToPortfolio=null
   resetProjectState(nextId)
-  if(!isPortfolio())window.orca.storage.set(prefsKey,nextId).catch(()=>{})
   loadBoard()
 })
 el('refresh').addEventListener('mousedown',event=>{if(view.contains(document.activeElement))event.preventDefault()})
 el('refresh').onclick=()=>loadBoard(true)
 
-function activateGraphNode(gNode){
-  const key=gNode.getAttribute('data-graph-node')
-  highlightGraphSelection(key)
-  const info=graphNodeLookup.get(key)
-  if(info&&info.op&&info.id) openDetail(info.op,info.id,false,gNode,stableSelectorFor(gNode))
-}
-
 document.addEventListener('click',event=>{
-  const gNode=event.target.closest?.('.g-node[data-graph-node]')
-  if(gNode){
-    activateGraphNode(gNode)
-    return
-  }
-  const button=event.target.closest?.('button[data-op]')
-  if(button)handle(button)
+  if(el('settings').open&&!el('settings').contains(event.target))closeSettings()
+  const button=event.target.closest?.('[data-op]')
+  if(button&&!button.closest('#branches'))handle(button)
 })
 document.addEventListener('keydown',event=>{
+  if(event.key==='Escape'&&el('settings').open){
+    event.preventDefault()
+    closeSettings()
+    return el('settings-toggle').focus()
+  }
   if(event.key==='Escape'&&presentation&&!sheet.open){
     event.preventDefault()
     return endPresentation()
   }
-  const inNav=el('nav').contains(event.target)
-  if((inNav||event.target.dataset?.op==='agent-view')&&['ArrowLeft','ArrowRight','Home','End'].includes(event.key)){
+  if(el('nav').contains(event.target)&&['ArrowLeft','ArrowRight','Home','End'].includes(event.key)){
     event.preventDefault()
-    const choices=inNav?[...el('nav').children]:[...view.querySelectorAll('[data-op=agent-view]')]
+    const choices=[...el('nav').children]
     const index=event.key==='Home'?0:event.key==='End'?choices.length-1:(choices.indexOf(event.target)+(event.key==='ArrowLeft'?-1:1)+choices.length)%choices.length
-    const button=choices[index]
-    button.focus({preventScroll:!inNav})
-    if(inNav)button.click()
-    else if(!saving)switchAgentView(button,true)
+    choices[index].focus()
+    choices[index].click()
     return
   }
   if(['group-name','item-number'].includes(event.target.id)&&event.key==='Enter'&&!event.isComposing&&event.keyCode!==229&&!saving){
     event.preventDefault()
     return findLinks(event.target.id==='item-number'?'item':'group')
   }
-  const gNode=event.target.closest?.('.g-node[data-graph-node]')
-  if(gNode&&(event.key==='Enter'||event.key===' ')){
-    event.preventDefault()
-    activateGraphNode(gNode)
-  }
-})
-document.addEventListener('mouseover',event=>{
-  const gNode=event.target.closest?.('.g-node[data-graph-node]')
-  if(gNode){
-    const tip=gNode.getAttribute('data-tip')
-    const tipEl=el('graphTip')
-    if(tip&&tipEl) tipEl.textContent=tip
-  }
-})
-document.addEventListener('focusin',event=>{
-  const gNode=event.target.closest?.('.g-node[data-graph-node]')
-  if(gNode){
-    highlightGraphSelection(gNode.getAttribute('data-graph-node'))
-  }
 })
 document.addEventListener('focusout',event=>{
-  if(event.target&&(event.target.id==='query'||event.target.id==='agentQuery'||event.target.dataset?.date)){
-    setTimeout(flushPendingRefresh,0)
-  }
+  if(view.contains(event.target)&&event.target.matches('input,select,textarea'))setTimeout(flushPendingRefresh,0)
 })
 sheet.addEventListener('focusin',event=>{
   if(event.target.hasAttribute('data-member'))event.target.closest('.member-pick').scrollIntoView?.({block:'nearest'})
@@ -3007,7 +1630,6 @@ document.addEventListener('input',event=>{
     return
   }
   if(event.target.id==='query'){query=event.target.value;updateRows();return}
-  if(event.target.id==='agentQuery'){agentQuery=event.target.value;updateAgentBody();return}
   if(sheet.open&&sheet.contains(event.target)) dirtyEdit=true
 })
 document.addEventListener('change',event=>{
@@ -3019,8 +1641,6 @@ document.addEventListener('change',event=>{
     updateRows()
     return
   }
-  if(event.target.id==='agentProvider'){agentProvider=event.target.value;updateAgentBody();return}
-  if(event.target.id==='agentTree'){agentTree=event.target.value;updateAgentBody();return}
   if(sheet.open&&sheet.contains(event.target)&&!['item-number','group-name'].includes(event.target.id)&&!event.target.hasAttribute('data-member'))dirtyEdit=true
 })
 sheet.addEventListener('cancel',event=>{
@@ -3035,22 +1655,23 @@ if(typeof ResizeObserver==='function'){
   if(hdr) new ResizeObserver(syncHeaderOffset).observe(hdr)
 }
 
-el('inbox').innerHTML=icon('todo')+'<span>待办</span>'
+el('logo').innerHTML=icon('home')
 el('refresh').innerHTML=icon('refresh')
-el('top-links').innerHTML=icon('link')+'<span>关联</span>'
+el('settings-toggle').innerHTML=icon('settings')
+el('settings-toggle').onclick=()=>{
+  el('settings-content').innerHTML=el('settings').open?'':settings()
+}
+el('reports').innerHTML=icon('report')
 el('fullscreen').innerHTML=icon('expand')
 el('fullscreen').onclick=()=>presentation?endPresentation():startPresentation()
-el('chevron').innerHTML=icon('down')
 document.addEventListener('visibilitychange',refreshCalendar)
 view.addEventListener('toggle',({target})=>{
-  if(!target.dataset.fold||!target.isConnected)return
-  foldState.set(target.dataset.fold,target.open)
-  if(portfolio&&target.open&&target.dataset.group)fillPortfolioEntry(target)
+  if(target.dataset.fold&&target.isConnected)foldState.set(target.dataset.fold,target.open)
 },true)
 project.options[0].value=''
 render()
 loadBoard(true)
 setInterval(()=>{
   refreshCalendar()
-  if(!document.hidden&&!refreshing&&!saving&&data)loadBoard(false,true)
+  if(!document.hidden&&!refreshing&&!saving&&(data||portfolio))loadBoard(false,true)
 },30000)

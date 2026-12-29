@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import test from 'node:test'
 import {JSDOM} from 'jsdom'
+import {scripts} from '../scripts/panel-assets.mjs'
 import {makeStages,stampGroups} from '../src/core.ts'
 import {calendarFixture} from './fixtures/calendar.mjs'
 
@@ -20,14 +21,19 @@ async function panel(t,board){
   window.HTMLDialogElement.prototype.showModal=function(){this.open=true}
   window.HTMLDialogElement.prototype.close=function(){this.open=false}
   window.orca={storage:{get:async()=>''},plugin:{async request(op){
+    const snapshot={...board,stages:makeStages(board.items,board.tasks,board.layout),alerts:[]}
     if(op==='projects')return {projects:[board.project],focused:board.project.id}
+    if(op==='portfolio')return {projects:[{projectId:board.project.id,projectName:board.project.name,snapshot}]}
+    if(op==='avatar')return {reason:'default'}
     assert.equal(op,'board')
-    return {...board,stages:makeStages(board.items,board.tasks,board.layout),alerts:[]}
+    return snapshot
   }}}
-  for(const file of ['board-data.js','board-report.js','panel.js'])window.eval(read(file))
+  for(const file of scripts)window.eval(read(file))
   await new Promise(resolve=>setImmediate(resolve))
   const find=s=>window.document.querySelector(s)
   const click=s=>find(s).click()
+  click('.ck-project')
+  await new Promise(resolve=>setImmediate(resolve))
   function set(id,value){
     const e=find('#'+id)
     e.value=value

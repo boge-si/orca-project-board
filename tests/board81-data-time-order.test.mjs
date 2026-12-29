@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import test from 'node:test'
 import {JSDOM} from 'jsdom'
+import {scripts} from '../scripts/panel-assets.mjs'
 import {alerts} from '../src/alerts.ts'
 import {makeStages} from '../src/core.ts'
 import {collect,execOrcaCli} from '../src/reader.ts'
@@ -59,7 +60,7 @@ async function display(created,finished=[],formats=[iso],reverse=false,decision=
       assert.equal(op,'board')
       return {project,...board,layout,stages,alerts:alerts(board,stages,new Date(now)),linkRevision:links.revision,usage:[]}
     }}}
-    for(const file of ['board-data.js','board-report.js','panel.js'])window.eval(read(file))
+    for(const file of scripts)window.eval(read(file))
     await tick()
     const find=selector=>window.document.querySelector(selector)
     const ids=selector=>Array.from(window.document.querySelectorAll(selector),e=>e.dataset.id)
@@ -75,11 +76,14 @@ async function display(created,finished=[],formats=[iso],reverse=false,decision=
       assert.match(week,/^# 项目周报/)
       return {day,week}
     }
-    const warnings=ids('.priority-list [data-op=task]')
-    const recent=ids('.more-home button[data-op=task]:not(.result-card)')
-    const conclusions=ids('.more-home .result-card[data-op=task]')
-    const report=reports()
+    click('.ck-project')
+    await tick()
     click('nav [data-id=task]')
+    click('.task-notes summary')
+    const warnings=ids('.priority-list [data-op=task]')
+    const recent=ids('.recent [data-op=task]')
+    const conclusions=ids('.finished [data-op=task]')
+    const report=reports()
     const list=ids('#rows [data-op=task]')
     const details={}
     for(const id of list){
@@ -87,11 +91,9 @@ async function display(created,finished=[],formats=[iso],reverse=false,decision=
       details[id]=[find('#heading').textContent,find('.event-detail').textContent]
       click('[data-op=close]')
     }
-    const select=find('#project')
-    select.value=Array.from(select.options).find(o=>o.textContent==='全部项目').value
-    select.dispatchEvent(new window.Event('change',{bubbles:true}))
+    click('#back-home')
     await tick()
-    assert.ok(find('.portfolio-summary'))
+    assert.equal(window.document.querySelectorAll('.ck-metric').length,4)
     assert.deepEqual(reports(),report)
     return {warnings,recent,conclusions,list,details,report}
   }finally{window.close()}
