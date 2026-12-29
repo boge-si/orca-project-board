@@ -1,4 +1,4 @@
-# Orca Project Board v0.4.0 Pre-Release Checklist
+# Orca Project Board v0.5.0 Pre-Release Checklist
 
 ## 1. Automated Verification (CI & Local)
 - [ ] `npm run check` passes without requiring `.orca/` (TypeScript strict mode).
@@ -9,6 +9,8 @@
 - [ ] `npm run build:mcp` produces `dist/mcp/` and `dist/release/` matching `orca-plugin.json` version and release URL.
 
 - [ ] Run the board59, board71 and board79 suites, compare previous committed readers via `scripts/compare79.mjs`, and inspect isolated browser results including both link orders and 16 execution avatars.
+- [ ] Follow [the board 81 runbook](board-81-guide.md) and [independent QA](../tests/board81-qa.md) against the same commit. Verify both navigation breakpoints at 520/521 and 959/960, 200% text, keyboard and scroll restoration, browser fullscreen and a frame denying fullscreen.
+- [ ] Verify portfolio loading, partial data and project drill-down with the integrated data worker. Check that a report copies only after an explicit click and that a superseded preview cannot be copied.
 
 ## 2. Live Host Smoke Checks (Read-only unless explicitly isolated)
 - [ ] `npm run test:live` passes against a running local Orca instance (`>= 1.4.318`).
@@ -27,11 +29,11 @@
 
 ## 4. Schema Compatibility & Release Upload Gate
 - [ ] Confirm the original cross-session incident on the affected machine, verify a same-ID upgrade and rollback with backups, and obtain approval for publication. A development worktree alone does not isolate Orca storage.
-- [ ] `orca-plugin.json` version, MCP tarball URL, and `mcp/server.ts` server version are identical (`0.4.0`).
+- [ ] `orca-plugin.json` version, MCP tarball URL, and the server version imported by `mcp/server.ts` are identical (`0.5.0`).
 - [ ] v0.2 layout JSON (no `schemaVersion`/`revision`) upgrades seamlessly in v0.3.
 - [ ] v0.3 layout JSON (`schemaVersion: 1`, `revision`) remains readable if rolled back to v0.2 `readLayout`.
 - [ ] `.orca/`, `node_modules/`, and `dist/` remain untracked and unmodified in git.
 - [ ] **GitHub Release Upload Gate (MUST pass BEFORE triggering `.github/workflows/publish-mcp.yml`)**:
-  1. Create annotated tag `v0.4.0` and GitHub Release `v0.4.0` with all three built artifacts from `dist/release/`: `orca-project-board-mcp-0.4.0.tgz`, `orca-project-board-mcp-0.4.0.mcpb`, and `server.json`.
+  1. After explicit release approval, create annotated tag `v0.5.0` and GitHub Release `v0.5.0` with `orca-project-board-mcp-0.5.0.tgz`, `orca-project-board-mcp-0.5.0.mcpb`, and `server.json` from `dist/release/`.
   2. Verify all three release download URLs return final **HTTP 200** following redirects (`curl -fsIL`), verify `.mcpb` SHA-256 matches `server.json`, and smoke-test `npx --yes <tgz-url>` startup + all 7 tools.
-  3. Only after HTTP 200 & SHA-256 verification pass, manually dispatch `.github/workflows/publish-mcp.yml` for tag `v0.4.0`.
+  3. Only after HTTP 200 & SHA-256 verification pass, manually dispatch `.github/workflows/publish-mcp.yml` for tag `v0.5.0`.

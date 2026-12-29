@@ -121,6 +121,16 @@ async function layout(p,width,height,colorScheme){
         return b.dataset.id===id&&b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))
       },id))
     }
+    const reading=await p.evaluate(()=>{
+      scrollTo(0,700)
+      document.querySelector('[data-id=tree][data-op=agent-view]').focus({preventScroll:true})
+      return scrollY
+    })
+    for(const key of ['ArrowRight','End','Home']){
+      await p.keyboard.press(key)
+      await settle(p)
+    }
+    assert.equal(await p.evaluate(()=>scrollY),reading)
     await fallback(p,width,height,name)
   }
   results.push({width,height,colorScheme})

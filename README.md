@@ -2,9 +2,15 @@
 
 把多个本机项目的里程碑、编排任务、智能体与子会话、工作树和待办集中在一个 Orca 侧栏里。项目数据只读，分组留在本机。
 
-## v0.4.0 本地候选
+## v0.5.0 本地集成候选
 
-新增跨会话派发头像核对、分栏详情和三视图、交付时间线，以及关联和解绑前的影响清单。详见[使用与离线复验](docs/board-79-guide.md)。当前候选尚未发布。下方安装链接仍指向已发布的 v0.3.3，候选 MCP 下载地址只供后续发布准备。
+从左上角的项目选择器切换到「全部项目」，可以只读查看项目进度、Bot 负载、待办和风险。点项目名或明细进入对应项目，查看后可返回原位置。单项目总览和全部项目均可预览、手动复制日报或周报。侧栏根据实际宽度调整导航和会话详情，右上角支持全屏汇报。见[事项 81 的离线预览与验收说明](docs/board-81-guide.md)。
+
+版本号用于校验本地构建，候选尚未发布。请勿启用候选包中的 MCP 下载地址。现有公开安装指引仍对应 v0.3.3。
+
+## v0.4.0 本轮基线
+
+这一版加入跨会话派发头像核对、分栏详情和三视图、交付时间线，以及关联和解绑前的影响清单。详见[使用与离线复验](docs/board-79-guide.md)。
 
 ## v0.3.3 · 子智能体头像
 
@@ -110,7 +116,7 @@ orca plugin open boge-si.project-board --panel project-board --json
 
 ## 离线复验
 
-执行 `npm run build` 后，运行 `node scripts/preview71.mjs dist/preview79` 可生成 v0.4.0 多项目离线预览。基础编辑演练执行 `node scripts/preview.mjs`，用浏览器打开 `dist/preview/index.html`。样例使用模拟数据，可编辑，刷新页面即复原。可按需指定输出目录和本机项目名，如 `node scripts/preview.mjs dist/preview orca-project-board`，增加只读的本机日期快照。快照保留项目名、事项编号、时间、状态和派发数量，隐去标题、路径与结果，仅供本机查看。
+执行 `npm run build` 后，运行 `node scripts/preview71.mjs dist/preview81` 可生成当前开发版的多项目离线样例。基础编辑演练执行 `node scripts/preview.mjs`，用浏览器打开 `dist/preview/index.html`。样例使用模拟数据，可编辑，刷新页面即复原。可按需指定输出目录和本机项目名，如 `node scripts/preview.mjs dist/preview orca-project-board`，增加只读的本机日期快照。快照保留项目名、事项编号、时间、状态和派发数量，隐去标题、路径与结果，仅供本机查看。
 
 ## 数据范围
 

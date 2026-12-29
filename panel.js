@@ -2582,6 +2582,23 @@ function move(id,delta){
   return save({...data.layout,order:ids})
 }
 
+function switchAgentView(button,keyboard=false){
+  const {id}=button.dataset
+  // A shorter card grid can clamp the list position. Remember when a shortcut originated below the switch.
+  const bounds=button.getBoundingClientRect()
+  const inView=keyboard&&button.contains(document.elementFromPoint?.(bounds.x+bounds.width/2,bounds.y+bounds.height/2))
+  agentScroll.set(agentView,{top:document.documentElement.scrollTop,reading:keyboard&&!inView})
+  fullGraph=false
+  agentView=['tree','graph','cards'].includes(id)?id:'tree'
+  for(const b of view.querySelectorAll('.view-toggle button')){
+    b.classList.toggle('chosen',b===button)
+    b.setAttribute('aria-pressed',String(b===button))
+  }
+  updateAgentBody()
+  const saved=agentScroll.get(agentView)
+  if(saved)document.documentElement.scrollTop=saved.top
+  if(inView&&!saved?.reading)button.scrollIntoView?.({block:'nearest'})
+}
 async function handle(button,triggerEl=null){
   const {op,id}=button.dataset
   if(saving)return
@@ -2697,19 +2714,7 @@ async function handle(button,triggerEl=null){
     if(button.dataset.op==='agent-pin')button.textContent=pinnedAgentIds.has(id)?'取消置顶':'置顶会话'
     return updateAgentBody()
   }
-  if(op==='agent-view'){
-    // A shorter card grid can clamp scrollTop before we switch back to a longer hierarchy.
-    agentScroll.set(agentView,document.documentElement.scrollTop)
-    fullGraph=false
-    agentView=['tree','graph','cards'].includes(id)?id:'tree'
-    for(const b of view.querySelectorAll('.view-toggle button')){
-      b.classList.toggle('chosen',b===button)
-      b.setAttribute('aria-pressed',String(b===button))
-    }
-    updateAgentBody()
-    if(agentScroll.has(agentView))document.documentElement.scrollTop=agentScroll.get(agentView)
-    return
-  }
+  if(op==='agent-view')return switchAgentView(button)
   if(op==='graph-expand'){
     graphShowAll=true
     return updateAgentBody()
@@ -2939,12 +2944,9 @@ document.addEventListener('keydown',event=>{
     const choices=inNav?[...el('nav').children]:[...view.querySelectorAll('[data-op=agent-view]')]
     const index=event.key==='Home'?0:event.key==='End'?choices.length-1:(choices.indexOf(event.target)+(event.key==='ArrowLeft'?-1:1)+choices.length)%choices.length
     const button=choices[index]
-    const from=event.target.getBoundingClientRect()
-    const visible=event.target.contains(document.elementFromPoint?.(from.x+from.width/2,from.y+from.height/2))
     button.focus({preventScroll:!inNav})
-    button.click()
-    // Preserve the reader's position for an off-screen shortcut. An already visible switch keeps its focus ring in view.
-    if(!inNav&&visible)button.scrollIntoView({block:'nearest'})
+    if(inNav)button.click()
+    else if(!saving)switchAgentView(button,true)
     return
   }
   if(['group-name','item-number'].includes(event.target.id)&&event.key==='Enter'&&!event.isComposing&&event.keyCode!==229&&!saving){
