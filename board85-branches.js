@@ -42,10 +42,8 @@
 
   const changes=t=>t.changes==null?'工作区状态不可读':t.changes?'<strong>'+amount(t.changes)+' 项未提交改动</strong>':'工作区干净'
   function changeList(t){
-    if(!t.files?.length)return ''
-    const more=t.changes-t.files.length
-    return '<details class="bw-files"><summary>查看改动文件</summary><ul>'+t.files.map(file=>'<li>'+esc(file)+'</li>').join('')+
-      '</ul>'+(more>0?'其余 '+amount(more)+' 项已折叠或隐藏':'')+'</details>'
+    if(!t.changes)return ''
+    return '<details class="bw-files"><summary>查看统计口径</summary><p>按 Git 状态条目计数，未跟踪目录可能只计一项。请在本地 Git 中核对文件名。</p></details>'
   }
 
   function person(row,avatar){
@@ -106,6 +104,8 @@
     return '<div class="bw-row">'+branch(t)+badge(t.action)+'</div><div>工作树目录 · '+esc(t.folder)+'</div>'+
       '<div class="bw-advice"><h3>给你的处置建议</h3><p>'+esc(t.reason)+'</p></div>'+
       '<dl>'+field(t.main?'主干同步':'相对 '+esc(report.base||'主干'),diff(t,report,true))+
+      (t.upstreamAhead!=null||t.upstreamBehind!=null?field('本机跟踪上游',
+        '领先 '+amount(t.upstreamAhead)+' · 落后 '+amount(t.upstreamBehind)+' 个提交'):'')+
       field('工作区状态',changes(t)+changeList(t))+
       field('GitHub / 远端',remote(t,report)+(t.pr?'<br>'+push[t.pushed]:''))+
       field('关联智能体','<span class="bw-inline">'+owners(t,avatar)+'</span>')+
@@ -165,7 +165,7 @@
         (missing?empty('所选工作树已不在本次清单中，请重新选择。'):'')+
         (visible.length?'<div class="bw-split"><div class="bw-list">'+visible.map(t=>card(t,report,avatar)).join('')+
           '</div><aside aria-label="分支与工作树处置详情" aria-live="polite"></aside></div>':
-          empty('当前筛选下没有匹配的工作树。'))+remaining(report)
+          empty(report.summary[state.filter]===null?'核验记录不完整，暂时无法确认此类工作树。':'当前筛选下没有匹配的工作树。'))+remaining(report)
       select(visible.find(t=>t.id===state.selectedId)||(!missing&&visible[0]))
     }
     function select(tree){

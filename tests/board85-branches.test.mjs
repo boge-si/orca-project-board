@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
+import {createHash} from 'node:crypto'
 import {mkdtempSync,mkdirSync,readFileSync,writeFileSync} from 'node:fs'
 import {resolve,join} from 'node:path'
 import {JSDOM} from 'jsdom'
@@ -8,6 +9,7 @@ import {branchCounts,branchKey,readBranches} from '../src/board85-branches.ts'
 import {collect} from '../src/reader.ts'
 import {makeDegradedSnapshot} from './fixtures/degraded-states.mjs'
 import {fixture,agent} from './fixtures/board85-branches.mjs'
+import {combined} from './fixtures/board85-team.mjs'
 
 const actions=r=>r.trees.map(t=>t.action)
 const publicOnly=value=>assert.doesNotMatch(JSON.stringify(value),/PRIVATE|SENSITIVE|[A-Za-z]:[\\/]|\/(private|home|Users)\/|ghp_|password|orcasession|resource::/i)
@@ -29,13 +31,20 @@ test('one read-only batch verifies both positive paths and a GitHub-only branch'
   assert.equal(report.trees[4].pushed,'verified')
   assert.equal(report.trees[5].pushed,'absent')
   assert.equal(report.trees[5].pr,null)
-  assert.deepEqual(f.calls.slice(0,3).map(c=>[c[0],c[1],c[6]]),['for-each-ref','worktree','remote'].map(s=>['git','--no-optional-locks',s]))
-  assert.deepEqual(f.calls[1].slice(6),['worktree','list','--porcelain'])
-  assert.deepEqual(f.calls[2].slice(6),['remote','get-url','origin'])
+  const root=f.project.path
+  assert.deepEqual(f.calls.slice(0,3),[
+    ['git','--no-optional-locks','-C',root,'for-each-ref',
+      '--format=%(refname)%00%(objectname)%00%(committerdate:unix)%00%(symref)%00%(subject)','refs/heads','refs/remotes/origin'],
+    ['git','--no-optional-locks','-C',root,'worktree','list','--porcelain'],
+    ['git','--no-optional-locks','-C',root,'remote','get-url','origin']
+  ])
   assert.equal(f.calls.length,4)
   const gh=f.calls.at(-1)
-  assert.deepEqual(gh.slice(0,5),['gh','api','graphql','--hostname','github.com'])
+  assert.deepEqual(gh.slice(0,6),['gh','api','graphql','--hostname','github.com','-f'])
+  assert.deepEqual(gh.slice(7),['-f','owner=example','-f','name=board'])
   assert.match(gh[6],/^query=query\(/)
+  assert.equal(Buffer.byteLength(gh[6]),838)
+  assert.equal(createHash('sha256').update(gh[6]).digest('hex'),'206befe6e671d19b21d0f4d8e19fbcd5cb1bc79d80e2010a4d84176048e16965')
   assert.doesNotMatch(gh.join(' '),/mutation|feat\/one|PRIVATE|login|body|author/i)
   publicOnly(report)
 })
@@ -48,6 +57,8 @@ test('missing or contradictory evidence blocks both actions, including on a merg
     f=>{f.board.modules.worktrees.partial=true},
     f=>{f.board.modules.git.partial=true},
     f=>{f.remote.open.pageInfo.hasNextPage=true},
+    f=>{f.remote.refs.pageInfo.hasNextPage=true},
+    f=>{f.remote.past.pageInfo.hasNextPage=true},
     f=>{f.trees[0].git.changes=1},
     f=>{f.remote.defaultBranchRef.target.oid='c'.repeat(40)},
     f=>{f.tracked.set('main','d'.repeat(40))},
@@ -218,7 +229,8 @@ test('only a verified origin can enable GitHub reads, paths, credentials and com
     assert.equal(r.online,false)
     assert.equal(r.openPrCount,null)
     assert.equal(f.calls.filter(c=>c[0]==='gh').length,0)
-    assert.deepEqual(r.trees[4].files,['safe.md'])
+    assert.ok(!('files' in r.trees[4]))
+    assert.doesNotMatch(JSON.stringify(r),/safe\.md/)
     assert.equal(r.trees[1].changes,0)
     publicOnly(r)
   }
@@ -290,7 +302,8 @@ test('a real isolated Git repository exercises collect, divergence, dirty status
   assert.equal(report.trees[1].folder,'局部 改动')
   assert.equal(report.trees[1].commit.subject,'new work')
   assert.equal(report.trees[1].changes,1)
-  assert.deepEqual(report.trees[1].files,['readme.md'])
+  assert.deepEqual(board.trees[1].git.dirtyFiles,['readme.md'])
+  assert.doesNotMatch(JSON.stringify(report),/readme\.md|dirtyFiles|"files"/)
   assert.equal(report.trees[1].ahead,1)
   assert.equal(report.trees[1].behind,1)
   assert.deepEqual(actions(report),['main','review'])
@@ -311,6 +324,165 @@ test('500 worktrees, one constant-size enrichment batch and zero extra portfolio
   assert.equal(f.calls.length,4)
   assert.equal(r.summary.actionable,498)
   t.diagnostic('Synthetic, 500 worktrees. Portfolio '+(mid-start).toFixed(2)+' ms, detail '+(performance.now()-mid).toFixed(2)+' ms, '+Buffer.byteLength(JSON.stringify(r))+' B')
+})
+
+test('R1 panel and portfolio never project filenames, absolute workspace IDs or upstream names',async()=>{
+  const {f,input}=combined()
+  const target=f.trees[1]
+  Object.assign(target.git,{localAhead:3,upstream:'origin/PRIVATE_UPSTREAM',ahead:0,behind:0})
+  f.trees[4].git.dirtyFiles=['SECRET85_FILENAME','notes/CustomerSchedule.xlsx']
+  const detail=await input.board(),batch=await input.api('portfolio')
+  const row=detail.branches.trees.find(t=>t.id===branchKey(f.project.id,target.id))
+  assert.deepEqual([row.ahead,row.behind,row.upstreamAhead,row.upstreamBehind],[3,0,0,0])
+  assert.equal(detail.branches.trees[4].changes,2)
+  assert.equal(detail.branches.trees[4].upstreamAhead,null)
+  assert.equal(detail.branches.trees[4].upstreamBehind,null)
+  assert.ok(detail.branches.trees.every(t=>!('files' in t)))
+  const {window,container,mount,select,q}=panel()
+  mount(detail.branches,{worktreeId:row.id})
+  assert.match(q('aside').textContent,/相对 main领先 3 个提交本机跟踪上游领先 0 · 落后 0 个提交/)
+  select(4)
+  q('.bw-files summary').click()
+  for(const value of [batch,detail,container.innerHTML]){
+    publicOnly(value)
+    assert.doesNotMatch(JSON.stringify(value),/SECRET85|CustomerSchedule|dirtyFiles|::/)
+  }
+  assert.deepEqual(f.trees[4].git.dirtyFiles,['SECRET85_FILENAME','notes/CustomerSchedule.xlsx'])
+  window.close()
+})
+
+test('R1 unavailable Git keeps occupancy, unlike an inspected zero, and never asks the remote',async()=>{
+  const {input,f}=combined()
+  const collected=await collect(f.project,{cliFn:input.cliFn,links:{keys:[]},
+    gitFn:async w=>f.trees.find(t=>t.id===w.id).git})
+  assert.equal(collected.modules.git.ok,true)
+  const read=()=>readBranches(f.project,collected,f.run)
+  assert.deepEqual(actions(await read()),['main','merge','clean','active','review','review'])
+  delete collected.modules.git
+  const missing=await read()
+  assert.deepEqual(missing.summary,{total:6,active:1,merge:null,clean:null,review:null,actionable:null})
+  assert.equal(missing.trees[1].ahead,1)
+  missing.trees.forEach(blocked)
+  f.calls.length=0
+  for(const t of f.trees)t.git=null
+  const b=await input.board()
+  assert.equal(b.modules.git.ok,false)
+  assert.equal(f.calls.length,0)
+  assert.deepEqual(b.branches.summary,{total:6,active:1,merge:null,clean:null,review:null,actionable:null})
+  assert.equal(b.branches.trees[3].occupation.current.length,4)
+  assert.deepEqual(actions(b.branches),['main','review','review','active','review','review'])
+  for(const t of b.branches.trees){
+    for(const key of ['changes','ahead','behind','upstreamAhead','upstreamBehind'])assert.equal(t[key],null)
+  }
+  const portfolio=fixture()
+  portfolio.board.trees=[portfolio.trees[0],portfolio.trees[3]]
+  portfolio.board.modules.git={ok:false}
+  for(const t of portfolio.board.trees)t.git=null
+  assert.deepEqual(branchCounts(portfolio.project,portfolio.board),
+    {total:2,active:1,merge:null,clean:null,review:null,actionable:null})
+  const clean=fixture()
+  clean.remote.open={nodes:[],totalCount:0,pageInfo:{hasNextPage:false}}
+  clean.remote.past.nodes=[]
+  assert.deepEqual((await clean.read()).summary,{total:6,active:1,merge:0,clean:0,review:4,actionable:4})
+})
+
+test('R1 denied, oversized or offline reads preserve collected local evidence and suppress unsafe advice',async()=>{
+  for(const denied of ['for-each-ref','worktree','remote','graphql']){
+    const f=fixture()
+    const r=await readBranches(f.project,f.board,async(program,args)=>{
+      if(args.includes(denied))throw Object.assign(Error('PRIVATE'),{code:denied==='for-each-ref'?'ERR_CHILD_PROCESS_STDIO_MAXBUFFER':'EACCES'})
+      return f.run(program,args)
+    })
+    assert.equal(r.summary.merge,null)
+    assert.equal(r.summary.clean,null)
+    assert.equal(r.trees[1].ahead,1)
+    assert.equal(r.trees[2].behind,2)
+    assert.equal(r.trees[4].changes,2)
+    assert.equal(r.trees[3].action,'active')
+    if(['remote','graphql'].includes(denied)){
+      assert.equal(r.openPrCount,null)
+      assert.equal(r.trees[1].pushed,'tracked')
+    }
+    r.trees.forEach(blocked)
+    publicOnly(r)
+  }
+  const excessive=fixture()
+  excessive.remote.refs.nodes=Array.from({length:101},(_,i)=>({name:'ref-'+i,target:{oid:'d'.repeat(40)}}))
+  const r=await excessive.read()
+  assert.equal(r.online,false)
+  assert.equal(r.trees.length,6)
+  r.trees.forEach(blocked)
+  for(const key of ['refs','open','past']){
+    const truncated=fixture()
+    truncated.remote[key].pageInfo.hasNextPage=true
+    const report=await truncated.read()
+    assert.equal(report.partial,true)
+    assert.equal(report.trees[1].pr.ready,false)
+    assert.equal(report.summary.actionable,null)
+    report.trees.forEach(blocked)
+  }
+})
+
+test('R1 conflicting identities protect the tree without portraits, verified delegates keep their own Bot',async()=>{
+  const {input}=combined()
+  const conflict={paneKey:'clash',botId:'three',botOwner:{botId:'two'},state:'working',updatedAt:Date.now()}
+  input.worktrees[1].agents=[conflict,
+    {paneKey:'unowned-child',parentPaneKey:'clash',agentType:'codex',state:'running',updatedAt:Date.now()}]
+  input.worktrees[2].agents=[{...conflict,paneKey:'clash-done',state:'done'}]
+  const board=await input.board()
+  const [,live,past,delegated]=board.branches.trees
+  assert.deepEqual(live.occupation,{state:'active',current:[],last:null})
+  assert.equal(live.action,'active')
+  assert.deepEqual(past.occupation,{state:'unknown',current:[],last:null})
+  assert.equal(past.action,'review')
+  assert.deepEqual(delegated.occupation.current.map(a=>a.botId),['two','two','two','three'])
+  assert.ok(delegated.occupation.current.every(a=>a.active&&a.sub))
+
+  const {window,q,all,mount,select}=panel()
+  window.eval(readFileSync(new URL('../board-data.js',import.meta.url),'utf8'))
+  const {occupants}=window.BoardData.team(board)
+  mount(board.branches,{occupants,worktreeId:live.id,avatar:a=>'<i data-avatar="'+a.botId+'"></i>'})
+  assert.match(q('aside').textContent,/当前占用 · 执行者待核实/)
+  for(const i of [1,2]){
+    select(i)
+    assert.equal(q('aside [data-avatar]'),null)
+    assert.equal(all('.bw-card')[i].querySelector('[data-avatar]'),null)
+    assert.doesNotMatch(q('aside').textContent,/同名|乙|上次作业|当前空闲/)
+  }
+  select(3)
+  assert.ok(q('aside [data-avatar="three"]'))
+  window.close()
+
+  for(const fields of [{botId:undefined},{botId:'team',ownerId:'worker'}]){
+    const unresolved=fixture()
+    Object.assign(unresolved.board.agents[1],fields)
+    const row=(await unresolved.read()).trees[2]
+    assert.deepEqual(row.occupation,{state:'unknown',current:[],last:null})
+    assert.equal(row.action,'review')
+  }
+})
+
+test('R1 path alignment preserves the active row and a conflicting compound key is excluded',async()=>{
+  const f=fixture()
+  const active=f.trees[3],key=branchKey(f.project.id,active.id)
+  const normal=await f.read()
+  assert.equal(normal.trees[3].id,key)
+  assert.equal(normal.trees[3].action,'active')
+  assert.equal(normal.trees[3].occupation.current[0].botId,'team')
+  active.id=f.project.id+'::C:/Users/PRIVATE/wrong'
+  f.board.agents[0].workspace=active.id
+  const conflict=await f.read()
+  assert.equal(conflict.trees.length,5)
+  assert.ok(!conflict.trees.some(t=>t.id===key||t.branch===active.branch))
+  assert.equal(conflict.summary.total,null)
+  assert.equal(branchCounts(f.project,f.board).total,null)
+  assert.equal(conflict.trees[0].action,'main')
+  assert.equal(conflict.trees[1].ahead,1)
+  conflict.trees.forEach(blocked)
+  publicOnly(conflict)
+  const only={...f.board,trees:[active]}
+  const isolated=await readBranches(f.project,only,async()=>assert.fail('must not read a rejected tree'))
+  assert.equal(isolated.trees.length,0)
 })
 
 function panel(){
@@ -384,7 +556,7 @@ test('all cards, all five filters, avatar callback, stable selection, focus and 
   window.close()
 })
 
-test('degraded v0.5 worktree coverage preserves dirty previews, stale counts and unavailable values',async()=>{
+test('degraded v0.5 worktree coverage preserves status counts and unavailable values without publishing filenames',async()=>{
   const {window,container,mount,q,all,select}=panel()
   const board=makeDegradedSnapshot()
   const tree=board.trees[1]
@@ -398,10 +570,14 @@ test('degraded v0.5 worktree coverage preserves dirty previews, stale counts and
   assert.equal(all('.bw-card').length,6)
   assert.match(q('aside').textContent,/领先 1、落后 0/)
   assert.match(q('aside').textContent,/16 项未提交改动/)
-  assert.match(q('aside').textContent,/其余 4 项已折叠/)
+  assert.equal(board.trees[0].git.changes-board.trees[0].git.dirtyFiles.length,4)
+  assert.match(q('aside').textContent,/按 Git 状态条目计数/)
+  assert.doesNotMatch(container.innerHTML,/file-\d+\.ts/)
   select(1)
   assert.match(q('aside').textContent,/主干差异不可用/)
-  assert.match(q('aside').textContent,/README\.md/)
+  assert.ok(board.trees[1].git.dirtyFiles.includes('README.md'))
+  assert.match(q('aside').textContent,/2 项未提交改动/)
+  assert.doesNotMatch(container.innerHTML,/README\.md|panel\.js/)
   select(2)
   assert.match(q('aside').textContent,/与 main 一致/)
   select(3)

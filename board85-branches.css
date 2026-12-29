@@ -104,7 +104,6 @@
 .board85-branches dt{flex:none}
 .board85-branches dd{color:var(--bw-label);text-align:right;font-weight:500}
 .board85-branches dd .bw-inline{justify-content:flex-end}
-.board85-branches .bw-files ul{list-style:none;padding:0;margin:0}
 .board85-branches .bw-protect{border-top:1px solid var(--bw-line)}
 .board85-branches p.bw-protect{padding-top:12px}
 .board85-branches .bw-remote{padding-block:0}
