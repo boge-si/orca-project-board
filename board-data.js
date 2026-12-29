@@ -190,12 +190,12 @@
       if(!names.has(row.botId)||state==='unknown')project.partial=true
       for(const target of targets)target.member(row,names.get(row.botId),state)
     }
-    function risk(op,id,kind){
+    function risk(op,id,kind,pending=false){
       const target=entries[op]?.get(id)
-      if(!target||!decision(kind)&&!blocked(kind))return
+      if(!target||!pending&&!blocked(kind))return
       const {identity,detail}=target
       const row={...detail,kind}
-      add(decision(kind)?'decisions':'blocked',identity,row)
+      add(pending?'decisions':'blocked',identity,row)
       if(kind==='overdue')add('overdue',identity,row)
       add('risks',identity,row)
     }
@@ -246,12 +246,11 @@
       if(!task.status||task.status==='unknown')project.partial=true
       risk('task',task.id,task.status)
     }
-    for(const g of list(s.gates))if(g?.state&&!['unknown','resolved','closed','approved','rejected','canceled','cancelled'].includes(g.state))
-      risk('task',g.task,'decision')
+    // Only the host's current alerts establish that a decision is still needed.
     for(const a of list(s.alerts)){
       if(!a||!['agent','stage','task'].includes(a.op)||a.kind==='overdue')continue
       if(a.op==='agent'&&agents.get(a.id)?.historyOnly)continue
-      risk(a.op,a.id,a.kind)
+      risk(a.op,a.id,a.kind,decision(a.kind))
     }
   }
 

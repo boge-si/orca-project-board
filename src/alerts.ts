@@ -1,5 +1,5 @@
 import type {collect} from './reader.ts'
-import {calendarDay,type makeStages} from './core.ts'
+import {calendarDay,isActiveStatus,type Agent,type makeStages} from './core.ts'
 
 type Snapshot=Pick<Awaited<ReturnType<typeof collect>>,'gates'|'agents'|'tasks'|'trees'>
 export interface Alert {
@@ -9,7 +9,8 @@ export interface Alert {
   summary:string
   tone:'warn'|'neutral'
 }
-const need=(s:string)=>['needs_you','needs-you','permission','blocked','waiting','failed','interrupted'].includes(s)
+const request=(s:string)=>['needs_you','needs-you','permission','approval_needed','input_required'].includes(s)
+const issue=(s:string)=>['blocked','waiting','failed','interrupted'].includes(s)
 
 export const SAFE_ALERT_KINDS=new Set([
   'needs_you','needs-you','permission','blocked','waiting','failed','interrupted',
@@ -24,24 +25,35 @@ export function sanitizeAlertKind(raw:string|undefined,fallback='attention'):str
 }
 
 export function alerts(data:Snapshot,stages:ReturnType<typeof makeStages>,now=new Date()){
+  return projectAlerts(data,stages,now).alerts
+}
+
+export function projectAlerts(data:Snapshot,stages:ReturnType<typeof makeStages>,now=new Date()){
   const rows:Alert[]=[]
   const today=[now.getFullYear(),String(now.getMonth()+1).padStart(2,'0'),String(now.getDate()).padStart(2,'0')].join('-')
   const add=(op:Alert['op'],id:string,kind:string,summary:string,tone:Alert['tone']='warn')=>
     rows.push({op,id,kind:sanitizeAlertKind(kind),summary,tone})
   for(const s of stages){
-    if(need(s.state))add('stage',s.id,s.state,s.name)
+    if(request(s.state)||issue(s.state))add('stage',s.id,s.state,s.name)
     const due=calendarDay(s.due)
     if(due && due<today && !s.accepted && !['completed','done','success','succeeded','closed','accepted','canceled','cancelled'].includes(s.state))
       add('stage',s.id,'overdue',s.name)
   }
-  for(const g of data.gates) if(!['resolved','closed','approved','rejected','canceled','cancelled'].includes(g.state))add('task',g.task,'decision',g.title)
-  for(const a of data.agents){
-    if(need(a.state))add('agent',a.id,a.state,a.name)
-    else if(a.mainOutcome==='failure')add('agent',a.id,'failure',a.name)
-    else if(a.interrupted)add('agent',a.id,'interrupted',a.name)
-    else if(a.attention?.requiresAction)add('agent',a.id,sanitizeAlertKind(a.attention.categories?.[0],'attention'),a.name)
+  // A pending task is ordinary work. Only gate-list supplies decision gates.
+  // Keep all source records, but show one pending target until its last gate closes.
+  const gates:Snapshot['gates']=[]
+  const pending=new Set<string>()
+  for(const g of data.gates){
+    if((g.state!=='pending'&&g.state!=='open')||pending.has(g.task))continue
+    pending.add(g.task)
+    gates.push(g)
+    add('task',g.task,'decision',g.title)
   }
-  for(const t of data.tasks) if(need(t.status))add('task',t.id,t.status,t.name)
+  for(const a of data.agents){
+    const kind=agentAlert(a)
+    if(kind)add('agent',a.id,kind,a.name)
+  }
+  for(const t of data.tasks) if(request(t.status)||issue(t.status))add('task',t.id,t.status,t.name)
   for(const w of data.trees){
     if(w.git?.changes)add('tree',w.id,'dirty',w.name+' · '+w.git.changes+' 项改动','neutral')
     if(w.git?.localAhead)add('tree',w.id,'unmerged',w.name+' · '+w.git.localAhead+' 个独有提交','neutral')
@@ -49,5 +61,16 @@ export function alerts(data:Snapshot,stages:ReturnType<typeof makeStages>,now=ne
     if(w.git?.ahead)add('tree',w.id,'ahead',w.name+' · '+w.git.ahead+' 个提交','neutral')
     if(!w.main&&w.state==='inactive'&&w.updated&&now.getTime()-w.updated>86400000)add('tree',w.id,'idle_24h',w.name,'neutral')
   }
-  return rows
+  return {alerts:rows,gates}
+}
+
+function agentAlert(a:Agent){
+  if(a.mainOutcome==='failure')return 'failure'
+  if(a.interrupted)return 'interrupted'
+  const ordinary=issue(a.state)?a.state:undefined
+  if(a.historyOnly||a.activityUnknown||['exited','dead','stale'].includes(a.liveness||''))return ordinary
+  if(request(a.state))return a.state
+  if(!a.attention?.requiresAction||!isActiveStatus(a.state)&&!['waiting','blocked'].includes(a.state))return ordinary
+  const kinds=a.attention.categories.map(k=>sanitizeAlertKind(k))
+  return kinds.find(k=>request(k)||k==='decision')||ordinary||kinds[0]||'attention'
 }

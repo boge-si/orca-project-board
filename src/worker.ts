@@ -2,7 +2,7 @@ import type { OrcaWorkerApi, PanelRequestContext } from 'orca/worker'
 import { randomUUID } from 'node:crypto'
 import { catalog, collect, execOrcaCli, parallel, parseStage, readCatalog, recentProject, type Row } from './reader.ts'
 import {observedId,type LinkOption,type LinkRequest} from './sources.ts'
-import { alerts, SAFE_ALERT_KINDS, sanitizeAlertKind } from './alerts.ts'
+import { projectAlerts, SAFE_ALERT_KINDS, sanitizeAlertKind } from './alerts.ts'
 import { createAvatarReader } from './avatars.ts'
 import {branchCounts,branchKey,readBranches,type BranchReport} from './board85-branches.ts'
 import { publishLayout, readSharedLayout, readSharedRaw, restoreSharedRaw } from './sharing.ts'
@@ -550,8 +550,7 @@ export function panelSnapshot(p:Project,board:Snapshot & {branches?:BranchReport
   const main=new Set(board.trees.filter(t=>t.main).map(t=>t.id))
   const worktrees=new Map(board.trees.map(t=>[t.id,treeKey(p,t.id)]))
   const locate=(id:string)=>worktrees.get(id)||''
-  const gates=board.gates.map(g=>({...g,state:panelState(g.state)}))
-  const alertRows=alerts({...board,trees:batch?[]:board.trees,gates:gates.filter(g=>g.state!=='unknown')},stages,now)
+  const {alerts:alertRows,gates}=projectAlerts({...board,trees:batch?[]:board.trees},stages,now)
   const panelAgents=agents.map(a=>{
     const trusted=a.ownerSource!=='归属冲突'
     const name=trusted&&names.get(a.botId||a.ownerId||'')
