@@ -279,5 +279,212 @@
     return {...all.result(partialProjects),projects:rows,partial:partial||partialProjects.size>0}
   }
 
-  host.BoardData=Object.freeze({load,build})
+  // The roster describes current participation. Historical records remain available
+  // for an exact task / delivery lookup without populating the collaboration view.
+  function team(snapshot,now=Date.now()){
+    const s=snapshot||{},projectId=id(s.project?.id)||id(s.projectId)
+    const project={projectId,partial:!projectId||!Array.isArray(s.agents)||!Array.isArray(s.bots)||
+      !!(s.partial||s.degraded||s.coverage?.partial||s.coverage?.conflicts)}
+    const invalid=!projectId||s.projectId&&s.projectId!==projectId
+    const records=invalid?[]:list(s.agents)
+    const recorded=new Set(records.map(a=>a?.id))
+    const {agents,canonical,owner}=teamSessions(records,project,now)
+    const tasks=index(invalid?[]:s.tasks,project,'task'),stages=index(invalid?[]:s.stages,project,'stage')
+    const trees=index(invalid?[]:s.trees,project,'tree')
+    const branches=s.branches?new Set(list(s.branches.trees).map(w=>w.id)):null
+    const names=new Map(),members=new Map(),appointments=new Map()
+    const rows=new Map(),nodes=new Map(),byStage=new Map()
+    const leaders=new Set(),nonLeaders=new Set()
+    if(invalid)project.partial=true
+    for(const bot of list(s.bots)){
+      if(!id(bot?.id)||!id(bot.name)||bot.projectId&&bot.projectId!==projectId)continue
+      if(names.has(bot.id)&&names.get(bot.id)!==bot.name){names.set(bot.id,'');project.partial=true}
+      else names.set(bot.id,bot.name)
+    }
+    function member(botId){
+      if(!names.get(botId)){project.partial=true;return null}
+      if(!members.has(botId))members.set(botId,{id:'member:'+botId,botId,name:names.get(botId),role:'',
+        child:false,active:false,source:'',worktreeId:'',parent:'',memberOnly:true})
+      return members.get(botId)
+    }
+    // Only explicit, project-scoped appointments can supply a standing role. A
+    // dispatch, Bot specialty or tree owner alone cannot establish project leadership.
+    if(!invalid)for(const row of list(s.projectAppointments)){
+      if(row?.projectId!==projectId||!id(row.botId)||!member(row.botId))continue
+      const role=id(row.role)
+      if(appointments.has(row.botId)&&appointments.get(row.botId)!==role){
+        appointments.set(row.botId,'')
+        project.partial=true
+      }else appointments.set(row.botId,role)
+      if(row.lead===true)leaders.add(row.botId)
+      if(row.lead===false)nonLeaders.add(row.botId)
+    }
+    const [leadId]=leaders
+    const lead=leaders.size===1&&!nonLeaders.has(leadId)?members.get(leadId):null
+    if(leaders.size&&!lead)project.partial=true
+    const {jobs,byTask,stageOwners}=teamJobs({tasks,stages,agents,canonical,owner,agentItems:s.agentItems})
+    for(const a of agents.values()){
+      const botId=owner(a)
+      if(!botId||!names.get(botId)){if(!a.historyOnly)project.partial=true;continue}
+      const act=activity(a,now),active=act==='working'
+      if(act==='unknown')project.partial=true
+      const current=active||act==='observed'&&!a.interrupted&&!ended(a)&&!stale(a,now)
+      const tree=trees.get(a.workspace),job=jobs.get(a.id)
+      const role=current?assignmentLabel(a.assignmentRole):''
+      const row={id:a.id,botId,name:names.get(botId),botName:names.get(botId),active,role:role||appointments.get(botId)||'',
+        state:a.state,child:!!(a.nativeChild||a.parent||a.issuedBy||a.ownerSource==='派发来源'),source:'',parent:'',updated:a.updated,
+        task:current?id(job?.name):'',taskId:current?id(job?.id):'',inherited:!a.botId||a.ownerSource==='来自主会话',
+        worktreeId:tree?.id||'',branch:tree&&s.project?.kind!=='folder'&&(!branches||branches.has(tree.id))?tree.branch||tree.name:''}
+      if(row.child)row.name=row.task||(a.nativeChild?'子智能体':'工作器')+' · '+row.botName
+      else if(!a.assigned&&!a.dispatchId&&!a.taskId&&!a.primaryTaskId&&(a.source==='group-chat'||a.onMain||tree?.main))row.source='自主执行'
+      rows.set(a.id,row)
+      const visible=current&&(!row.child||active||decision(row.state)||['waiting','blocked'].includes(row.state))
+      if(!visible&&!a.projectMember)continue
+      const m=member(botId)
+      if(!visible)continue
+      m.active||=active
+      nodes.set(a.id,row)
+    }
+
+    connectTeam({agents,canonical,rows,nodes,member,recorded,project})
+    describeTeam({agents,nodes,members,appointments,lead})
+    for(const stage of stages.values()){
+      const ids=stageOwners.get(stage.id)||new Set()
+      for(const k of [s.itemOwners?.[stage.id],stage.botId])if(id(k))ids.add(k)
+      const [botId]=ids
+      if(ids.size>1){project.partial=true;continue}
+      if(botId&&names.get(botId))byStage.set(stage.id,members.get(botId)||
+        {id:'member:'+botId,botId,name:names.get(botId),role:'',child:false,active:false,source:'',worktreeId:''})
+    }
+    const agent=k=>rows.get(canonical(k))||nodes.get(k)||null
+    return {lead,members:[...members.values()],nodes:[...nodes.values()],partial:project.partial,
+      agent,task:k=>agent(byTask.get(k)),stage:k=>byStage.get(k)||null,
+      occupants:k=>k?[...nodes.values()].filter(n=>n.active&&!n.memberOnly&&n.worktreeId===k):[]}
+  }
+
+  function teamSessions(records,project,now){
+    const agents=index(records,project,'agent')
+    const sessions=new Map(),aliases=new Map()
+    // Different panes may describe the same session. Inconsistent evidence cannot
+    // identify the executor, even if both panes happen to have the same display name.
+    for(const a of agents.values()){
+      const token=execution(a)
+      if(!token)continue
+      const prev=sessions.get(token)
+      if(!prev){sessions.set(token,a);continue}
+      aliases.set(a.id,prev.id)
+      if(['botId','ownerId','parent','issuedBy','workspace','state','historyOnly','ownerSource'].some(k=>prev[k]!==a[k])){
+        agents.set(prev.id,{...prev,ownerSource:'归属冲突'})
+        project.partial=true
+      }
+    }
+    const canonical=k=>aliases.get(k)||k
+    for(const [k,a] of agents){
+      if(aliases.has(k))agents.delete(k)
+      else if(aliases.has(a.parent))agents.set(k,{...a,parent:canonical(a.parent)})
+    }
+    for(const [k,a] of agents){
+      if(!a.nativeChild)continue
+      const p=agents.get(a.parent)
+      if(!p||p.historyOnly||p.activityUnknown||p.interrupted||ended(p)||stale(p,now)||completed(p.state)){
+        agents.delete(k)
+        project.partial=true
+      }
+    }
+    const owner=agentOwners(agents,[])
+    return {agents,canonical,owner}
+  }
+
+  function teamJobs({tasks,stages,agents,canonical,owner,agentItems}){
+    const jobs=new Map(),byTask=new Map()
+    for(const t of tasks.values()){
+      if(!t.agentId||t.agentLinkInferred||t.agentLinkSource!=='id'||t.verifiedAgent===false)continue
+      const agentId=canonical(t.agentId),a=agents.get(agentId)
+      if(!a||t.space&&a.workspace&&t.space!==a.workspace||a.taskId&&a.taskId!==t.id||
+        a.dispatchId&&t.current&&a.dispatchId!==t.current)continue
+      byTask.set(t.id,agentId)
+      if(t.historical||!running(t.status)&&!decision(t.status)&&!['blocked','waiting'].includes(t.status))continue
+      if(!jobs.has(agentId)||a.primaryTaskId===t.id)jobs.set(agentId,t)
+    }
+    const stageOwners=new Map()
+    for(const [k,ids] of Object.entries(agentItems||{})){
+      const a=agents.get(canonical(k))
+      if(!a)continue
+      for(const stageId of list(ids)){
+        const botId=owner(a)
+        if(!stageOwners.has(stageId))stageOwners.set(stageId,new Set())
+        stageOwners.get(stageId).add(botId)
+        const stage=stages.get(stageId)
+        if(!jobs.has(a.id)&&stage&&running(stage.state))jobs.set(a.id,{name:stage.name})
+      }
+    }
+    return {jobs,byTask,stageOwners}
+  }
+
+  function connectTeam({agents,canonical,rows,nodes,member,recorded,project}){
+    for(const [k,row] of rows){
+      const a=agents.get(k)
+      const parentId=canonical(a.issuedBy||a.parent)
+      const parent=rows.get(parentId)
+      if(parentId&&parentId!==k&&(!a.issuedBy||!a.parent||canonical(a.parent)===parentId)&&
+        (!a.issuerBotId||!parent||parent.botId===a.issuerBotId)){
+        if(parent&&nodes.has(parentId))row.parent=parentId
+        // A creator outside the visible roster proves exactly one dispatch. It
+        // does not confer live status or enroll other conversations in that room.
+        else if(nodes.has(k)&&a.issuedBy&&a.issuerBotId&&(parent||!recorded.has(parentId))){
+          const issuer=member(a.issuerBotId)
+          if(!issuer)continue
+          if(!nodes.has(parentId))nodes.set(parentId,{...issuer,id:parentId,active:false,issuerOnly:true})
+          row.parent=parentId
+        }
+      }
+    }
+    for(const row of nodes.values()){
+      const seen=new Set([row.id])
+      let p=nodes.get(row.parent)
+      while(p){
+        if(seen.has(p.id)){row.parent='';project.partial=true;break}
+        seen.add(p.id)
+        p=nodes.get(p.parent)
+      }
+    }
+  }
+
+  function describeTeam({agents,nodes,members,appointments,lead}){
+    const representatives=new Map()
+    for(const row of nodes.values()){
+      const a=agents.get(row.id),parent=nodes.get(row.parent)
+      if(!parent)row.parent=''
+      if(row.child&&a.nativeChild)row.source='子智能体'
+      else if(row.child&&parent){
+        if(a.issuedBy&&parent.botId===lead?.botId&&row.botId!==lead.botId){
+          row.source='总控派发'
+          row.child=false
+          row.name=row.botName
+        }else if(a.issuedBy&&(parent.parent||agents.get(parent.id)?.issuedBy))row.source='二级分派'
+        else if(!a.issuedBy||row.botId===parent.botId)row.source='子智能体'
+      }
+      const prev=representatives.get(row.botId)
+      if(!prev||row.active&&!prev.active||row.active===prev.active&&prev.child&&!row.child)representatives.set(row.botId,row)
+    }
+    for(const m of members.values()){
+      const own=representatives.get(m.botId)
+      m.role=appointments.get(m.botId)||own?.role||''
+      if(own){
+        m.id=own.id
+        m.source=own.source
+        m.worktreeId=own.worktreeId
+      }else nodes.set(m.id,m)
+    }
+  }
+
+  const ended=a=>a.mainOutcome==='failure'||['failed','failure','error','interrupted','cancelled','canceled','exited'].includes(a.state)
+  function assignmentLabel(value){
+    const role=id(value)
+    if(!role||role==='unknown'||role.length>50||/[\\/\r\n]/.test(role))return ''
+    const labels={worker:'执行',reviewer:'复核',coordinator:'协调',verifier:'验证'}
+    return '本次 · '+(Object.hasOwn(labels,role)?labels[role]:role)
+  }
+
+  host.BoardData=Object.freeze({load,build,team})
 })(globalThis)

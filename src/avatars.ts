@@ -24,7 +24,7 @@ export function createAvatarReader(homes:string[],root=join(homedir(),'.orca','b
       if(!matches.length)return {reason:incomplete?'config':'home'}
       if(matches.length>1)return {reason:'ambiguous'}
       const {dir,avatar}=matches[0]
-      if(!avatar)return {reason:'default'}
+      if(avatar==null||avatar==='')return {reason:'default'}
       if(typeof avatar!=='string'||!/^upload:[0-9a-f]{16}$/.test(avatar))return {reason:'source'}
       const revision=avatar.slice(7)
       if(part&&version!==revision)return {reason:'changed'}
