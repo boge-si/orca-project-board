@@ -6,6 +6,8 @@ const {join,resolve}=require('node:path')
 const {pathToFileURL}=require('node:url')
 const assert=require('node:assert/strict')
 const [out,...refs]=process.argv.slice(2)
+const ended=refs[0]==='--ended'
+if(ended)refs.shift()
 if(!out||!refs.length)throw Error('Specify results directory and commit(s), candidate last')
 const git=(...args)=>execFileSync('git',args,{encoding:'utf8'})
 const root=mkdtempSync(resolve('dist','owners-'))
@@ -64,15 +66,46 @@ async function snapshot(version,native,negative){
   return {rows,snapshot:{...board,project:f.project,usage:[],layout:{groups:[],order:[]},stages:[],alerts:[],shared:false,linkRevision:0}}
 }
 
-async function exercise(browser,version,native,negative,candidate){
-  const {rows,snapshot:board}=await snapshot(version,native,negative)
-  const scenario=negative?'exceptions':native?'native':'executions'
+async function finishedSnapshot(version,id){
+  const f=previewFixture({id,size:4,count:0,unlinked:0,tasks:16,completed:16})
+  const calls=[]
+  const cliFn=(...args)=>{
+    if(args[1]==='dispatch-show')calls.push(args.at(-1))
+    return f.cliFn(...args)
+  }
+  const board=await version.collect(f.project,{cliFn,links:{keys:[]}})
+  assert.equal(board.agents.length,17)
+  assert.equal(board.tasks.length,16)
+  assert.equal(board.parents.length,0)
+  assert.equal(new Set(board.agents.map(a=>a.id)).size,17)
+  assert.equal(new Set(board.agents.map(a=>a.session)).size,17)
+  const rows=f.expected.map(({session,bot},i)=>{
+    const a=board.agents.find(a=>a.session===session)
+    assert.ok(a&&!a.parent&&!a.botId&&!a.historyOnly&&a.state==='done')
+    const intended=bot===null?null:'ABCD'[bot]
+    return {ordinal:i+1,id:a.id,intended,expected:id==='ended'?intended:null,own:false,unique:true,
+      input:bot===null?'无关对照':id==='ended'?'已释放 · 仅历史派发':id==='unproven'?'缺发起会话':'执行会话与窗格冲突',
+      parentEvidence:a.ownerSource||null,observations:[]}
+  })
+  return {rows,lookups:calls.length,snapshot:{...board,project:f.project,usage:[],layout:{groups:[],order:[]},stages:[],alerts:[],shared:false,linkRevision:0}}
+}
+
+async function exercise(browser,version,native,negative,candidate,mode){
+  const read=()=>mode?finishedSnapshot(version,mode):snapshot(version,native,negative)
+  const {rows,snapshot:board,lookups}=await read()
+  const scenario=mode||(negative?'exceptions':native?'native':'executions')
   const label=version.commit.slice(0,7)+'-'+scenario
   const p=await browser.newPage({viewport:{width:1180,height:950},locale:'zh-CN',colorScheme:'light'})
   p.setDefaultTimeout(4000)
   const errors=[]
   p.on('pageerror',e=>errors.push(e.message))
   await p.route(/^https?:/,r=>{errors.push('Network');return r.abort()})
+  const reads=[lookups]
+  await p.exposeFunction('readAgain',async()=>{
+    const fresh=await read()
+    reads.push(fresh.lookups)
+    return fresh.snapshot
+  })
   await p.addInitScript(board=>{
     const colors=['#00735c','#225ac3','#8431a6','#a54c16']
     const images=board.bots.map((b,i)=>{
@@ -89,7 +122,7 @@ async function exercise(browser,version,native,negative,candidate){
     window.generations=0
     window.orca={storage:{get:async()=>null,set:async()=>{}},plugin:{request:async(method,args)=>{
       if(method==='projects')return {projects:[board.project],focused:board.project.id}
-      if(method==='board'){window.generations++;return structuredClone(board)}
+      if(method==='board'){return ++window.generations===1?structuredClone(board):window.readAgain()}
       if(method==='avatar')return images[board.bots.findIndex(b=>b.id===args.botId)]||null
       throw Error('unexpected request')
     }}}
@@ -112,10 +145,24 @@ async function exercise(browser,version,native,negative,candidate){
     await p.waitForSelector('nav [data-id=agent]')
     await p.click('nav [data-id=agent]')
     await p.waitForSelector('#agentBody')
-    const info=await p.evaluate(ids=>ids.map(id=>{
+    const counts=[]
+    async function checkCounts(){
+      if(!mode)return
+      const stats=await p.evaluate(()=>{
+        const all=[...dedupedAgents().values()]
+        return {visible:all.length,ended:all.filter(a=>good(a.state)).length,running:all.filter(isLiveAgent).length,
+          parents:all.filter(a=>a.parent).length,matchedTasks:data.tasks.filter(t=>t.agentLinkSource==='id').length}
+      })
+      assert.deepEqual([stats.visible,stats.ended,stats.running,stats.parents],[17,17,0,0])
+      if(candidate&&mode==='ended')assert.equal(stats.matchedTasks,16)
+      counts.push(stats)
+    }
+    const identify=()=>p.evaluate(ids=>ids.map(id=>{
       const a=agentById(id),o=agentOwner(a)
       return {actual:o.bot?'ABCD'[data.bots.indexOf(o.bot)]:null,evidence:o.bot?o.role:'无可用身份'}
     }),rows.map(r=>r.id))
+    const info=await identify()
+    await checkCounts()
     rows.forEach((r,i)=>Object.assign(r,info[i]))
     for(const view of ['tree','graph','cards']){
       await p.click('[data-op=agent-view][data-id='+view+']')
@@ -130,7 +177,9 @@ async function exercise(browser,version,native,negative,candidate){
             const el=hits[0]
             const selector=el.dataset.graphNode?'[data-graph-node="'+el.dataset.graphNode+'"]':
               (list.classList.contains('members')?'.members ':'#agentBody ')+'[data-agent-id="'+id+'"]'+(el.matches('article')?' .agent-card-main':'')
-            return {selector,image:window.identifyImage(el)}
+            const image=window.identifyImage(el)
+            if(!image&&!el.dataset.graphNode&&!el.querySelector('.stamp svg'))throw Error('missing fallback')
+            return {selector,image,...(!image?{fallback:el.querySelector('.stamp svg')?'icon':'no image'}:{})}
           })
         },rows.map(r=>r.id))
       }
@@ -158,11 +207,14 @@ async function exercise(browser,version,native,negative,candidate){
       await p.click('#refresh')
       await p.waitForFunction(gen=>window.generations>gen&&!refreshing,generation)
       const after=await inspect()
+      const refreshed=await identify()
+      assert.deepEqual(refreshed,info)
+      await checkCounts()
       await p.evaluate(()=>scrollTo(0,0))
       await p.screenshot({path:join(out,label+'-'+view+'.png')})
       const finalDetails=await details(after,true)
       for(const [i,row] of rows.entries()){
-        row.observations.push({view,before:before[i].image,after:after[i].image,detailBefore:firstDetails[i],detail:finalDetails[i]})
+        row.observations.push({view,...(mode?{refreshedOwner:refreshed[i].actual,fallback:after[i].fallback}:{}),before:before[i].image,after:after[i].image,detailBefore:firstDetails[i],detail:finalDetails[i]})
         if(candidate){
           assert.equal(row.actual,row.expected,label+' identity '+i)
           assert.equal(before[i].image,row.expected,label+' list '+i)
@@ -173,7 +225,13 @@ async function exercise(browser,version,native,negative,candidate){
       }
     }
     assert.deepEqual(errors,[])
-    const report={commit:version.commit,scenario,unique:rows.length,identityMatches:rows.filter(r=>r.expected===r.actual).length,
+    if(mode){
+      assert.equal(reads.length,4)
+      if(candidate)assert.deepEqual(reads,[16,16,16,16])
+    }
+    const report={commit:version.commit,scenario,...(mode?{counts,reads,targets:16,
+      targetMatches:rows.slice(0,16).filter(r=>r.expected===r.actual).length,
+      wrong:rows.filter(r=>r.actual&&r.actual!==r.expected).length,control:rows[16].actual}:{}),unique:rows.length,identityMatches:rows.filter(r=>r.expected===r.actual).length,
       imageMatches:rows.filter(r=>r.observations.every(o=>[o.before,o.after,o.detailBefore,o.detail].every(v=>v===r.expected))).length,
       groups:[...'ABCD'].map(b=>rows.filter(r=>r.actual===b).length),rows:rows.map(({id,...row})=>row)}
     writeFileSync(join(out,label+'.json'),JSON.stringify(report,null,2))
@@ -193,6 +251,10 @@ async function run(){
   try{
     for(const ref of refs){
       const version=await extract(ref),candidate=ref===refs.at(-1)
+      if(ended){
+        for(const mode of ['ended','unproven','disputed'])await exercise(browser,version,false,false,candidate,mode)
+        continue
+      }
       for(const native of [false,true])await exercise(browser,version,native,false,candidate)
       if(candidate)await exercise(browser,version,true,true,true)
     }

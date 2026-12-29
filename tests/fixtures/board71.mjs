@@ -124,6 +124,41 @@ export function previewFixture(options){
     state.layout={groups:state.taskNames.map((name,i)=>({id:'local-'+i,name,due:'',tasks:['t'+i],completed:i<4,accepted:i<3})),order:[]}
     for(const i of [3,4])tree.agents.push({paneKey:'review-'+i,orcaSessionId:'review-session-'+i,agentType:'codex',
       displayName:bots[i-3].name,botId:bots[i-3].id,parentPaneKey:i===4?'review-3':'',state:i===3?'idle':'waiting',taskId:'t'+i,updatedAt:Date.now()})
+  }else if(['ended','unproven','disputed'].includes(project.id)){
+    const mode=project.id
+    project.name='模拟 · '+({ended:'已结束的独立执行',unproven:'已结束 · 缺少证据',disputed:'已结束 · 来源冲突'})[mode]
+    project.remote=''
+    tree.displayName='My Workspace'
+    delete tree.botOwner
+    state.worktrees[1].agents=[]
+    bots.forEach((b,i)=>{
+      b.name='成员 '+'ABCD'[i]
+      chats[i].closed=true
+    })
+    // No live parent, terminal handle, task ID or Bot on the execution. The sole join is in dispatch-show.
+    const owners=[2,0,3,2,1,3,0,1,3,1,2,0,1,2,0,3]
+    f.expected=[]
+    state.details=[]
+    for(const [i,bot] of [...owners,null].entries()){
+      const row={paneKey:'anon-pane-'+i,orcaSessionId:'anon-session-'+i,agentType:'codex',
+        displayName:'执行 '+String(i+1).padStart(2,'0'),state:'done',updatedAt:f.root.updatedAt}
+      tree.agents.push(row)
+      f.expected.push({session:row.orcaSessionId,bot})
+      if(bot===null)continue
+      const w=workers[i]
+      Object.assign(w,{terminalState:'released',workerState:'settled',dispatchStatus:'settled',
+        projection:{workspace:{id:tree.worktreeId},host:{kind:'local'},outcome:'success'}})
+      const detail={task_id:w.taskId,id:w.dispatchId,run_id:w.runId,assignee_orca_session_id:row.orcaSessionId,
+        assignee_pane_key:'retired-pane-'+i,creator_orca_session_id:chats[bot].id}
+      if(mode==='unproven')delete detail.creator_orca_session_id
+      if(mode==='disputed')detail.assignee_pane_key='anon-pane-'+((i+1)%owners.length)
+      state.details.push(detail)
+    }
+    // Independent permutations make ordinal, task order and list position unusable as evidence.
+    tree.agents=[8,2,11,4,16,13,7,3,12,0,15,1,14,6,10,9,5].map(i=>tree.agents[i])
+    state.agentRows=tree.agents.map(a=>({...a,worktreeId:tree.worktreeId})).reverse()
+    state.details.reverse()
+    workers.push(...workers.splice(0,5))
   }else if(['dispatch','executions','native'].includes(project.id)){
     const native=project.id==='native',original=project.id==='dispatch'
     project.name=original?'模拟 · 跨会话派发':native?'模拟 · 派发后的原生子级':'模拟 · 无直接身份的执行会话'

@@ -1,14 +1,17 @@
-import type {Agent,Assignment,Space} from './core.ts'
+import {isCompletedStatus,type Agent,type Assignment,type Space} from './core.ts'
 import {groupSession} from './sources.ts'
 import type {Row,parallel} from './reader.ts'
 
 type Input={
   spaces:Space[];agents:Row[];local:Row[];owners:Map<string,string>
-  dispatch:Assignment[];liveDispatches:Set<string>;incomplete:boolean
+  dispatch:Assignment[];liveDispatches:Set<string>;dispatchConflicts:Set<string>;incomplete:boolean
   cliFn:(...args:string[])=>Promise<Row>;parallel:typeof parallel
 }
 const id=(value:unknown)=>typeof value==='string'?value.trim():''
 const unique=(values:string[])=>[...new Set(values.filter(Boolean))]
+
+export const endedExecution=(state:string)=>isCompletedStatus(state)||
+  ['failed','stopped','interrupted','cancelled','canceled'].includes(state)
 
 // A pane is a host-local alias. Session identity survives a pane change, but it cannot
 // reconcile contradictory owners, workspace assignments or different projects.
@@ -68,6 +71,12 @@ function indexSessions(input:Input){
     const parent=id(row.parentPaneKey)
     if(differentParents(parent,a.parent))unsafe.add(a.id)
     a.parent||=parent
+    for(const key of ['taskId','dispatchId'] as const){
+      const value=id(row[key])
+      if(!value)continue
+      if(a[key]&&a[key]!==value)unsafe.add(a.id)
+      else a[key]=value
+    }
     if(bot||owner){
       if(a.botId&&a.botId!==(bot||owner))unsafe.add(a.id)
       a.botId||=bot||owner
@@ -91,31 +100,49 @@ export async function traceOwners(input:Input){
   const agents=spaces.flatMap(s=>s.agents)
   const creators=new Map<Agent,Set<string>>()
   const sessionOf=(key:string)=>groupPanes.get(key)||key
-  const active=dispatch.filter(d=>d.id&&agents.some(a=>a.workspace===d.space&&!a.botId&&(
-    liveDispatches.has(d.id)||a.dispatchId===d.id||a.taskId===d.task||a.session&&a.session===d.sessionId)))
-  if(!input.incomplete)await parallel(active,async d=>{
+  // A released terminal does not invalidate a dispatch. The list may expose only task/run
+  // and workspace. Read at most once per task, and never search another workspace by path.
+  const history=new Set(agents.filter(a=>!a.botId&&a.session&&endedExecution(a.state)).map(a=>a.workspace))
+  const byTask=new Map<string,Assignment[]>()
+  for(const d of dispatch){
+    if(!byTask.has(d.task))byTask.set(d.task,[])
+    byTask.get(d.task)!.push(d)
+  }
+  function relevant(d:Assignment){
+    return d.id&&(history.has(d.space)||agents.some(a=>!a.botId&&a.workspace===d.space&&(
+      liveDispatches.has(d.id)||a.dispatchId===d.id||a.taskId===d.task||a.session&&a.session===d.sessionId)))
+  }
+  const candidates=[...byTask].filter(([,attempts])=>attempts.some(relevant))
+  if(!input.incomplete)await parallel(candidates,async ([task,attempts])=>{
+    let row:Row
     try{
-      const {dispatch:row}=await cliFn('orchestration','dispatch-show','--task',d.task)
-      if(!row||row.id!==d.id||row.run_id!==d.run||row.task_id!==d.task)return
-      const ids=unique([id(row.assignee_orca_session_id),id(row.assignee_pane_key),d.sessionId||'',d.agentId||''])
-      const matches=new Set(ids.map(k=>aliases.get(k)).filter((a):a is Agent=>!!a))
-      if(matches.size!==1){for(const a of matches)unsafe.add(a.id);return}
-      const [a]=matches
-      const assignee=id(row.assignee_orca_session_id)
-      if(a.workspace!==d.space||unique([a.session,assignee,d.sessionId||'']).length>1||
-        (a.dispatchId&&a.dispatchId!==d.id)||(a.taskId&&a.taskId!==d.task)){
-        unsafe.add(a.id)
-        return
-      }
-      const creator=id(row.creator_orca_session_id),pane=id(row.creator_pane_key)
-      if(creator&&pane&&groupPanes.has(pane)&&sessionOf(pane)!==creator){unsafe.add(a.id);return}
-      if(!d.sessionId&&assignee&&a.session===assignee)d.sessionId=assignee
-      if(a.botId||(!creator&&!pane))return
-      if(!creators.has(a))creators.set(a,new Set())
-      creators.get(a)!.add(creator||pane)
-    }catch{
-      // A missing optional dispatch lookup supplies no evidence. Never infer from a task title.
+      row=(await cliFn('orchestration','dispatch-show','--task',task)).dispatch
+    }catch{return}
+    // dispatch-show is task-scoped. Retries must never borrow another attempt's creator.
+    const d=attempts.find(d=>row&&row.id===d.id&&row.run_id===d.run&&row.task_id===d.task)
+    if(!d||!relevant(d))return
+    const assignee=id(row.assignee_orca_session_id)
+    const ids=unique([assignee,id(row.assignee_pane_key),d.sessionId||'',d.agentId||''])
+    const matches=new Set(ids.map(k=>aliases.get(k)).filter((a):a is Agent=>!!a))
+    const singleAttempt=attempts.every(other=>other.id===d.id)
+    const preciseAlias=(a:Agent)=>a.dispatchId===d.id||(!a.dispatchId&&singleAttempt&&a.taskId===d.task)
+    for(const a of agents)if(a.workspace===d.space&&preciseAlias(a))matches.add(a)
+    if(matches.size!==1){for(const a of matches)unsafe.add(a.id);return}
+    const [a]=matches
+    if(input.dispatchConflicts.has(d.id)||a.workspace!==d.space||unique([a.session,assignee,d.sessionId||'']).length>1||
+      (a.dispatchId&&a.dispatchId!==d.id)||(a.taskId&&a.taskId!==d.task)){
+      unsafe.add(a.id)
+      return
     }
+    const creator=id(row.creator_orca_session_id),pane=id(row.creator_pane_key)
+    if(creator&&pane&&groupPanes.has(pane)&&sessionOf(pane)!==creator){unsafe.add(a.id);return}
+    // Panes can be reused. A historical match needs durable evidence at both ends.
+    const exactSession=a.session&&(a.session===assignee||a.session===d.sessionId)
+    if(endedExecution(a.state)&&(!creator||(!exactSession&&!preciseAlias(a))))return
+    if(!d.sessionId&&assignee&&a.session===assignee)d.sessionId=assignee
+    if(a.botId||(!creator&&!pane))return
+    if(!creators.has(a))creators.set(a,new Set())
+    creators.get(a)!.add(creator||pane)
   },3)
   for(const a of agents){
     if(a.parent&&unsafe.has(a.parent)&&!a.botId)unsafe.add(a.id)

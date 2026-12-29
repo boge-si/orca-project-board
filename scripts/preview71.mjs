@@ -11,6 +11,7 @@ const commit=execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim()
 const empty={size:2,count:0,unlinked:0,tasks:0,completed:0}
 const sampleOptions=[{},{...empty,id:'collaboration',size:6},{...empty,id:'dispatch',size:4,tasks:16},
   {...empty,id:'executions',size:4,tasks:16},{...empty,id:'native',size:4,tasks:4},
+  ...['ended','unproven','disputed'].map(id=>({...empty,id,size:4,tasks:16,completed:16})),
   {...empty,id:'acceptance',tasks:5,completed:4}, {id:'studio',room:true,size:4,count:9,unlinked:3,tasks:8,completed:4},
   {id:'practice',...empty},{id:'ambiguous',...empty},{id:'blank',...empty},{id:'mixed',room:true,size:3,count:5,unlinked:4,tasks:4,completed:1}]
 // Node's synchronous SHA-256 is unavailable in a browser. Precompute the synthetic inputs only.
@@ -63,7 +64,7 @@ const adapter=await build({stdin:{contents:`
   }
   const projects=samples.map(s=>s.project)
   const avatars=new Map()
-  for(const sample of samples.filter(s=>['collaboration','dispatch','native','executions','acceptance'].includes(s.project.id))){
+  for(const sample of samples.filter(s=>['collaboration','dispatch','native','executions','acceptance','ended','unproven','disputed'].includes(s.project.id))){
     sample.bots.forEach((b,i)=>{
       const canvas=document.createElement('canvas')
       canvas.width=canvas.height=96
@@ -77,6 +78,11 @@ const adapter=await build({stdin:{contents:`
       ctx.fillStyle='#112538'
       ctx.beginPath();ctx.roundRect(21,33,54,34,15);ctx.fill()
       ctx.fillStyle='#ffffff';ctx.fillRect(34,43,6,12);ctx.fillRect(56,43,6,12)
+      if(sample.expected){
+        ctx.fillStyle=color;ctx.fillRect(0,0,96,96)
+        ctx.fillStyle='#fff';ctx.font='bold 60px sans-serif';ctx.textAlign='center'
+        ctx.fillText('ABCD'[i],48,69)
+      }
       avatars.set(b.id,canvas.toDataURL())
     })
   }
