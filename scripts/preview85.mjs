@@ -7,19 +7,22 @@ import {build} from 'esbuild'
 import {inlinePanel} from './panel-assets.mjs'
 import {previewFixture} from '../tests/fixtures/board71.mjs'
 import {fixture as branchFixture} from '../tests/fixtures/board85-branches.mjs'
+import {combined} from '../tests/fixtures/board85-team.mjs'
 import {panelSnapshot,readStoredLayout} from '../src/worker.ts'
 import {readBranches,branchCounts} from '../src/board85-branches.ts'
+import {collect} from '../src/reader.ts'
+import '../board-data.js'
 
 const dest=resolve(process.argv[2]||'dist/preview85')
 const commit=execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim()
 const now=new Date()
-const rows=[]
-for(const [id,size,tasks,completed] of [
-  ['collaboration',6,0,0],['dispatch',4,16,0],['native',4,4,0],['acceptance',2,5,4],['blank',2,0,0]
-])rows.push(await sample(id,size,tasks,completed))
+const rows=await teamwork()
+rows.splice(1,0,await sample('acceptance',2,5,4),await sample('native',4,4,0))
+rows.push(await unavailable())
 
 const input=JSON.stringify(rows)
-assert.doesNotMatch(input,/PRIVATE|DO_NOT_USE|secret-pane|bot-group-member-|exec-\d+|::|\/sample\/|\b[a-z]:[\\/]|请确认上线时段/i)
+assert.doesNotMatch(input,/PRIVATE|SECRET85_|DO_NOT_USE|secret-pane|bot-group-member-|exec-\d+|::|\/sample\/|\b[a-z]:[\\/]|请确认上线时段/i)
+assert.doesNotMatch(input,/"(?:result|question|detail|outcome|prompt|path|dirtyFiles)"\s*:/)
 const boot=await build({
   stdin:{resolveDir:process.cwd(),contents:`
     import {makeStages,readLayout,stampGroups} from './src/core.ts'
@@ -27,6 +30,7 @@ const boot=await build({
     const rows=${input}
     const avatars=new Map()
     function avatar({botId,known}){
+      if(botId==='outside')return {reason:'default'}
       if(!avatars.has(botId)){
         const canvas=document.createElement('canvas')
         canvas.width=canvas.height=96
@@ -76,31 +80,63 @@ mkdirSync(dest,{recursive:true})
 writeFileSync(join(dest,'index.html'),html,{flag:'wx'})
 console.log('驾驶舱离线演练',commit,join(dest,'index.html'))
 
+// 走真实的 registerPanels、汇总分段读取和单板入口。Git、gh 与 Orca 只接匿名内存数据。
+async function teamwork(){
+  const {input,gitReads,f}=combined()
+  input.repos[0].displayName='协作工作台'
+  input.repos[1].displayName='品牌手册'
+  const names=['青松','晴川','墨竹','小满','麦穗']
+  input.bots.forEach((bot,i)=>{bot.name=names[i]})
+  const catalog=await input.api('projects')
+  const all=await BoardData.load(input.api)
+  assert.deepEqual([gitReads.length,f.calls.length],[0,0])
+  const rows=[]
+  for(const p of catalog.projects){
+    const summary=all.projects.find(row=>row.projectId===p.id)
+    const board=await input.api('board',{id:p.id})
+    assert.deepEqual(p,board.project)
+    if(p.id===input.project){
+      assert.deepEqual(board.branches.trees.map(t=>t.action),['main','merge','clean','active','review','review'])
+      // 仅给这一组匿名演练显式任命，正式宿主缺少项目任命时不做推断。
+      const roles=['统筹范围与验收','页面实现','质量复核','需求梳理']
+      const appointments=input.bots.slice(0,roles.length).map((b,i)=>({projectId:p.id,botId:b.id,role:roles[i],lead:i===0}))
+      board.projectAppointments=summary.snapshot.projectAppointments=appointments
+      assert.equal(BoardData.team(board).lead?.botId,appointments[0].botId)
+      assert.equal(BoardData.team(summary.snapshot).lead?.botId,appointments[0].botId)
+    }else assert.equal(BoardData.team(board).lead,null)
+    rows.push({board,summary})
+  }
+  return rows
+}
+
 async function sample(id,size,tasks,completed){
   const source=previewFixture({id,size,tasks,completed,count:0,unlinked:0})
+  source.project.name=id==='acceptance'?'版本验收':'并行联调'
+  if(id==='acceptance')source.state.gates[0].state='resolved'
   if(source.state.layout)await source.organize({layout:source.state.layout,expectedRevision:0})
   // 先按普通文件夹走匿名 CLI。Git 数据只允许由分支样例的内存 runner 生成。
   assert.equal(source.project.kind,'folder')
   const raw=await source.board()
-  if(id==='collaboration'){
-    const roles=['安排交付与验收','实现界面','交互设计','校对需求','验证功能']
-    raw.projectAppointments=source.bots.slice(0,roles.length).map((b,i)=>({projectId:id,botId:b.id,role:roles[i],lead:i===0}))
-  }
+  if(raw.tasks.length)raw.tasks[0].result='PRIVATE_RESULT'
   const stored=await readStoredLayout(source.storage,id)
   let project=source.project
-  if(id!=='blank'){
+  if(id==='native'){
     const f=branchFixture(6,id)
     assert.equal(typeof f.run,'function')
-    if(id==='native')f.options.offline=true
+    f.options.offline=true
     project={...f.project,id,name:source.project.name}
     const original=source.tree.worktreeId,target=f.board.trees[3].id
     raw.trees=f.board.trees
+    // 离线只影响远端。这组样例已由内存适配器提供全部本地 Git 观测。
+    raw.modules.git={...f.board.modules.git,updatedAt:+now}
     for(const a of raw.agents)if(a.workspace===original)a.workspace=target
     for(const task of raw.tasks){
       if(task.space===original)task.space=target
       for(const attempt of task.attempts)if(attempt.space===original)attempt.space=target
     }
     raw.branches=await readBranches(project,raw,f.run)
+    assert.equal(raw.branches.online,false)
+    assert.equal(raw.branches.trees.length,6)
   }
   const branchSummary=branchCounts(project,raw)
   const board={...panelSnapshot(project,raw,stored,'',now),shared:false,shareFile:'disabled',
@@ -108,4 +144,24 @@ async function sample(id,size,tasks,completed){
   const snapshot=panelSnapshot(project,raw,stored,'preview',now)
   const summary={projectId:board.project.id,projectName:board.project.name,snapshot,branchSummary,partial:snapshot.partial,error:''}
   return {board,summary}
+}
+
+async function unavailable(){
+  const id='unavailable'
+  const f=branchFixture(6,id)
+  const project={...f.project,name:'归档服务'}
+  const source=previewFixture({id,size:2,tasks:0,count:0,unlinked:0})
+  source.state.worktrees=f.trees.map(t=>({repoId:id,worktreeId:t.id,path:t.path,branch:t.branch,
+    displayName:t.name,isMainWorktree:t.main,status:t.state,liveTerminalCount:t.terminals,agents:[]}))
+  const {cliFn}=source
+  const failed=async()=>{throw Error('PRIVATE_GIT_FAILURE')}
+  const raw=await collect(project,{cliFn,gitFn:failed})
+  assert.equal(raw.modules.git.ok,false)
+  const stored=await readStoredLayout(source.storage,id)
+  const board=panelSnapshot(project,{...raw,branches:await readBranches(project,raw,failed)},stored,'',now)
+  const shallow=await collect(project,{cliFn,gitFn:failed,portfolio:{recordKey:()=>{throw Error('unexpected item')}}})
+  const snapshot=panelSnapshot(project,shallow,stored,'preview',now)
+  const summary={projectId:id,projectName:project.name,snapshot,branchSummary:branchCounts(project,shallow),partial:snapshot.partial,error:''}
+  return {board:{...board,usage:[],shared:false,shareFile:'disabled',historyTruncated:false,
+    workspaceListTruncated:false,linkRevision:0},summary}
 }

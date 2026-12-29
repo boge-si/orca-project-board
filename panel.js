@@ -22,7 +22,7 @@ const symbols = {
   report:'M6 3h8l5 5v13H5V3zm8 0v5h5M9 12h6m-6 4h5',
   settings:'M4 7h9m4 0h3M4 17h3m4 0h9M17 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0M11 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0'
 }
-const icon = key => '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="'+symbols[key]+'"/></svg>'
+const icon = key => '<svg class="ck-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="'+symbols[key]+'"/></svg>'
 const labels = {working:'工作中',dispatched:'已派发',blocked:'阻塞',waiting:'等待中',needs_you:'待你处理',
   'needs-you':'待你处理',permission:'等待授权',ready:'就绪',pending:'待处理',planned:'计划中',
   active:'活跃',inactive:'闲置',running:'执行中',in_progress:'进行中',done:'已完成',completed:'已完成',
@@ -292,19 +292,34 @@ function loadAvatars(root){
       }
       if(result.version&&!avatarThumbs.has(id)&&avatarThumbs.size>=32)avatarThumbs.delete(avatarThumbs.keys().next().value)
       if(result.version)avatarThumbs.set(id,result)
-      const image=new Image()
-      image.alt=''
-      image.onload=()=>slot.classList.add('loaded')
-      image.onerror=()=>{
-        image.remove()
-        if(!slot.isConnected)return
-        avatarThumbs.delete(id)
-        avatarProblem(slot,'decode')
-      }
-      image.src=result.src
-      slot.querySelector('.ck-face').append(image)
+      displayAvatar(slot,id,result.src)
     })
   }
+}
+function displayAvatar(slot,id,src){
+  const svg=slot.closest('foreignObject')
+  const ns='http://www.w3.org/2000/svg'
+  const image=svg?document.createElementNS(ns,'image'):new Image()
+  const frame=svg?document.createElementNS(ns,'svg'):image
+  frame.classList.add('ck-photo')
+  image.onload=()=>slot.classList.add('loaded')
+  image.onerror=()=>{
+    frame.remove()
+    if(!slot.isConnected)return
+    avatarThumbs.delete(id)
+    avatarProblem(slot,'decode')
+  }
+  if(svg){
+    frame.setAttribute('viewBox','0 0 96 96')
+    image.setAttribute('width','96')
+    image.setAttribute('height','96')
+    image.setAttribute('href',src)
+    frame.append(image)
+  }else{
+    image.alt=''
+    image.src=src
+  }
+  slot.querySelector('.ck-face').append(frame)
 }
 const stageFor=id=>data?.stages.find(s=>s.tasks.includes(id))
 const unassigned=()=>data?data.tasks.filter(t=>!stageFor(t.id)):[]
@@ -818,6 +833,7 @@ function restorePosition(saved){
 }
 function openAgent(id){
   if(sheet.open)closeDetail(true)
+  if(teamState.teamFilter&&team?.agent(id)?.source!==teamState.teamFilter)teamState.teamFilter=''
   teamState.teamSelected=id
   go('agent')
 }
@@ -833,6 +849,12 @@ function teamContext(){
 function agents(){
   if(!team||!window.BoardTeam)return empty('协作组件暂不可用，请刷新后重试。','alert')
   return readingNotes()+BoardTeam.render(teamContext())
+}
+function mountTeam(){
+  // 兼容已有视图切换和焦点定位接口，只使用组件已脱敏的标识。
+  for(const button of view.querySelectorAll('[data-op=team-view]'))button.dataset.act='agent-view'
+  for(const node of view.querySelectorAll('[data-op=team-select]'))node.dataset.agentId=node.dataset.id
+  BoardTeam.afterRender(teamContext())
 }
 function branches(){
   return window.Board85Branches?'<div id="branches"></div>':empty('工作树组件暂不可用，请刷新后重试。','alert')
@@ -853,7 +875,7 @@ function render(position=capturePosition()){
   else if(data){
     view.innerHTML=({home,stage:work,task:work,agent:agents,tree:branches})[page]()
     for(const b of view.querySelectorAll('.task-tabs button,.ck-work-tabs button,.chip'))b.setAttribute('aria-pressed',String(b.classList.contains('chosen')))
-    if(page==='agent'&&team)window.BoardTeam?.afterRender?.(teamContext())
+    if(page==='agent'&&team&&window.BoardTeam)mountTeam()
     if(page==='tree'&&el('branches'))mountBranches()
     if(page==='task')updateRows()
   }
@@ -1661,7 +1683,7 @@ el('settings-toggle').innerHTML=icon('settings')
 el('settings-toggle').onclick=()=>{
   el('settings-content').innerHTML=el('settings').open?'':settings()
 }
-el('reports').innerHTML=icon('report')
+el('reports').innerHTML=icon('report')+'<span>报表</span>'
 el('fullscreen').innerHTML=icon('expand')
 el('fullscreen').onclick=()=>presentation?endPresentation():startPresentation()
 document.addEventListener('visibilitychange',refreshCalendar)

@@ -24,13 +24,41 @@
 npm.cmd run check
 npm.cmd test
 npm.cmd run test:mcp
+npm.cmd run test:panel
 node --test tests/board81-data*.test.mjs tests/board81-report*.test.mjs tests/board81-ui-dates.test.mjs tests/board85-panel.test.mjs
 npm.cmd run build
 node scripts/preview85.mjs dist/preview85
 node tests/board85-ui.cjs dist/preview85/index.html dist/preview85/shots
+node tests/board85-cockpit.mjs dist/preview85/index.html dist/preview85/gallery
 ```
 
 安装目录和离线预览的脚本顺序都是 `board-data.js → board-report.js → board-team.js → board85-branches.js → panel.js`。内存桥仅在预览最后的面板脚本前注入。三份样式按公共、协作、分支的顺序加载。构建从 `scripts/panel-assets.mjs` 读取固定清单，检查额外文件。旧预览 71 和基础演练仅作历史对照，不能当作新版附件。
+
+## 从固定提交复建
+
+使用干净的工作树。按[独验说明](../tests/board85-qa/README.md)配置只读设计资料和浏览器环境。下面的两组命令各自从同一个提交导出源码，复制已有本地依赖。用全新的短标签保留每次复跑结果。
+
+```powershell
+$sha = git rev-parse HEAD
+$tag = 'local01'
+node tests/board85-qa/regression.mjs $sha $tag
+node scripts/check85.mjs $sha $tag
+```
+
+- `dist/board85-qa-local01` 是原脚本对照组。保留其 `source/dist/preview/index.html`、各条命令退出码和日志。用 `npm.cmd run test:panel:legacy` 可单独复跑仅加载旧脚本的面板用例，独立保留失败输出。
+- `dist/board85-candidate-local01` 是正式入口候选组。这里的 `source/dist/preview/index.html` 仅由 `preview85.mjs` 生成。汇总中的 `legacy` 字段由原独验脚本命名，实际受测入口以每组的 `regression.json` 为准。面板与 81 号日期测试有交集，不能直接相加作为去重总数。
+
+对两个目录分别设置 `$out`，执行独验说明中的接口、浏览器、附件及汇总命令。V2 不传 `--baseline`。每组 `BOARD85_SOURCE` 指向对应的 `source`，本地临时目录指向同组的 `tmp`。各组分开保留首次失败，不能替换对照组中的旧预览。
+
+只在候选组中打本地包。将目录名换成本轮实际标签，输出到尚不存在的目录。
+
+```powershell
+Push-Location dist/board85-candidate-local01/source
+node scripts/package85.mjs dist/gallery ../delivery
+Pop-Location
+```
+
+打包器逐一比对固定提交、构建目录和解压内容。交付目录中的 `preview85.html` 与受测单文件逐字节相同，`gallery85.html` 内嵌实测截图，`candidate.json` 记录运行文件、截图及三份附件的 SHA-256。模拟时间与批次匿名标识可能随复建变化，核对附件请使用该轮摘要。ZIP 只含插件运行文件，不包含预览、测试、设计资料、依赖或 MCP 下载包。
 
 ## 旧版面板断言对照
 

@@ -34,21 +34,30 @@ function inspect(){
       return n+[.2126,.7152,.0722][i]*(c<=.04045?c/12.92:((c+.055)/1.055)**2.4)
     },0)
   }
-  const backgrounds=new Map()
-  function background(e){
+  const backgrounds=[new Map(),new Map(),new Map()]
+  function background(e,glass=0){
     if(!e)return [255,255,255]
-    if(!backgrounds.has(e))backgrounds.set(e,blend(rgba(getComputedStyle(e).backgroundColor),background(e.parentElement)))
-    return backgrounds.get(e)
+    const cache=backgrounds[glass]
+    if(!cache.has(e)){
+      const below=glass&&e.localName==='header'?Array(3).fill(glass===1?0:255):background(e.parentElement,glass)
+      cache.set(e,blend(rgba(getComputedStyle(e).backgroundColor),below))
+    }
+    return cache.get(e)
   }
   const root=document.documentElement,issues=[],pairs=new Map()
   const desc=e=>e.tagName+'#'+e.id+'.'+(e.getAttribute('class')||'')
-  function contrast(e,pseudo){
+  function contrast(e,pseudo,glass=0){
+    // 磨砂顶栏滚动时可能经过任意表面，补测全黑与全白两端。
+    if(!glass&&e.closest('header')){
+      contrast(e,pseudo,1)
+      contrast(e,pseudo,2)
+    }
     const style=getComputedStyle(e,pseudo)
-    const bg=background(e)
+    const bg=background(e,glass)
     const fg=blend(rgba(style.color),bg,Number(style.opacity))
     const [lo,hi]=[lum(bg),lum(fg)].sort((a,b)=>a-b)
     const ratio=(hi+.05)/(lo+.05)
-    const name=desc(e)+(pseudo||'')
+    const name=desc(e)+(pseudo||'')+['',' over black',' over white'][glass]
     const key=[fg.map(Math.round).join(','),bg.map(Math.round).join(',')].join(' / ')
     if(!pairs.has(key)||pseudo||e.matches('.ck-child'))pairs.set(key,{name,ratio,key})
     if(ratio<4.5)issues.push(['contrast',name,ratio,key])

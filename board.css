@@ -61,7 +61,7 @@ button:hover {background:var(--ck-fill)}
 button:active:not(:disabled) {background:var(--ck-fill-hover)}
 :focus-visible {outline:3px solid var(--accent);outline-offset:-3px}
 button.primary:focus-visible {outline-color:#fff;outline-offset:-5px}
-svg {width:18px;height:18px;flex:none;stroke:currentColor;stroke-width:1.8;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.ck-icon {width:18px;height:18px;flex:none;stroke:currentColor;stroke-width:1.8;fill:none;stroke-linecap:round;stroke-linejoin:round}
 b,strong,h2 {font-weight:600}
 h1,h2 {font-size:1rem;line-height:1.35;letter-spacing:-.01em}
 small,.hint {font-size:.8125rem;color:var(--secondary);font-weight:400}
@@ -70,6 +70,7 @@ small {display:block;line-height:1.5}
 main,#notice,.toolbar {max-width:1280px;width:100%;margin:auto;padding-inline:var(--pad);min-width:0}
 main {padding-top:16px}
 main>*,#branches {min-width:0;max-width:100%}
+#view .board-team button {min-height:44px}
 :where(section),.task-notes {background:var(--surface);border:1px solid var(--line);border-radius:var(--ck-radius-lg);padding:12px var(--inside);min-width:0}
 :where(section+section),.task-notes {margin-top:14px}
 .section-title,.row,.dialog-top,.actions,.find,.warning,.pick {display:flex;align-items:center}
@@ -110,6 +111,8 @@ body>header.tall {position:relative}
 .tools {justify-self:end;grid-column:-2;grid-row:1;position:relative}
 .tools button {border-radius:12px;color:var(--accent);font-weight:550}
 .tools svg {width:20px;height:20px}
+#reports {padding-inline:6px}
+@media(max-width:720px){#reports svg {display:none}}
 #settings-toggle {justify-content:center;border-radius:12px;color:var(--accent);padding:0}
 #settings-toggle::after {content:none}
 #settings-toggle:hover,#settings[open] summary {background:var(--ck-fill)}
@@ -153,9 +156,9 @@ body[data-presentation] .toolbar .tools {grid-row:1;grid-column:2}
 /* 头像框留在文档流中，两个角标分别占据右上和右下。 */
 .ck-avatar {display:inline-grid;position:relative;flex:none;width:var(--ava);height:var(--ava);isolation:isolate;vertical-align:middle}
 .ck-face {display:grid;place-items:center;position:relative;width:100%;height:100%;border-radius:50%;background:var(--muted);color:var(--accent)}
-.ck-face svg {width:64%;height:64%}
-.ck-face img {position:absolute;inset:0;width:100%;height:100%;object-fit:cover;border-radius:50%;background:var(--surface)}
-.ck-avatar:not(.loaded) img,.ck-avatar:is(.loaded,.initial) svg,.ck-avatar:not(.initial) .ck-initial {display:none}
+.ck-face .ck-icon {width:64%;height:64%}
+.ck-avatar .ck-face .ck-photo {position:absolute;inset:0;width:100%;height:100%;object-fit:cover;border-radius:50%;background:var(--surface)}
+.ck-avatar:not(.loaded) .ck-photo,.ck-avatar:is(.loaded,.initial) .ck-icon,.ck-avatar:not(.initial) .ck-initial {display:none}
 .ck-avatar.initial .ck-face {background:var(--avatar-fill,#2158a1);color:#fff;font-weight:650;font-size:calc(var(--ava) * .5);line-height:1}
 .tone-1 {--avatar-fill:#226342}
 .tone-2 {--avatar-fill:#65418a}
@@ -211,6 +214,9 @@ body[data-presentation] .toolbar .tools {grid-row:1;grid-column:2}
 .ck-project-foot b {font-size:.875rem}
 .ck-columns {margin-top:14px;align-items:start}
 .ck-columns section {margin:0}
+.ck-columns .row {flex-wrap:wrap}
+.ck-columns .fill {flex:1 1 5rem}
+.ck-columns .badge {margin-inline-start:auto}
 .ck-roster {grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:8px}
 .ck-roster-item {min-width:0;justify-content:start;background:var(--muted);border-radius:var(--ck-radius-md);padding:12px;text-align:left;gap:12px}
 .ck-range,.ck-work-tabs,.view-toggle {display:flex;padding:3px;gap:2px;background:var(--ck-fill);border-radius:12px;min-width:0;max-width:100%}
@@ -218,7 +224,7 @@ body[data-presentation] .toolbar .tools {grid-row:1;grid-column:2}
 :is(.ck-range,.ck-work-tabs,.view-toggle) :is(.chosen,[aria-pressed=true]) {background:var(--ck-seg-selected);font-weight:600;color:var(--fg)}
 .ck-work-tabs {margin:0 0 12px;width:min(100%,340px)}
 .ck-work-tabs button,.task-tabs button {flex:auto}
-.ck-range button {flex-basis:4.5em}
+.ck-range button {flex:1 1 auto;white-space:nowrap;padding-inline:8px}
 @media (max-width:47rem) {
   .ck-projects,.ck-columns {grid-template-columns:minmax(0,1fr)}
   .ck-metrics {grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
