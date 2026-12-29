@@ -55,6 +55,8 @@ node scripts/check85.mjs $sha $tag
 
 对两个目录分别设置 `$out`，执行独验说明中的接口、浏览器、附件及汇总命令。补跑[迁移与专项用例](../tests/board85-qa/REVISION.md)中的 `evidence.mjs` 和 `migration81.mjs`。V2 不传 `--baseline`。每组 `BOARD85_SOURCE` 指向对应的 `source`，本地临时目录指向同组的 `tmp`。各组分开保留首次失败，不能替换对照组中的旧预览。
 
+在同一浏览器环境中执行 `node --test tests/board85-qa/gates.mjs`。它从原始告警、单板和汇总投影一路核对到首页，覆盖待决、后续处理、混合状态、非决策类阻塞和缺少状态的反例。输入均来自离线样本。
+
 只在候选组中打本地包。将目录名换成本轮实际标签，输出到尚不存在的目录。
 
 ```powershell
