@@ -2,14 +2,16 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {join} from 'node:path'
 import {pathToFileURL} from 'node:url'
-import {bundle,host,input,dispatchInput,appointment,occupancyInput,now,manifest,pixels,sha256,canary,fingerprint} from './host.mjs'
+import {bundle,host,input,dispatchInput,appointment,occupancyInput,now,manifest,pixels,sha256,canary,fingerprint,
+  embeddedPaths,conflictInput,profile} from './host.mjs'
+import {branch,chain,linked,only} from './observations.mjs'
 
 for(const file of ['board-data.js','board-report.js'])await import(pathToFileURL(join(bundle,file)))
 const red=h=>h.request('board',{id:'red'})
 const all=async h=>BoardData.load(h.request,{force:true})
 const metrics=batch=>BoardData.build({...batch,now})
 const project=(batch,id)=>batch.projects.find(p=>p.projectId===id)
-const secret=/SECRET85|bot-group-member-|\/home\/|[A-Z]:[\\/]+Users/i
+const secret=/SECRET85|bot-group-member-|\/home\/|[A-Z]:[\\/]+Users|sid85-|(?:red|blue)::/i
 
 function sample(t,data){
   const h=host(data)
@@ -18,7 +20,7 @@ function sample(t,data){
 }
 
 test('A1 权限、只读 MCP 七工具及汇总，两个项目均不泄露正文、路径或本地里程碑',async t=>{
-  t.diagnostic('inputs '+fingerprint+' / '+manifest.version)
+  t.diagnostic('inputs '+fingerprint+' / '+manifest.version+' / git '+profile)
   assert.deepEqual(manifest.capabilities.map(c=>c.kind).sort(),['agent:read','history:read','storage:own','workspace:read'])
   const h=sample(t),{tools,query}=h.mcp()
   assert.deepEqual(Object.keys(tools).sort(),['get_project_alerts','get_project_overview','list_agents',
@@ -42,23 +44,25 @@ test('A1 权限、只读 MCP 七工具及汇总，两个项目均不泄露正文
   assert.deepEqual(h.writes,[])
 })
 
-function embeddedPaths(){
-  const data=input()
-  const desk=data.trees.find(t=>t.worktreeId==='red::desk')
-  const previous=desk.worktreeId
-  desk.worktreeId='red::C:/Users/SECRET85_USER/repo/desk'
-  for(const w of data.workers)if(w.resource.worktreeId===previous)w.resource.worktreeId=desk.worktreeId
-  return data
+function marks(row,path){
+  if(typeof row==='string')return secret.test(row)?[path]:[]
+  return row&&typeof row==='object'?Object.entries(row).flatMap(([k,v])=>marks(v,path+'.'+k)):[]
 }
 
 for(const op of ['projects','board','portfolio'])test('A2 '+op+' 面板传输不带私有路径、聊天和短结果全文，含嵌入绝对路径的工作树 ID',async t=>{
   const h=sample(t,embeddedPaths())
   const row=op==='portfolio'?await all(h):await h.request(op,{id:'red'})
-  if(op==='board')assert.equal(row.tasks.length,4)
+  if(op==='board'){
+    assert.equal(row.tasks.length,4)
+    assert.equal(branch(row,'topic/dust').changes,1)
+    assert.equal(row.branches.summary.total,null,'路径冲突不能推定清单完整')
+    assert.ok(!row.branches.trees.some(w=>w.branch==='topic/layout'))
+  }
   else assert.equal(row.projects.length,2)
   const json=JSON.stringify(row)
   const matches=[...new Set(json.match(/SECRET85_[A-Z]+/g)||[])]
-  t.diagnostic('canaries '+JSON.stringify(matches))
+  t.diagnostic('canaries '+JSON.stringify(matches)+' at '+JSON.stringify(marks(row,op)))
+  if(op==='board')assert.ok(!secret.test(JSON.stringify(branch(row,'topic/dust'))),'topic/dust leaked '+matches.join(', '))
   assert.ok(!secret.test(json),op+' leaked '+matches.join(', '))
 })
 
@@ -97,11 +101,16 @@ for(const reverse of [false,true])test('B1 同号任务跨项目隔离、重派�
   assert.deepEqual(board.tasks.map(x=>x.name),['红杉昨夜','红杉零点','红杉布局','红杉复验'])
   assert.deepEqual(m.details.decisions.map(x=>[x.projectId,x.title]),[['red','红杉布局']])
   assert.deepEqual(m.details.blocked.map(x=>[x.projectId,x.title]),[['blue','海蓝阻塞']])
-  const first=board.agents.filter(x=>x.name==='布局执行')
-  assert.equal(first.length,1)
-  assert.equal(board.agents.find(x=>x.id===first[0].parent).botId,'bot85-a')
-  assert.equal(board.agents.find(x=>x.name==='复验执行').parent,first[0].id)
-  assert.equal(board.agents.filter(x=>x.parent===first[0].id).length,2)
+  const {root,first,last}=chain(board)
+  assert.equal(first.parent,root.id)
+  assert.equal(last.parent,first.id)
+  assert.equal(board.agents.filter(x=>x.parent===first.id).length,2)
+  assert.equal(board.agents.filter(x=>x.primaryTaskId==='same').length,1)
+  assert.deepEqual(chain(project(batch,'red').snapshot).first.id,first.id)
+  assert.deepEqual(chain(await red(h)),chain(board))
+  const peer=project(batch,'blue').snapshot
+  assert.notEqual(peer.tasks.find(x=>x.id==='same').agentId,first.id)
+  assert.ok(!peer.agents.some(x=>[root.id,first.id,last.id].includes(x.id)))
   assert.deepEqual(a.details.children.map(x=>x.botId).sort(),['bot85-b','bot85-b','bot85-c'])
   assert.equal(a.details.workingBots.some(x=>['bot85-d','bot85-f'].includes(x.botId)),false)
   assert.deepEqual(h.writes,[])
@@ -122,18 +131,30 @@ test('B2 强刷消除已办决策，阻塞仍保留。失败后可重读，不�
 })
 
 test('B3 同名、无归属、直接 ID 冲突、子层冲突均不得借用同组头像或项目归属',async t=>{
-  const d=input(),lab=d.trees.find(w=>w.displayName==='lab')
-  lab.agents.push({paneKey:'unknown',agentType:'codex',displayName:'白桦',state:'working',updatedAt:now-20},
-    {paneKey:'conflict',botId:'bot85-c',botOwner:{botId:'bot85-b'},state:'working',updatedAt:now-10},
-    {paneKey:'conflict-child',parentPaneKey:'conflict',agentType:'codex',state:'running',updatedAt:now})
-  const h=sample(t,d),m=metrics(await all(h)),a=project(m,'red')
+  const h=sample(t,conflictInput()),batch=await all(h),a=project(metrics(batch),'red')
+  const b=await red(h),team=BoardData.team(b,now)
   assert.equal(a.partial,true)
-  for(const id of ['unknown','conflict','conflict-child']){
-    const evidence=[...a.details.main,...a.details.children].find(n=>n.id===id)
-    assert.ok(evidence,'保留未归属执行观测 '+id)
-    assert.ok(!evidence.botId,id+' 误配 Bot')
+  const [twin,conflict,child]=[20,10,0].map(ms=>only(b.agents,n=>n.updated===now-ms,'唯一时间 '+ms))
+  assert.equal(child.parent,conflict.id)
+  assert.deepEqual([conflict.ownerSource,child.ownerSource],['归属冲突','归属冲突'])
+  const lab=branch(b,'topic/check')
+  for(const node of [twin,conflict,child]){
+    assert.equal(node.workspace,lab.id)
+    const evidence=only([...a.details.main,...a.details.children],n=>n.id===node.id,'保留未归属执行观测')
+    assert.ok(!evidence.botId&&!team.agent(node.id)?.botId,'冲突或无归属误配 Bot')
+    assert.ok(!team.nodes.some(n=>n.id===node.id&&n.botId))
   }
+  assert.deepEqual(lab.occupation.current.map(n=>n.botId),['bot85-c'],'只显示有明确执行关系的复验')
+  assert.equal(team.task('check').botId,'bot85-c')
   assert.equal(a.summary.workingBots,4)
+  const ids=new Set([twin.id,conflict.id,child.id])
+  const surfaces=[b.agents,project(batch,'red').snapshot.agents,[...a.details.main,...a.details.children]]
+    .map(rows=>rows.filter(n=>ids.has(n.id)))
+  for(const rows of surfaces)assert.equal(new Set(rows.map(n=>n.id)).size,3)
+  const attribution=surfaces.map(rows=>rows.filter(n=>n.botId||n.ownerId||/白桦|文竹/.test(n.name||n.title))
+    .map(n=>[n.botId||n.ownerId||'',n.name||n.title]))
+  t.diagnostic('单板、汇总、详情中被错误指名的观测 '+JSON.stringify(attribution))
+  assert.deepEqual(attribution,[[],[],[]])
 })
 
 test('B4 未配置、来源不支持、文件读取失败、上传成功与缓存命中分开验证',async t=>{
@@ -161,6 +182,8 @@ for(const roles of ['无角色','仅长期岗位','两人岗位同为总控'])te
   assert.equal(typeof BoardData.team,'function','缺 BoardData.team')
   const team=BoardData.team(b,now)
   assert.ok(!team.lead)
+  assert.deepEqual(team.members.map(n=>n.botId).sort(),['bot85-a','bot85-b','bot85-c','bot85-e'])
+  assert.ok(team.members.every(n=>!n.role))
   assert.ok(Array.isArray(team.members)&&team.members.length)
   assert.ok(Array.isArray(team.nodes)&&team.nodes.length)
   assert.doesNotMatch(JSON.stringify([team.members,team.nodes]),/bot85-f|旧成员|archived|bot85-d/)
@@ -171,8 +194,8 @@ test('B6 有派发无 parent，主子计数不随派发改变，原生子级保�
   const h=sample(t,dispatchInput()),batch=await all(h),a=project(metrics(batch),'red')
   assert.deepEqual([a.summary.main,a.summary.children,a.summary.workingBots],[4,1,4])
   const b=await red(h)
-  for(const agents of [b.agents,project(batch,'red').snapshot.agents]){
-    const first=agents.find(n=>n.id==='layout'),last=agents.find(n=>n.id==='review')
+  for(const board of [b,project(batch,'red').snapshot]){
+    const {agents}=board,first=linked(board,'same','bot85-b'),last=linked(board,'check','bot85-c')
     assert.ok(!first.parent&&!last.parent)
     assert.deepEqual([first.botId,last.botId],['bot85-b','bot85-c'])
     assert.equal(agents.filter(n=>n.parent===first.id).length,1)
@@ -182,12 +205,14 @@ test('B6 有派发无 parent，主子计数不随派发改变，原生子级保�
 test('B7 精确派发来源和原生子级分离，跨 Bot 二次派发保留执行者',async t=>{
   const h=sample(t,dispatchInput()),batch=await all(h)
   for(const board of [await red(h),project(batch,'red').snapshot]){
-    const first=board.agents.find(n=>n.id==='layout'),last=board.agents.find(n=>n.id==='review')
-    const native=board.agents.filter(n=>n.nativeChild===true)
-    assert.equal(native.length,1,'缺原生子级证据')
-    assert.equal(native[0].parent,first.id)
-    assert.ok(first.issuedBy||first.issuerBotId==='bot85-a')
-    assert.ok(last.issuedBy===first.id||last.issuerBotId==='bot85-b')
+    const {first,last,native}=chain(board),team=BoardData.team(board,now)
+    assert.equal(team.task('same').id,first.id)
+    assert.equal(team.task('check').id,last.id)
+    assert.equal(team.task('check').parent,first.id)
+    assert.equal(team.task('check').source,'二级分派')
+    assert.equal(team.agent(native.id).botId,'bot85-b')
+    assert.equal(team.agent(native.id).source,'子智能体')
+    assert.match(team.task('check').role,/本次.*复验/)
     assert.ok(!first.parent&&!last.parent)
     assert.equal(last.botId,'bot85-c')
     assert.ok(!BoardData.team(board,now).lead,'本次岗位不能证明项目总控')
@@ -200,6 +225,14 @@ test('B8 消费端任命契约。显式唯一任命、冲突、跨项目分别�
   const lead=projectAppointments=>BoardData.team({...b,projectAppointments},now).lead
   const chosen=lead([appointment])
   assert.equal(chosen?.botId||chosen?.id,'bot85-a')
+  assert.equal(chosen.role,appointment.role)
+  const team=BoardData.team({...b,projectAppointments:[appointment]},now)
+  const {root,first,last,native}=chain(b)
+  assert.deepEqual([root,first,last,native].map(n=>{
+    const v=team.agent(n.id)
+    return [v.botId,v.source,v.child]
+  }),[['bot85-a','自主执行',false],['bot85-b','总控派发',false],['bot85-c','二级分派',true],['bot85-b','子智能体',true]])
+  assert.ok(!lead([appointment,{...appointment,lead:false}]))
   assert.ok(!lead([{...appointment,projectId:'blue'}]))
   assert.ok(!lead([appointment,{...appointment,botId:'bot85-b'}]))
 })
@@ -253,18 +286,27 @@ test('C2 仅内存存储，预览关联、确认、解除，里程碑与任务�
 
 test('D1 Git 原始状态与本地主干差异、未提交、差异未知和 Git 全失败',async t=>{
   const h=sample(t),b=await red(h)
-  const git=name=>b.trees.find(w=>w.name===name).git
+  const git=name=>branch(b,'topic/'+name)
   assert.equal(b.trees.length,9)
+  assert.equal(b.branches.trees.length,9)
+  assert.equal(new Set(b.trees.map(t=>t.id)).size,9)
   assert.equal(git('dust').changes,1)
-  assert.deepEqual([git('ahead').localAhead,git('ahead').ahead,git('behind').localBehind],[3,0,9])
-  assert.equal(git('blank').localAhead,null)
+  assert.deepEqual([git('ahead').ahead,git('ahead').behind,git('behind').behind],[3,0,9])
+  assert.deepEqual([git('blank').ahead,git('blank').behind],[null,null])
+  t.diagnostic('topic/ahead 主干及上游 '+JSON.stringify(['ahead','behind','upstreamAhead','upstreamBehind']
+    .map(k=>Object.hasOwn(git('ahead'),k)?git('ahead')[k]:'absent')))
   assert.ok(b.modules.git.partial)
   h.fail.add('git')
   const broken=await red(h)
   assert.ok(!broken.modules.git.ok)
   assert.equal(broken.trees.length,9)
   assert.ok(broken.trees.every(t=>!t.git))
+  assert.deepEqual(broken.branches.trees.map(t=>t.id),b.branches.trees.map(t=>t.id))
+  assert.ok(broken.branches.trees.every(t=>t.ahead===null&&t.behind===null&&t.changes===null))
+  assert.equal(branch(broken,'topic/check').occupation.state,'active')
   assert.deepEqual(h.writes,[])
+  assert.deepEqual([git('ahead').upstreamAhead,git('ahead').upstreamBehind],[0,0])
+  assert.ok(broken.branches.trees.every(t=>t.upstreamAhead===null&&t.upstreamBehind===null))
 })
 
 test('D2 首页和单板分支摘要契约，未知远端不建议整合，不能将缺失误记为 0',async t=>{
@@ -280,20 +322,29 @@ test('D2 首页和单板分支摘要契约，未知远端不建议整合，不�
     assert.ok(item.merge===null||item.merge===0)
     if(item.active!==null)assert.ok(item.active>=3)
   }
+  for(const k of ['merge','clean','review','actionable'])assert.equal(summary[k],null)
+  assert.ok(!h.calls.some(c=>c.startsWith('gh ')))
   h.fail.add('git')
   const broken=await red(h)
   assert.equal(broken.branches.summary.total,9)
-  assert.equal(broken.branches.summary.merge,null)
-  assert.equal(broken.branches.summary.clean,null)
-  assert.equal(broken.branches.summary.actionable,null)
+  assert.equal(broken.branches.summary.active,b.branches.summary.active)
+  t.diagnostic('git unavailable '+JSON.stringify(broken.branches.summary))
+  assert.deepEqual(['merge','clean','review','actionable'].map(k=>broken.branches.summary[k]),[null,null,null,null])
 })
 
 test('D3 工作树状态未报占用，agent list 独立补齐当前项目执行，无归属执行仍有观测',async t=>{
   const h=sample(t,occupancyInput())
   const a=await red(h),b=await h.request('board',{id:'blue'})
-  const behind=a.trees.find(w=>w.branch==='topic/behind')
+  const behind=branch(a,'topic/behind'),gone=branch(a,'topic/gone')
   assert.ok(a.agents.some(v=>v.workspace===behind.id&&v.state==='working'&&v.botId==='bot85-b'))
   assert.ok(a.agents.some(v=>v.workspace===a.trees.find(w=>w.branch==='topic/gone').id&&v.state==='working'&&!v.botId))
-  assert.ok(!b.agents.some(v=>v.id==='supplement'||v.id==='no-owner'))
+  assert.deepEqual([behind.action,behind.occupation.state,gone.action,gone.occupation.state],Array(4).fill('active'))
+  assert.deepEqual(behind.occupation.current.map(n=>n.botId),['bot85-b'])
+  assert.deepEqual(gone.occupation.current,[])
+  const blank=branch(a,'topic/blank')
+  assert.deepEqual([blank.action,blank.occupation.state],['review','unknown'])
+  const ids=a.agents.filter(n=>[behind.id,gone.id].includes(n.workspace)).map(n=>n.id)
+  assert.ok(!b.agents.some(v=>ids.includes(v.id)||[behind.id,gone.id].includes(v.workspace)))
+  assert.ok(!b.branches.trees.some(t=>[behind.id,gone.id].includes(t.id)))
   assert.deepEqual(h.writes,[])
 })

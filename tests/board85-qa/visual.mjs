@@ -25,7 +25,7 @@ export function inspect(){
     const [r,g,b]=color.map(c=>c/255).map(x=>x<=0.04045?x/12.92:((x+0.055)/1.055)**2.4)
     return 0.2126*r+0.7152*g+0.0722*b
   }
-  const surfaces=new Map(),pairs=new Map(),pending=new Set(),overflow=new Set(),motion=new Set(),blur=new Set(),small=new Set()
+  const surfaces=new Map(),pairs=new Map(),bounds=new Map(),pending=new Set(),overflow=new Set(),motion=new Set(),blur=new Set(),small=new Set()
   const doc=document.documentElement
   function background(e,s){
     if(!surfaces.has(e))surfaces.set(e,rgba(s.backgroundColor))
@@ -55,15 +55,23 @@ export function inspect(){
     if(pseudo)layer(rgba(style.backgroundColor),style)
     for(let a=e;a;a=a.parentElement){
       const s=getComputedStyle(a)
-      if((s.backgroundImage!=='none'||s.backdropFilter!=='none')&&bg[3]<1&&rgba(s.backgroundColor)[3]<1){
-        pending.add(label(a))
-        return
-      }
       if(s.backgroundImage!=='none'&&bg[3]<1){
         pending.add(label(a))
         return
       }
       layer(background(a,s),s)
+      if(s.backdropFilter!=='none'&&bg[3]<1){
+        // A translucent toolbar can cover light or dark content as it scrolls.
+        // Bound each luminance independently, counting even the worst possible
+        // backing as verified only if the intervals stay at least 4.5 apart.
+        const range=c=>[0,255].map(k=>lum(over(c,[k,k,k,1]))+0.05)
+        const [fMin,fMax]=range(fg),[bMin,bMax]=range(bg)
+        const minimum=Math.max(1,fMin/bMax,bMin/fMax)
+        const key=label(e)+' in '+label(a)
+        if(!bounds.has(key)||bounds.get(key)>minimum)bounds.set(key,minimum)
+        if(minimum<4.5)pending.add(key)
+        return
+      }
     }
     if(bg[3]<1){pending.add('transparent root');return}
     const br=lum(bg)+0.05,fr=lum(fg)+0.05
@@ -121,7 +129,28 @@ export function inspect(){
   if(start===document.body)document.activeElement.blur()
   else start.focus({preventScroll:true})
   return {screen:[doc.clientWidth,doc.scrollWidth],background:getComputedStyle(doc).backgroundColor,
-    pairs:[...pairs.values()],pending:[...pending],overflow:[...overflow],focus,unreachable,motion:[...motion],blur:[...blur],small:[...small]}
+    pairs:[...pairs.values()],backdropBounds:Object.fromEntries(bounds),pending:[...pending],overflow:[...overflow],
+    focus,unreachable,motion:[...motion],blur:[...blur],small:[...small]}
+}
+
+// The pseudo-element's painted border box is distinct from the avatar and badge.
+export function avatarFacts(button){
+  const slot=button.querySelector('.ck-avatar'),face=slot.querySelector('.ck-face')
+  const marker=slot.querySelector('.ck-child'),image=face.querySelector('img,svg image')
+  const read=(s)=>s.match(/\d+/g).map(Number)
+  const a=slot.getBoundingClientRect(),f=getComputedStyle(face)
+  const after=getComputedStyle(slot,'::after'),[r,g,b]=read(after.backgroundColor)
+  const extra=after.boxSizing==='border-box'?0:parseFloat(after.borderTopWidth)*2
+  const bottom=a.top+parseFloat(after.top)+parseFloat(after.height)+extra
+  const [red,green,blue]=read(f.outlineColor)
+  const rect=marker?.getBoundingClientRect()
+  return {
+    painted:!!image&&image.checkVisibility({opacityProperty:true,visibilityProperty:true})&&image.getBoundingClientRect().width>0,
+    round:f.borderRadius==='50%'&&Math.abs(a.width-a.height)<1,
+    dot:after.content!=='none'&&g>r&&g>b&&parseFloat(after.borderTopWidth)>0&&parseFloat(after.right)<=1&&bottom<a.bottom,
+    purple:f.outlineStyle!=='none'&&parseFloat(f.outlineWidth)>=1&&blue>green&&red>green,
+    corner:!!rect&&rect.x+rect.width/2>a.x+a.width/2&&rect.y>=bottom&&rect.bottom>=a.bottom-1
+  }
 }
 
 export function focused(){
@@ -137,13 +166,16 @@ export async function calibration(browser){
   try{
     await p.setContent('<style>html{background:#fff}body{overflow:hidden}button{outline:none;transition:color .2s}b::after{content:"子";color:#aaa}</style>'+
       '<button id="bad" style="color:#777;background:white;width:360px">low</button><span style="color:#767676">good</span>'+
-      '<b></b><section style="overflow:auto;width:140px"><div style="width:270px;opacity:.5">half</div></section>')
+      '<b></b><section style="overflow:auto;width:140px"><div style="width:270px;opacity:.5">half</div></section>'+
+      '<header style="background:#ffffffeb;backdrop-filter:blur(8px)"><span id="strong" style="color:#111">dark</span>'+
+      '<span id="weak" style="color:#999">gray</span></header>')
     await p.keyboard.press('Tab')
     const result=await p.evaluate(inspect)
     const check=example=>result.pairs.find(v=>v.example===example)
     if(!check('low')?.low||check('good')?.low!==false||!check('"子"')?.low||!check('half')?.low||
       !result.focus.includes('bad')||!result.motion.includes('bad')||!result.overflow.some(v=>v.includes('270>140'))||
-      !result.overflow.some(v=>v.includes('bad')))throw Error('visual probe calibration failed '+JSON.stringify(result))
+      !result.overflow.some(v=>v.includes('bad'))||!(result.backdropBounds['strong in header.']>=4.5)||
+      !result.pending.includes('weak in header.'))throw Error('visual probe calibration failed '+JSON.stringify(result))
     return result
   }finally{await p.close()}
 }

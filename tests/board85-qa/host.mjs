@@ -2,12 +2,13 @@
 // The panel, JSON transport, identity resolver, avatar decoder and MCP query code are shipped code.
 import {buildSync} from 'esbuild'
 import {createHash} from 'node:crypto'
-import {readFileSync} from 'node:fs'
+import {existsSync,readFileSync} from 'node:fs'
 import {createRequire} from 'node:module'
 import {join,resolve} from 'node:path'
 import {promisify} from 'node:util'
 import {runInNewContext} from 'node:vm'
 import {crc32,deflateSync} from 'node:zlib'
+import {gitBridge} from './vcs.mjs'
 
 process.env.TZ='Asia/Shanghai'
 export const now=Date.parse('2026-12-29T12:00:00+08:00')
@@ -16,13 +17,12 @@ export const sha256=b=>createHash('sha256').update(b).digest('hex')
 export const root=resolve(process.env.BOARD85_SOURCE||'.')
 export const bundle=join(root,'dist/project-board')
 export const manifest=JSON.parse(readFileSync(join(bundle,'orca-plugin.json'),'utf8'))
+const branchFile=join(root,'src/board85-branches.ts')
+export const profile=existsSync(branchFile)&&sha256(readFileSync(branchFile,'utf8').replaceAll('\r',''))===
+  '8727394669ff424f9822e49671ec2d56280a1db27ea4173b2036427b8edf84a9'?'m1':'r1'
 export const canary=/SECRET85|(?:\/home\/|[a-z]:[\\/]+users[\\/])|bot-group-member-|recordKey|executionKey/i
 const require=createRequire(import.meta.url)
 const compiled=new Map()
-const clock=class extends Date {
-  constructor(...args){super(...(args.length?args:[now]))}
-  static now(){return now}
-}
 const colors={a:'2563aa',b:'b34026',c:'12603f',d:'6144ba'}
 
 function pixel(hex){
@@ -93,6 +93,30 @@ export function input(){
 }
 
 export const fingerprint=sha256(JSON.stringify(input()))
+export function embeddedPaths(consistent=false){
+  const d=input(),desk=d.trees.find(w=>w.worktreeId==='red::desk'),old=desk.worktreeId
+  const path='C:/Users/SECRET85_USER/repo/desk'
+  desk.worktreeId='red::'+path
+  if(consistent)desk.path=path
+  for(const w of d.workers)if(w.resource.worktreeId===old)w.resource.worktreeId=desk.worktreeId
+  return d
+}
+
+export function conflictInput(){
+  const d=input(),lab=d.trees.find(w=>w.displayName==='lab')
+  lab.agents.push({paneKey:'unknown',agentType:'codex',displayName:'白桦',state:'working',updatedAt:now-20},
+    {paneKey:'conflict',botId:'bot85-c',botOwner:{botId:'bot85-b'},state:'working',updatedAt:now-10},
+    {paneKey:'conflict-child',parentPaneKey:'conflict',agentType:'codex',state:'running',updatedAt:now})
+  return d
+}
+
+export function remoteInput(remote){
+  const d=dispatchInput()
+  d.trees=d.trees.filter(t=>t.displayName!=='blank')
+  d.trees.push({...tree('red','merged','topic/merged'),lastActivityAt:now-60000})
+  d.remote=remote
+  return d
+}
 // A dispatch chain exists at the CLI boundary. There is no native parent
 // relationship between the three Bot sessions. Keep only one native child.
 export function dispatchInput(){
@@ -139,15 +163,21 @@ export function occupancyInput(){
 
 export function host(data=input()){
   const {repos,bots,chats,trees,tasks,workers,gates,items}=data
-  const calls=[],unexpected=[],writes=[],fail=new Set(),handlers={}
-  const storage=new Map([['layout-red',{groups:[{id:'local-stage',name:'红杉里程碑',accepted:false,due:'',tasks:['finish']}],
+  const calls=[],attempts=[],unexpected=[],writes=[],fail=new Set(),handlers={}
+  const storage=new Map(data.layouts||[['layout-red',{groups:[{id:'local-stage',name:'红杉里程碑',accepted:false,due:'',tasks:['finish']}],
     order:['local-stage']} ]])
+  const time=data.now||now
+  const clock=class extends Date {
+    constructor(...args){super(...(args.length?args:[time]))}
+    static now(){return time}
+  }
   function reject(op){
     unexpected.push(op)
     throw Error('Unexpected operation '+op)
   }
   function cli(args){
     const op=args.slice(0,2).join(' '),arg=key=>args[args.indexOf(key)+1]
+    if(!cliReads.has(JSON.stringify(args.slice(0,-3))))return reject('cli argv '+op)
     calls.push(op)
     if(fail.has(op))throw Error('SECRET85_ERROR')
     switch(op){
@@ -175,27 +205,24 @@ export function host(data=input()){
       default:return reject(op)
     }
   }
-  function git(args){
-    const at=args.indexOf('-C'),tree=trees.find(w=>w.path===args[at+1]),op=args[at+2]
-    if(!tree||at<0)return reject('git path')
-    calls.push('git '+op)
-    if(fail.has('git')||tree.displayName==='blank'&&op==='rev-list')throw Error('SECRET85_GIT')
-    if(op==='status')return '# branch.oid '+'1'.repeat(40)+'\0# branch.head '+tree.branch+'\0'+
-      (tree.displayName==='ahead'?'# branch.upstream origin/topic/ahead\0# branch.ab +0 -0\0':'')+
-      (tree.displayName==='dust'?'? SECRET85_FILENAME\0':'')
-    if(op==='rev-list')return ({desk:'0\t0',lab:'0\t2',ahead:'0\t3',behind:'9\t0',gone:'0\t0'})[tree.displayName]||'1\t1'
-    if(op==='log')return ''
-    if(op==='remote'||op==='config')throw Error('No remote')
-    return reject('git '+op)
+  const cliReads=new Set([
+    ['repo','list'],['project','list'],['worktree','ps','--limit','10000'],['agent','list'],['bot','list'],
+    ['orchestration','worker-list','--full','--limit','100'],['orchestration','run-list','--limit','100'],
+    ...repos.flatMap(p=>['task-list','gate-list'].map(op=>['orchestration',op,'--run',p.id+'-run','--full'])),
+    ...tasks.map(t=>['orchestration','dispatch-show','--task',t.row.id])
+  ].map(r=>JSON.stringify(r)))
+  for(const b of bots){
+    cliReads.add(JSON.stringify(['bot','chats','--bot',b.id,'--all']))
+    const count=items.filter(i=>i.owner.botId===b.id).length
+    for(let start=0;start<Math.max(1,count);start+=100)
+      cliReads.add(JSON.stringify(['bot','item','list','--all','--bot',b.id,'--limit','100',...(start?['--cursor',String(start)]:[])]))
   }
+  const vcs=gitBridge(data,fail,calls,reject,profile)
   const execFile=()=>reject('callback exec')
   execFile[promisify.custom]=async(exe,args)=>{
-    if(exe==='git')return {stdout:git(args)}
-    if(exe==='gh'&&['pr','repo','auth'].includes(args[0])&&['list','view','status'].includes(args[1])){
-      calls.push('gh offline')
-      throw Error('SECRET85_OFFLINE')
-    }
-    if(exe!=='offline85'||args.slice(-3).join(' ')!=='--environment local --json')return reject('exec')
+    attempts.push({exe,args:[...args]})
+    if(exe==='git'||exe==='gh')return {stdout:vcs(exe,args)}
+    if(exe!=='offline85'||JSON.stringify(args.slice(-3))!==JSON.stringify(['--environment','local','--json']))return reject('exec')
     return {stdout:JSON.stringify({ok:true,result:cli(args)})}
   }
   function missing(){throw Object.assign(Error('fixture absent'),{code:'ENOENT'})}
@@ -234,18 +261,32 @@ export function host(data=input()){
     panels:{handle:(op,fn)=>{handlers[op]=fn}},
     storage:{keys:async()=>[...storage.keys()],get:async k=>structuredClone(storage.get(k)),
       set:async(k,v)=>{writes.push(k);storage.set(k,structuredClone(v))},delete:async k=>reject('delete '+k)},
-    host:{call:async(op)=>{
+    host:{call:async(op,args)=>{
+      attempts.push({exe:op,args:structuredClone(args)})
       calls.push(op)
-      if(op==='workspace.readContext')return {workspaceId:'red::base'}
+      if(op==='workspace.readContext')return {workspaceId:trees[0].worktreeId}
       if(op==='workspace.list')return {workspaces:trees.map(w=>({id:w.worktreeId,path:w.path}))}
-      if(op==='agent.listSessions')return {sessions:[]}
+      if(op==='agent.listSessions')return {sessions:data.sessions?.(args.workspaceId)||[]}
       return reject(op)
     }}
   })
+  const boards=new Map()
   async function request(op,args={}){
     calls.push('panel.'+op)
     if(!handlers[op])return reject('panel.'+op)
-    return JSON.parse(JSON.stringify(await handlers[op](structuredClone(args),{signal:new AbortController().signal})))
+    const value=JSON.parse(JSON.stringify(await handlers[op](structuredClone(args),{signal:new AbortController().signal})))
+    if(op==='board')boards.set(args.id,value)
+    return value
   }
-  return {request,fail,calls,writes,unexpected,storage,data,mcp:()=>load(join(root,'mcp/queries.ts'))}
+  // Only for the missing-module negative case. Start with actual collected facts.
+  async function withoutGitModule(){
+    const {catalog,collect}=load(join(root,'src/reader.ts'))
+    const {readBranches}=load(join(root,'src/board85-branches.ts'))
+    const p=(await catalog()).find(row=>row.id==='red')
+    const facts=await collect(p)
+    const original=structuredClone(facts.modules.git)
+    delete facts.modules.git
+    return {original,report:structuredClone(await readBranches(p,facts))}
+  }
+  return {request,fail,calls,attempts,writes,unexpected,storage,data,boards,withoutGitModule,mcp:()=>load(join(root,'mcp/queries.ts'))}
 }

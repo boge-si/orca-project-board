@@ -20,9 +20,9 @@ const results={version:manifest.version,baseline,fixture:fingerprint,clock:now,b
   scripts:[],matrix:[],checks:[],errors:[]}
 const save=()=>writeFileSync(join(out,'results.json'),JSON.stringify(results,null,2)+'\n')
 const noise=/历史成员|工作区用量|待核对会话|管理关联|当前状态未知|无心跳数据|群成员会话|未归属事项|来源涉及多个项目|版本提示/
-const privateText=/SECRET85|bot-group-member-|\/home\/|[a-z]:[\\/]+users|recordKey|executionKey/i
+const privateText=/SECRET85|bot-group-member-|\/home\/|[a-z]:[\\/]+users|recordKey|executionKey|sid85-|(?:red|blue)::/i
 const nav=(p,id)=>p.locator('nav button[data-id="'+id+'"]').first()
-const mode=(p,id)=>p.locator('[data-op=agent-view][data-id="'+id+'"],[data-act=agent-view][data-id="'+id+'"]').first()
+const mode=(p,id)=>p.locator('[data-op='+(baseline?'agent-view':'team-view')+'][data-id="'+id+'"]')
 const homeOption={label:'全部项目'}
 const body=p=>p.innerText('body')
 const settle=p=>p.evaluate(async()=>{
@@ -40,15 +40,19 @@ const settle=p=>p.evaluate(async()=>{
 
 function bridge(legacy){
   const qa=window.qa={pending:0,calls:[],copies:[],prefs:new Map()}
-  Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{qa.copies.push(text)}}})
+  Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{
+    if(qa.deny)throw new DOMException('SECRET85_CLIPBOARD','NotAllowedError')
+    qa.copies.push(text)
+  }}})
   document.execCommand=()=>false
   window.orca={storage:{get:async k=>qa.prefs.get(k),set:async(k,v)=>qa.prefs.set(k,v)},plugin:{
     request:async(op,args={})=>{
       qa.pending++
-      qa.calls.push([op,args.id])
+      qa.calls.push([op,args.id,args.force])
       try{
+        if(qa.fail===op)throw Error('SECRET85_READ_ERROR')
         const value=await window.read85(op,args)
-        if(qa.hold===op){
+        if(qa.hold===op&&(!qa.part||qa.part===args.part)){
           qa.hold=''
           await new Promise(done=>{qa.release=done})
         }
@@ -76,7 +80,7 @@ async function open(width,theme,legacy=baseline,h=host()){
     results.errors.push('external or out-of-bundle request')
     return r.abort()
   })
-  await p.clock.setFixedTime(new Date(now))
+  await p.clock.setFixedTime(new Date(h.data.now||now))
   await p.exposeFunction('read85',h.request)
   await p.addInitScript(bridge,legacy)
   await p.goto(file)
@@ -116,8 +120,10 @@ async function readPixels(){
       ctx.drawImage(image,0,0,1,1)
       pixel=[...ctx.getImageData(0,0,1,1).data].slice(0,3).map(x=>x.toString(16).padStart(2,'0')).join('')
     }
-    rows.push({id:row?.dataset.agentId||row?.dataset.id,role:row?.localName,
-      title:row?.textContent.trim().slice(0,28),pixel,svg:img.localName==='image'})
+    rows.push({id:row?.dataset.agentId||row?.dataset.id||row?.dataset.bwTree,role:row?.localName,
+      node:!!img.closest('.bt-content'),detail:!!img.closest('aside'),chain:!!img.closest('.bt-hop'),
+      title:row?.textContent.trim().slice(0,28),pixel,svg:img.localName==='image',
+      inGraph:!!img.closest('.bt-graph svg')})
   }
   return rows
 }
@@ -159,10 +165,16 @@ async function matrix(width,theme){
       check(id+'-child-corner',await p.getByText('子',{exact:true}).count()>0)
       check(id+'-origins',['子智能体','自主执行','二级分派'].every(word=>text.includes(word)))
       check(id+'-detail',/执行详情|派发与指挥链路/.test(text))
-      if(id==='graph')check(id+'-svg',pixels.filter(p=>p.svg).length>=3)
+      if(id==='graph'){
+        const actual=pixels.filter(p=>p.node&&p.inGraph)
+        run.screens.at(-1).nativeImages=actual.filter(p=>p.svg).length
+        check(id+'-svg',actual.length>=4&&['2563aa','b34026','12603f'].every(c=>actual.some(p=>p.pixel===c)))
+      }
     }
     if(id==='task'){
-      check('task-report',/日报|周报|报表/.test(text))
+      const report=p.getByRole('button',{name:/日报|周报|报表/}).first()
+      run.screens.at(-1).reportInPage=/日报|周报|报表/.test(await p.innerText('#view'))
+      check('task-report',await report.isVisible()&&await report.isEnabled()&&await report.evaluate(el=>el.tabIndex>=0))
       check('stage-access',await p.locator('main [data-id=stage]:visible').count()>0)
     }
     if(id==='git'){
@@ -216,7 +228,8 @@ async function flow(name,fn,options={}){
     if(!options.writes)assert.deepEqual(h.writes,[])
     row.ok=true
   }catch(e){
-    row.reason=e.message.split('\n').slice(0,4).join(' ')
+    row.reason=e.message.split('\n').slice(0,8).join(' ')
+    row.line=e.stack?.match(/flows(?:-extra)?\.mjs:\d+:\d+/)?.[0]
     await p.screenshot({path:join(out,name+'.png'),fullPage:true})
   }finally{
     row.writes=h.writes
