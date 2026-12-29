@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
-import {host,input,occupancyInput,appointedHost} from './host.mjs'
-import {focused} from './visual.mjs'
+import {host,conflictInput,occupancyInput,appointedHost,now} from './host.mjs'
+import {chain,branch} from './observations.mjs'
+import {focused,avatarFacts} from './visual.mjs'
 
 export async function flows({flow,enter,settle,body,nav,mode,activate,readPixels,baseline,privateText}){
   const click=async(p,locator)=>{await locator.click();await settle(p)}
@@ -12,8 +13,15 @@ export async function flows({flow,enter,settle,body,nav,mode,activate,readPixels
     else await p.click('#back-home')
     await settle(p)
   }
-  const row=(p,id)=>p.locator('[data-agent-id="'+id+'"]:visible,svg [role=button][data-id="'+id+'"]:visible').first()
+  const row=(p,id)=>p.locator(baseline?'[data-agent-id="'+id+'"]:visible':
+    '.bt-content [data-op=team-select][data-id="'+id+'"]:visible').first()
+  const current=h=>h.boards.get('red')
+  const review=h=>chain(current(h)).last.id
+  const selected=(p,id)=>row(p,id).evaluate(e=>e.matches('.is-selected,[aria-current=true],[aria-pressed=true],[aria-selected=true]'))
   const privacy=async p=>assert.ok(!privateText.test(await p.evaluate(()=>document.body.outerHTML)),'DOM canary')
+  const projectName=p=>p.locator('#project').evaluate(e=>e.selectedOptions[0]?.textContent.trim())
+  const reportButton=p=>button(p,/日报|周报|报表/)
+  const selectedTree=p=>p.locator('[data-bw-tree][aria-pressed=true]').getAttribute('data-bw-tree')
 
   await flow('system-theme',async(p,h,r)=>{
     const read=()=>p.evaluate(()=>[document.documentElement,document.body,document.querySelector('main')].map(e=>getComputedStyle(e).backgroundColor))
@@ -27,6 +35,15 @@ export async function flows({flow,enter,settle,body,nav,mode,activate,readPixels
   await flow('decision',async(p,h,r)=>{
     if(baseline)await home(p)
     r.pending=(await body(p)).includes('需你拍板')
+    if(!baseline){
+      assert.equal(await p.locator('.ck-decision').count(),1)
+      await click(p,p.locator('.ck-decision'))
+      assert.match(await p.locator('dialog[open]').innerText(),/红杉布局/)
+      assert.doesNotMatch(await p.locator('dialog[open]').innerText(),/海蓝阻塞/)
+      await privacy(p)
+      await p.keyboard.press('Escape')
+      await home(p)
+    }
     h.data.gates[0].state='resolved'
     await refresh(p)
     r.resolved=(await body(p)).includes('需你拍板')
@@ -64,7 +81,15 @@ export async function flows({flow,enter,settle,body,nav,mode,activate,readPixels
 
   await flow('task-report',async p=>{
     await openTab(p,baseline?'home':'task')
-    await click(p,button(p,/日报|周报|报表/))
+    assert.equal(await projectName(p),'红杉计划')
+    const report=reportButton(p)
+    assert.ok(await report.isVisible()&&await report.isEnabled())
+    await report.focus()
+    await p.keyboard.press('Shift+Tab')
+    await p.keyboard.press('Tab')
+    assert.ok(await report.evaluate(e=>e===document.activeElement&&e.matches(':focus-visible')))
+    await activate(p,report)
+    assert.match(await p.locator('dialog[open] #heading').innerText(),/红杉计划/)
     const area=p.locator('#report-text')
     const today=await area.inputValue()
     assert.match(today,/红杉零点/)
@@ -79,6 +104,15 @@ export async function flows({flow,enter,settle,body,nav,mode,activate,readPixels
     assert.deepEqual(await p.evaluate(()=>qa.copies),[week])
     assert.doesNotMatch(week,privateText)
     await p.keyboard.press('Escape')
+    await home(p)
+    await enter(p,'海蓝计划')
+    await click(p,nav(p,'task'))
+    await activate(p,reportButton(p))
+    assert.match(await p.locator('dialog[open] #heading').innerText(),/海蓝计划/)
+    const blue=await area.inputValue()
+    assert.doesNotMatch(blue,/红杉|2\s*\/\s*5/)
+    assert.match(blue,/海蓝/)
+    await privacy(p)
   })
 
   await flow('stage-revoke',async(p,h)=>{
@@ -153,16 +187,17 @@ export async function flows({flow,enter,settle,body,nav,mode,activate,readPixels
 
   await flow('avatars',async(p,h,r)=>{
     await openTab(p,'agent')
+    const {root,first,last,native}=chain(current(h))
     r.views=[]
     for(const id of ['tree','graph','cards']){
       await click(p,mode(p,id))
       const pixels=await p.evaluate(readPixels)
       r.views.push({id,pixels})
-      const has=(test,pixel)=>pixels.some(v=>test(v.id||'')&&v.pixel===pixel)
-      assert.ok(has(key=>key==='layout','b34026'),'layout '+id)
-      assert.ok(has(key=>key==='review','12603f'),'review '+id)
-      assert.ok(has(key=>key.startsWith('observed-'),'2563aa'),'parent '+id)
-      assert.ok(has(key=>key.startsWith('observed-'),'b34026'),'native '+id)
+      const has=(target,pixel)=>pixels.some(v=>v.node&&v.id===target.id&&v.pixel===pixel)
+      assert.ok(has(first,'b34026'),'布局执行 '+id)
+      assert.ok(has(last,'12603f'),'复验执行 '+id)
+      assert.ok(has(root,'2563aa'),'发起人 '+id)
+      assert.ok(has(native,'b34026'),'原生子级 '+id)
       assert.ok(!pixels.some(v=>v.pixel==='6144ba'),'wrong same-name bot')
     }
     await refresh(p)
@@ -174,19 +209,36 @@ export async function flows({flow,enter,settle,body,nav,mode,activate,readPixels
     assert.ok(blue.some(v=>v.pixel==='6144ba')&&!blue.some(v=>v.pixel==='12603f'))
   })
 
-  const d=input()
-  d.trees.find(w=>w.displayName==='lab').agents.push({paneKey:'unknown',agentType:'codex',
-    displayName:'白桦',state:'working',updatedAt:d.trees[0].lastActivityAt})
-  await flow('unowned',async p=>{
-    await openTab(p,'agent')
+  await flow('unowned',async(p,h,r)=>{
+    const card=p.locator('.ck-project').filter({hasText:'红杉计划'})
+    assert.equal(await card.count(),1)
+    assert.equal(await card.locator('.ck-member').filter({hasText:'白桦'}).count(),1)
+    await enter(p)
+    const b=current(h),valid=review(h)
+    const ids=b.agents.filter(a=>[now-20,now-10,now].includes(a.updated)).map(a=>a.id)
+    assert.equal(new Set(ids).size,3)
+    r.observed=ids.length
+    const misdirected=async()=>p.locator('[data-id]').evaluateAll((els,ids)=>els.filter(e=>ids.includes(e.dataset.id)&&
+      (/白桦|文竹/.test(e.innerText)||e.querySelector('img,svg image'))).length,ids)
+    assert.equal(await misdirected(),0)
+    assert.equal(await p.locator('.ck-roster-item').filter({hasText:'白桦'}).count(),1)
+    await click(p,p.locator('main [data-op=agent][data-id="'+valid+'"]').first())
+    assert.equal(await nav(p,'agent').getAttribute('aria-current'),'page')
+    assert.ok(await selected(p,valid))
+    assert.match(await p.locator('.bt-detail').innerText(),/红杉复验/)
     for(const view of ['tree','graph','cards']){
       await click(p,mode(p,view))
       const pixels=await p.evaluate(readPixels)
-      assert.ok(!pixels.some(v=>v.id==='unknown'&&v.pixel),'unowned received avatar')
+      assert.equal(await misdirected(),0)
+      assert.ok(!pixels.some(v=>ids.includes(v.id)&&v.pixel),'unowned received avatar')
       assert.ok(!pixels.some(v=>v.pixel==='6144ba'),'foreign bot')
-      assert.ok(pixels.some(v=>v.pixel==='12603f'),'positive control')
+      assert.ok(pixels.some(v=>v.node&&v.id===valid&&v.pixel==='12603f'),'positive control')
     }
-  },{h:host(d)})
+    await home(p)
+    await enter(p)
+    assert.equal(review(h),valid)
+    assert.equal(await misdirected(),0)
+  },{h:host(conflictInput())})
 
   await flow('avatar-failure',async(p,h)=>{
     h.fail.add('avatar')
@@ -202,29 +254,48 @@ export async function flows({flow,enter,settle,body,nav,mode,activate,readPixels
   await flow('appointment-ui-only',async(p,h,r)=>{
     // Only the project appointment is injected after the worker, see appointedHost.
     await openTab(p,'agent')
+    const {root,first,last,native}=chain(current(h))
+    const expected=[[root,'自主执行',false,'2563aa'],[first,'总控派发',false,'b34026'],
+      [last,'二级分派',true,'12603f'],[native,'子智能体',true,'b34026']]
     r.views=[]
     for(const id of ['tree','graph','cards']){
       await click(p,mode(p,id))
-      const text=await body(p)
       const pixels=await p.evaluate(readPixels)
-      const tags=['总控派发','子智能体','二级分派','自主执行'].filter(t=>text.includes(t))
-      const child=await row(p,'review').evaluate(e=>[...e.querySelectorAll('*')].some(v=>v.textContent.trim()==='子'))
-      r.views.push({id,tags,child,pixels})
-    }
-    for(const v of r.views){
-      assert.equal(v.tags.length,4,'four sources '+v.id)
-      assert.ok(v.child,'child badge '+v.id)
-      assert.ok(v.pixels.some(img=>img.id==='review'&&img.pixel==='12603f'),'actual executor '+v.id)
+      const tags=[]
+      const decorations=[]
+      for(const [target,source,child,color] of expected){
+        const button=row(p,target.id)
+        assert.equal(await button.locator('.bt-source').innerText(),source)
+        assert.equal(await button.getByText('子',{exact:true}).count(),Number(child))
+        assert.ok(pixels.some(img=>img.node&&img.id===target.id&&img.pixel===color),'actual executor '+id+' '+source)
+        tags.push(source)
+        decorations.push(await button.evaluate(avatarFacts))
+      }
+      await click(p,row(p,last.id))
+      assert.ok(await selected(p,last.id))
+      assert.match(await p.locator('.bt-detail').innerText(),/红杉复验/)
+      const path=(await p.evaluate(readPixels)).filter(img=>img.chain)
+      assert.deepEqual(path.map(img=>img.pixel),['2563aa','b34026','12603f'])
+      r.views.push({id,tags,pixels,decorations})
     }
     await click(p,mode(p,'tree'))
-    await click(p,row(p,'review'))
+    await click(p,row(p,last.id))
     const detail=p.locator('aside:visible').last()
     assert.match(await detail.innerText(),/派发与指挥链路/)
     const colors=await p.evaluate(readPixels)
     assert.ok(colors.filter(img=>img.pixel==='12603f').length>=3,'review node, inspector and chain')
-    await click(p,button(p,/topic\/check|所在工作树/))
+    await click(p,detail.locator('[data-op=team-tree]'))
     assert.equal(await nav(p,'tree').getAttribute('aria-current'),'page')
-    assert.ok((await p.evaluate(readPixels)).some(img=>img.pixel==='12603f'))
+    const tree=branch(current(h),'topic/check')
+    assert.equal(await p.locator('[data-bw-tree][aria-pressed=true]').getAttribute('data-bw-tree'),tree.id)
+    assert.ok((await p.evaluate(readPixels)).some(img=>img.id===tree.id&&img.pixel==='12603f'))
+    assert.ok((await p.evaluate(readPixels)).some(img=>img.detail&&img.pixel==='12603f'))
+    assert.ok(await p.locator('aside').getByText('子',{exact:true}).count()>0)
+    for(const {decorations,id} of r.views)for(const [i,facts] of decorations.entries()){
+      assert.ok(facts.dot&&facts.round&&facts.painted,id+' '+JSON.stringify(facts))
+      assert.equal(facts.purple,expected[i][2],id+' ring '+i)
+      assert.equal(facts.corner,expected[i][2],id+' corner '+i)
+    }
   },{h:appointedHost()})
 
   await flow('graph-resize',async(p,h,r)=>{
@@ -234,7 +305,7 @@ export async function flows({flow,enter,settle,body,nav,mode,activate,readPixels
     for(const width of [1440,1080,420,390,320,1080]){
       await p.setViewportSize({width,height:850})
       await settle(p)
-      const last=row(p,'review')
+      const id=review(h),last=row(p,id)
       await last.scrollIntoViewIfNeeded()
       const box=await last.boundingBox()
       const hit=await last.evaluate(e=>{
@@ -244,6 +315,7 @@ export async function flows({flow,enter,settle,body,nav,mode,activate,readPixels
       r.range.push({width,box,hit})
       assert.ok(hit&&box.x>=-1&&box.x+box.width<=width+1)
       await last.click()
+      assert.ok(await selected(p,id))
       if(baseline&&await p.locator('dialog[open]').count())await p.keyboard.press('Escape')
       await last.focus()
       await p.keyboard.press('Enter')
@@ -254,19 +326,23 @@ export async function flows({flow,enter,settle,body,nav,mode,activate,readPixels
     }
   })
 
-  await flow('selection',async p=>{
+  await flow('selection',async(p,h)=>{
     await openTab(p,'agent')
-    await click(p,row(p,'review'))
-    const filter=p.locator('[data-op=agent-filter][data-id=live]').first()
+    const id=review(h)
+    await click(p,row(p,id))
+    const filter=p.locator(baseline?'[data-op=agent-filter][data-id=live]':'[data-op=team-filter][data-id="二级分派"]').first()
     if(baseline)await p.click('details.agent-options>summary')
     await click(p,filter)
-    for(const id of ['graph','cards','tree']){
-      await activate(p,mode(p,id))
+    for(const modeId of ['graph','cards','tree']){
+      await activate(p,mode(p,modeId))
       assert.ok(await filter.evaluate(e=>e.matches('[aria-pressed=true],.chosen')))
-      assert.ok(await row(p,'review').evaluate(e=>e.matches('.is-selected,[aria-current=true],[aria-pressed=true],[aria-selected=true]')))
+      assert.ok(await selected(p,id))
+      assert.equal(await p.locator('.bt-content [data-op=team-select]').count(),1)
     }
     await refresh(p)
-    assert.ok(await row(p,'review').evaluate(e=>e.matches('.is-selected,[aria-current=true],[aria-pressed=true],[aria-selected=true]')))
+    assert.equal(review(h),id)
+    assert.ok(await selected(p,id))
+    assert.equal(await filter.getAttribute('aria-pressed'),'true')
   })
 
   await flow('branches',async(p,h,r)=>{
@@ -288,10 +364,12 @@ export async function flows({flow,enter,settle,body,nav,mode,activate,readPixels
     await privacy(p)
   })
 
-  await flow('branch-jump',async p=>{
+  await flow('branch-jump',async(p,h)=>{
     await openTab(p,'agent')
-    await click(p,row(p,'review'))
-    await click(p,button(p,/topic\/check|所在工作树/))
+    const b=current(h)
+    await click(p,row(p,review(h)))
+    await click(p,p.locator('.bt-detail [data-op=team-tree]'))
+    assert.equal(await p.locator('[data-bw-tree][aria-pressed=true]').getAttribute('data-bw-tree'),branch(b,'topic/check').id)
     assert.equal(await nav(p,'tree').getAttribute('aria-current'),'page')
     const aside=p.locator('aside:visible').last()
     assert.match(await aside.innerText(),/topic\/check/)
@@ -299,10 +377,22 @@ export async function flows({flow,enter,settle,body,nav,mode,activate,readPixels
     await click(p,button(p,/^先核对/))
     await click(p,button(p,/topic\/dust/))
     assert.match(await aside.innerText(),/topic\/dust/)
+    assert.equal(await selectedTree(p),branch(b,'topic/dust').id)
     await home(p)
     await enter(p,'海蓝计划')
     await click(p,nav(p,'tree'))
-    assert.doesNotMatch(await body(p),/topic\/dust|topic\/check|复验执行|红杉/)
+    const blue=h.boards.get('blue')
+    assert.equal(await projectName(p),'海蓝计划')
+    const key=await selectedTree(p)
+    assert.ok(blue.branches.trees.some(t=>t.id===key))
+    assert.ok(!b.branches.trees.some(t=>t.id===key))
+    assert.doesNotMatch(await p.innerText('#view'),/topic\/dust|topic\/check|复验执行|红杉/)
+    assert.doesNotMatch(await aside.innerText(),/红杉|复验|文竹 · 子智能体/)
+    await click(p,p.locator('[data-bw-tree="'+branch(blue,'topic/layout').id+'"]'))
+    assert.match(await aside.innerText(),/topic\/layout/)
+    assert.doesNotMatch(await aside.innerText(),/文竹|复验|红杉/)
+    assert.notEqual(await selectedTree(p),branch(b,'topic/layout').id)
+    await privacy(p)
   })
 
   await flow('branch-guards',async(p,h,r)=>{
@@ -338,4 +428,9 @@ export async function flows({flow,enter,settle,body,nav,mode,activate,readPixels
       assert.equal(await filter.getAttribute('aria-pressed'),'true')
     }
   },{h:host(occupancyInput())})
+  if(!baseline){
+    const {additional}=await import('./flows-extra.mjs')
+    await additional({flow,openTab,enter,click,refresh,settle,home,nav,mode,activate,body,privacy,privateText,
+      reportButton,projectName,selectedTree,current,row,selected,readPixels})
+  }
 }
