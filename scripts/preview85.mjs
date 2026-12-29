@@ -22,7 +22,7 @@ rows.push(await unavailable())
 
 const input=JSON.stringify(rows)
 assert.doesNotMatch(input,/PRIVATE|SECRET85_|DO_NOT_USE|secret-pane|bot-group-member-|exec-\d+|::|\/sample\/|\b[a-z]:[\\/]|请确认上线时段/i)
-assert.doesNotMatch(input,/"(?:result|question|detail|outcome|prompt|path|dirtyFiles)"\s*:/)
+assert.doesNotMatch(input,/"(?:result|question|detail|outcome|prompt|path|dirtyFiles|files)"\s*:/)
 const boot=await build({
   stdin:{resolveDir:process.cwd(),contents:`
     import {makeStages,readLayout,stampGroups} from './src/core.ts'
@@ -83,6 +83,8 @@ console.log('驾驶舱离线演练',commit,join(dest,'index.html'))
 // 走真实的 registerPanels、汇总分段读取和单板入口。Git、gh 与 Orca 只接匿名内存数据。
 async function teamwork(){
   const {input,gitReads,f}=combined()
+  Object.assign(f.trees[1].git,{localAhead:3,upstream:'origin/'+f.trees[1].branch,ahead:0,behind:0})
+  f.trees[4].git.dirtyFiles=['SECRET85_FILENAME','PRIVATE_SCHEDULE']
   input.repos[0].displayName='协作工作台'
   input.repos[1].displayName='品牌手册'
   const names=['青松','晴川','墨竹','小满','麦穗']
@@ -97,6 +99,9 @@ async function teamwork(){
     assert.deepEqual(p,board.project)
     if(p.id===input.project){
       assert.deepEqual(board.branches.trees.map(t=>t.action),['main','merge','clean','active','review','review'])
+      const ahead=board.branches.trees.find(t=>t.action==='merge')
+      assert.deepEqual([ahead.ahead,ahead.behind,ahead.upstreamAhead,ahead.upstreamBehind],[3,0,0,0])
+      assert.equal(board.branches.trees.find(t=>t.branch==='dirty').changes,2)
       // 仅给这一组匿名演练显式任命，正式宿主缺少项目任命时不做推断。
       const roles=['统筹范围与验收','页面实现','质量复核','需求梳理']
       const appointments=input.bots.slice(0,roles.length).map((b,i)=>({projectId:p.id,botId:b.id,role:roles[i],lead:i===0}))
@@ -159,6 +164,8 @@ async function unavailable(){
   assert.equal(raw.modules.git.ok,false)
   const stored=await readStoredLayout(source.storage,id)
   const board=panelSnapshot(project,{...raw,branches:await readBranches(project,raw,failed)},stored,'',now)
+  assert.equal(board.branches.summary.total,6)
+  for(const key of ['merge','clean','review','actionable'])assert.equal(board.branches.summary[key],null)
   const shallow=await collect(project,{cliFn,gitFn:failed,portfolio:{recordKey:()=>{throw Error('unexpected item')}}})
   const snapshot=panelSnapshot(project,shallow,stored,'preview',now)
   const summary={projectId:id,projectName:project.name,snapshot,branchSummary:branchCounts(project,shallow),partial:snapshot.partial,error:''}
