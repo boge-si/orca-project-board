@@ -2,7 +2,7 @@
 const {chromium}=require(process.env.PLAYWRIGHT_CORE||'playwright-core')
 const assert=require('node:assert/strict')
 const {mkdirSync,writeFileSync}=require('node:fs')
-const {join}=require('node:path')
+const {join,relative}=require('node:path')
 const {pathToFileURL}=require('node:url')
 const [file,out]=process.argv.slice(2)
 if(!file||!out)throw Error('node tests/board81-ui.cjs <index.html> <out>')
@@ -77,9 +77,13 @@ async function layout(p,width,height,colorScheme){
   }
   await p.evaluate(()=>document.documentElement.style.fontSize='')
   await p.focus('nav [data-id=agent]')
+  await p.keyboard.press('Enter')
+  assert.ok(await p.locator('nav [data-id=agent]').evaluate(e=>e===document.activeElement))
   await p.keyboard.press('ArrowRight')
   assert.equal(await p.getAttribute('nav [data-id=task]','aria-current'),'page')
+  assert.ok(await p.locator('nav [data-id=task]').evaluate(e=>e===document.activeElement))
   await p.keyboard.press('ArrowLeft')
+  assert.ok(await p.locator('nav [data-id=agent]').evaluate(e=>e===document.activeElement))
   await p.click('#inbox')
   assert.equal(await p.getAttribute('#inbox','aria-current'),'page')
   assert.equal(await p.locator('nav [aria-current=page]').count(),0)
@@ -93,6 +97,29 @@ async function layout(p,width,height,colorScheme){
     await detail(p,width)
     await state(p)
     await presentation(p,name)
+    await reports(p,name)
+    await select(p,'native')
+    await tab(p,'agent')
+    const scrolls=await p.evaluate(async()=>{
+      scrollTo(0,600)
+      const positions=[scrollY]
+      for(const mode of ['graph','cards','tree']){
+        document.querySelector('[data-op=agent-view][data-id='+mode+']').click()
+        await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))
+        positions.push(scrollY)
+      }
+      return positions
+    })
+    assert.ok(scrolls[0]>0&&scrolls[0]===scrolls.at(-1),JSON.stringify(scrolls))
+    await p.focus('[data-id=tree][data-op=agent-view]')
+    for(const id of ['graph','cards','tree']){
+      await p.keyboard.press('ArrowRight')
+      await settle(p)
+      assert.ok(await p.evaluate(id=>{
+        const b=document.activeElement,r=b.getBoundingClientRect()
+        return b.dataset.id===id&&b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))
+      },id))
+    }
     await fallback(p,width,height,name)
   }
   results.push({width,height,colorScheme})
@@ -176,10 +203,62 @@ async function presentation(p,name){
   await p.waitForSelector('body:not([data-presentation])')
   assert.equal(await p.getAttribute('.members.tree .is-selected','data-id'),selected)
 }
+async function reports(p,name){
+  await p.evaluate(()=>{
+    window.written=[]
+    Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{
+      if(window.denyCopy)throw Error('not for display')
+      if(window.deferCopy)await new Promise(resolve=>window.finishCopy=resolve)
+      window.written.push(text)
+    }}})
+  })
+  await tab(p,'home')
+  await p.click('[data-op=report]')
+  const text=p.locator('#report-text'),status=p.locator('#report-status'),copy=p.locator('[data-op=copy-report]')
+  assert.equal(await text.evaluate(e=>e.readOnly),true)
+  const first=await text.inputValue()
+  assert.match(first,/项目日报.*项目看板升级/s)
+  assert.doesNotMatch(first,/发布协作|PRIVATE|DO_NOT_USE|bot-group-member/)
+  assert.deepEqual(await p.evaluate(()=>written),[])
+  await snap(p,name+'-report')
+  await copy.click()
+  assert.deepEqual(await p.evaluate(()=>written),[first])
+  await p.selectOption('#report-period','week')
+  assert.equal(await text.inputValue(),'')
+  assert.ok(await copy.isDisabled())
+  await p.click('[data-op=generate-report]')
+  const week=await text.inputValue()
+  assert.match(week,/项目周报/)
+  await p.evaluate(()=>window.denyCopy=true)
+  await copy.click()
+  assert.equal(await text.inputValue(),week)
+  assert.ok(await text.evaluate(e=>e.selectionStart===0&&e.selectionEnd===e.value.length))
+  assert.match(await status.innerText(),/手动复制/)
+  await p.evaluate(()=>{window.denyCopy=false;window.deferCopy=true})
+  await copy.click()
+  await p.fill('#report-date','2026-01-01')
+  assert.equal(await text.inputValue(),'')
+  await p.click('[data-op=generate-report]')
+  await p.evaluate(()=>window.finishCopy())
+  assert.doesNotMatch(await status.innerText(),/已复制/)
+  assert.match(await text.inputValue(),/2025-12-29 至 2026-01-04/)
+  await text.evaluate(e=>e.value='changed')
+  await copy.click()
+  assert.ok(await copy.isDisabled())
+  await p.keyboard.press('Escape')
+  await select(p,'acceptance')
+  await p.click('[data-op=report]')
+  assert.match(await text.inputValue(),/本地验收与撤回/)
+  assert.doesNotMatch(await text.inputValue(),/项目看板升级/)
+  await p.keyboard.press('Escape')
+}
 async function fallback(p,width,height,name){
   // A real Permissions Policy denial exercises the WebView fallback without replacing browser APIs.
   await p.setViewportSize({width:1400,height:950})
-  await p.setContent('<style>body{margin:0}iframe{border:0}</style><iframe allow="fullscreen \'none\'" width="'+width+'" height="'+height+'" src="'+url+'"></iframe>')
+  const wrapper=join(out,'restricted-'+width+'.html')
+  const src=relative(out,file).replaceAll('\\','/')
+  writeFileSync(wrapper,'<style>body{margin:0}iframe{border:0}</style><iframe allow="fullscreen \'none\'" width="'+width+'" height="'+height+'" src="'+src+'"></iframe>')
+  await p.goto(pathToFileURL(wrapper).href)
   const frame=p.frames().find(f=>f.parentFrame())
   await frame.waitForSelector('.source-summary')
   await tab(frame,'agent')
@@ -205,7 +284,7 @@ async function run(){
       const height=width===320?520:width<960?844:900,colorScheme=[320,520,768,960,1440].includes(width)?'dark':'light'
       const p=await browser.newPage({viewport:{width,height},locale:'zh-CN',timezoneId:'Asia/Shanghai',colorScheme,offline:true})
       p.setDefaultTimeout(4000)
-      p.on('pageerror',e=>errors.push(e.message))
+      p.on('pageerror',e=>errors.push(e.stack))
       p.on('request',r=>{if(/^https?:/.test(r.url()))errors.push('unexpected network request')})
       try{
         await layout(p,width,height,colorScheme)

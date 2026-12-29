@@ -1398,6 +1398,7 @@ narrowGraph?.addEventListener('change',()=>{
 const splitScreen=window.matchMedia?.('(min-width:960px)')
 const bottomNav=window.matchMedia?.('(max-width:520px)')
 const collapsedAgents=new Set()
+const agentScroll=new Map()
 const currentPanel=()=>Boolean(data?.coverage&&data.linkRevision!=null)
 function memberMetrics(){
   const rows=[...dedupedAgents().values()]
@@ -1850,7 +1851,7 @@ function renderNavigation(){
 function renderScopeTools(){
   const bar=el('scope-tools')
   const back=returnToPortfolio?btn('portfolio-back','','返回全部项目','link'):''
-  const scope=isPortfolio()?'<span>本机只读汇总 · 不含 Git、用量及共享设置</span>':''
+  const scope=isPortfolio()?'<span>本机只读汇总 · 不含 Git、用量及共享设置</span>':page==='home'&&lastSuccessAt?'<span>'+time(lastSuccessAt)+' 更新</span>':''
   const preview=reportPreview&&(portfolio||data&&page==='home')?btn('report','day',icon('report')+'日报与周报','secondary'):''
   bar.hidden=!(scope||back||preview)
   bar.innerHTML=scope+back+preview
@@ -1932,37 +1933,45 @@ async function portfolioBack(){
 function invalidateReport(){
   reportPreview?.invalidate()
   report=null
+  if(!el('report-text'))return
+  el('report-text').value=''
+  el('report-status').textContent='预览已失效，请重新生成。'
+  sheet.querySelector('[data-op=copy-report]').disabled=true
 }
 function reportForm(){
   return '<div class="date-tools"><select id="report-period" aria-label="报告周期"><option value="day">日报</option><option value="week">周报</option></select>'+
     '<input type="date" id="report-date" aria-label="报告日期" value="'+fullDay(new Date()).replaceAll('/','-')+'">'+
-    btn('copy-report','','复制报告','primary')+'</div><p id="report-status" role="status"></p>'+
-    '<pre id="report-text" tabindex="0"></pre>'
+    btn('generate-report','','生成预览','secondary')+'</div>'+
+    '<textarea readonly id="report-text" aria-label="Markdown 预览" spellcheck="false"></textarea>'+
+    '<div class="report-actions"><p id="report-status" role="status"></p>'+btn('copy-report','','复制报告','primary')+'</div>'
 }
 function generateReport(){
   invalidateReport()
   const date=calendarDay(el('report-date').value)
   const status=el('report-status'),copy=sheet.querySelector('[data-op=copy-report]')
   copy.disabled=true
-  el('report-text').textContent=''
   if(!date){status.textContent='请选择报告日期。';return}
   const projects=portfolio?.projects||[{projectId:data.project.id,projectName:data.project.name,snapshot:data,partial:data.partial}]
   const partial=Boolean(alertText||portfolio?.partial||data?.partial)
   try{
-    report=reportPreview.generate({projects,period:el('report-period').value,date,now:Date.now(),partial})
-    el('report-text').textContent=report.text
+    const now=Date.now()
+    const activity=canAggregate?BoardData.build({projects,now}).summary:undefined
+    report=reportPreview.generate({projects,period:el('report-period').value,date,now,partial,activity})
+    el('report-text').value=report.text
     status.textContent=report.partial?'读取不全，报告仅含已知数据。':'请核对内容后再复制。'
     copy.disabled=false
   }catch{status.textContent='暂时无法生成预览，请刷新数据后重试。'}
 }
 async function copyReport(button){
   const current=report
-  if(!current)return
+  const output=el('report-text')
+  if(!current||current.text!==output.value)return invalidateReport()
   button.disabled=true
   const result=await reportPreview.copy(current)
   if(report!==current||result.stale)return
   button.disabled=false
-  el('report-status').textContent=result.message||(result.ok?'已复制。':'无法复制，请选中下方文字手动复制。')
+  el('report-status').textContent=result.message
+  if(!result.ok){output.focus();output.select()}
 }
 
 // Snapshot the live view just before replacing it. It may have changed while a request was in flight.
@@ -2011,6 +2020,7 @@ function render(position=capturePosition()){
   restorePosition(position)
 }
 function go(tab,selected='all',deliveries=false){
+  if(page==='agent'||tab==='agent')agentScroll.clear()
   dates=resetDates()
   page=tab
   deliveryView=deliveries
@@ -2025,7 +2035,7 @@ function viewState(){
   const position=capturePosition()
   return {page,query,filter,dates:{...dates},deliveryView,sortStages,agentView,agentFilter,agentQuery,agentProvider,agentTree,
     fullGraph,graphCompact,graphShowAll,selectedAgentId,selectedGraphKey,previewOpen,
-    folds:new Map(foldState),collapsed:new Set(collapsedAgents),position}
+    folds:new Map(foldState),collapsed:new Set(collapsedAgents),scrolls:new Map(agentScroll),position}
 }
 function resumeView(saved){
   ;({page,query,filter,dates,deliveryView,sortStages,agentView,agentFilter,agentQuery,agentProvider,agentTree,
@@ -2034,6 +2044,8 @@ function resumeView(saved){
   for(const [key,open] of saved.folds)foldState.set(key,open)
   collapsedAgents.clear()
   for(const id of saved.collapsed)collapsedAgents.add(id)
+  agentScroll.clear()
+  for(const [key,top] of saved.scrolls)agentScroll.set(key,top)
   render(saved.position)
 }
 
@@ -2419,6 +2431,7 @@ function openDetail(op,id,back=false,triggerEl=null,presetFocusSelector=null){
   }
   sheet.classList.toggle('milestone-editor',op==='edit'||op==='new')
   sheet.classList.toggle('link-manager',op==='links')
+  sheet.classList.toggle('report-preview',op==='report')
   const backButton=modalTrail.length>1||op==='agent'&&!splitScreen?.matches?btn('back','','返回'):''
   sheet.innerHTML='<div class="dialog-top">'+backButton+avatar+'<h2 id="heading">'+esc(heading)+
     '</h2>'+small('close','','close','关闭')+'</div><div class="body">'+body+'<div id="saveError" role="alert"></div></div>'
@@ -2549,6 +2562,7 @@ async function handle(button,triggerEl=null){
   if(op==='portfolio-back'&&returnToPortfolio)return portfolioBack()
   if(!data&&!portfolio)return
   if(op==='report'&&reportPreview)return openDetail('report','',false,button)
+  if(op==='generate-report')return generateReport()
   if(op==='copy-report')return copyReport(button)
   if(op==='close')return closeDetail()
   if(op==='back')return back()
@@ -2656,13 +2670,18 @@ async function handle(button,triggerEl=null){
     return updateAgentBody()
   }
   if(op==='agent-view'){
+    // A shorter card grid can clamp scrollTop before we switch back to a longer hierarchy.
+    agentScroll.set(agentView,document.documentElement.scrollTop)
     fullGraph=false
     agentView=['tree','graph','cards'].includes(id)?id:'tree'
     for(const b of view.querySelectorAll('.view-toggle button')){
       b.classList.toggle('chosen',b===button)
       b.setAttribute('aria-pressed',String(b===button))
     }
-    return updateAgentBody()
+    updateAgentBody()
+    if(agentScroll.has(agentView))document.documentElement.scrollTop=agentScroll.get(agentView)
+    if(button===document.activeElement&&button.matches(':focus-visible'))button.scrollIntoView?.({block:'nearest'})
+    return
   }
   if(op==='graph-expand'){
     graphShowAll=true
@@ -2726,6 +2745,7 @@ function resetProjectState(nextId){
   fullGraph=sortStages=false
   pinnedAgentIds.clear()
   collapsedAgents.clear()
+  agentScroll.clear()
   graphShowAll=false
   graphNodeLookup=new Map()
   render(null)
@@ -2767,6 +2787,8 @@ function recordModuleSuccess(next){
 }
 
 async function loadBoard(reload=false,background=false){
+  if(background&&sheet.open){pendingRefresh=true;return}
+  invalidateReport()
   const token=++seq
   const pToken=reload?++projectsSeq:projectsSeq
   const fromRefresh=document.activeElement===el('refresh')
@@ -2926,7 +2948,7 @@ sheet.addEventListener('focusin',event=>{
   if(event.target.hasAttribute('data-member'))event.target.closest('.member-pick').scrollIntoView?.({block:'nearest'})
 })
 document.addEventListener('input',event=>{
-  if(event.target.id==='report-date'||event.target.id==='report-period')return generateReport()
+  if(event.target.id==='report-date'||event.target.id==='report-period')return invalidateReport()
   if(event.target.hasAttribute('data-member')){
     const results=el('link-results')
     results.dataset.seq=String(Number(results.dataset.seq||0)+1)
@@ -2949,7 +2971,7 @@ document.addEventListener('input',event=>{
   if(sheet.open&&sheet.contains(event.target)) dirtyEdit=true
 })
 document.addEventListener('change',event=>{
-  if(event.target.id==='report-date'||event.target.id==='report-period')return generateReport()
+  if(event.target.id==='report-date'||event.target.id==='report-period')return invalidateReport()
   const key=event.target.dataset?.date
   if(key&&Object.hasOwn(dates,key)){
     dates[key]=event.target.value

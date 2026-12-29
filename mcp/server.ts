@@ -2,8 +2,9 @@ import {McpServer} from '@modelcontextprotocol/server'
 import {StdioServerTransport} from '@modelcontextprotocol/server/stdio'
 import * as z from 'zod/v4'
 import {query,tools,type Tool} from './queries.ts'
+import manifest from '../orca-plugin.json' with {type:'json'}
 
-const server=new McpServer({name:'orca-project-board',version:'0.4.0'})
+const server=new McpServer({name:'orca-project-board',version:manifest.version})
 const paging={offset:z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
   limit:z.number().int().min(1).max(100).optional()}
 const scope={projectId:z.string().regex(/^[a-f0-9]{24}$/).describe('Opaque ID from list_projects')}

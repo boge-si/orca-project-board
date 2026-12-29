@@ -133,6 +133,7 @@ const page=read('panel.html')
     '<div id="demo-ambiguous" hidden><small>测试群名「重名演练组」，另一个成员缺少标题。</small></div>'+
     '<div id="demo-mixed" hidden><small>测试编号 102 可单独关联，103 属于其他项目，105 有冲突。</small></div>')
   .replace('</main>','</main><small id="demo-collaboration" hidden>模拟群名「设计协作组」「发布协作组」 · 事项 207 · 刷新页面复原</small>')
+  .replace('<script src="board-report.js" defer></script>',()=>inline(read('board-report.js')))
   .replace('<script src="panel.js" defer></script>',()=>inline(adapter.outputFiles[0].text)+inline(read('panel.js')))
 mkdirSync(dest,{recursive:true})
 writeFileSync(join(dest,'index.html'),page)

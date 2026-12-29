@@ -488,7 +488,11 @@ nav[data-scope=true] {grid-template-columns:repeat(3,minmax(0,1fr))}
 .portfolio-entry {border-top:1px solid var(--line);padding-block:6px}
 .portfolio-entry summary {color:var(--fg)}
 .portfolio-entry[open]>summary {color:var(--accent)}
-#report-text {padding:12px;border-radius:10px;white-space:pre-wrap;user-select:text;font:inherit;background:var(--muted)}
+#report-text {display:block;padding:12px;border-radius:10px;white-space:pre-wrap;user-select:text;color:var(--fg);background:var(--bg);font:inherit;width:100%;border:1px solid var(--line);resize:vertical;height:clamp(128px,49dvh,540px)}
+#report-text:focus-visible {outline:2px solid var(--accent)}
+.report-actions {display:flex;align-items:center;gap:10px;justify-content:space-between;flex-wrap:wrap;margin-top:12px}
+.report-actions .primary {margin-left:auto}
+@media (min-width:960px){.report-preview {width:min(760px,90vw)}}
 #report-date {border:1px solid var(--line);border-radius:7px;padding:6px;min-width:0}
 #report-status {color:var(--secondary)}
 .dashboard {display:grid;gap:16px;grid-template-columns:minmax(0,1fr)}
