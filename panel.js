@@ -446,8 +446,10 @@ function decisions(cards){
   return '<div class="ck-decisions" role="region" aria-label="需你拍板">'+rows.map(r=>{
     const {name,group}=byId.get(r.projectId)
     const who=group?.[r.op](r.id)
+    // 待决记录只提供任务与状态。能核实执行者时标明关系，不能由此认定提问者。
+    const actor=label(who?.botName||who?.name)
     return btn('drill',JSON.stringify([r.projectId,r.op,r.id]),face(who,30)+
-      '<span class="ck-decision-text"><strong>需你拍板 · '+esc(name)+'</strong><span>'+word([label(who?.name),label(r.title)])+
+      '<span class="ck-decision-text"><strong>需你拍板 · '+esc(name)+'</strong><span>'+word([actor&&'关联执行 '+actor,label(r.title)])+
       '</span></span><b>查看 ›</b>','ck-decision')
   }).join('')+'</div>'
 }

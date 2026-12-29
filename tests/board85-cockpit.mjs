@@ -81,6 +81,7 @@ try{
       assert.equal(await p.locator('.ck-project .ck-lead .loaded').count(),1)
       assert.equal(await p.locator('.ck-project .ck-member .initial').count(),1)
       assert.equal(await p.locator('.ck-decision .loaded').count(),1)
+      assert.match(await p.locator('.ck-decision').innerText(),/关联执行 晴川/)
       await shot('home',width)
       await open('协作工作台')
       await p.locator('.ck-glance').waitFor()
