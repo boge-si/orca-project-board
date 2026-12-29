@@ -5,7 +5,7 @@ export type {LinkRequest,LinkOption} from './sources.ts'
 import {promisify} from 'node:util'
 import {existsSync} from 'node:fs'
 import {win32 as win32Path} from 'node:path'
-import {belongsTo, isActiveStatus, linkBoard, shortPath, type Space, type Agent, type AgentAttention, type BotInfo,
+import {belongsTo, isActiveStatus, linkBoard, matchesWorktree, shortPath, type Space, type Agent, type AgentAttention, type BotInfo,
   type ParentInfo, type Task, type Project, type GitInfo, type Item, type Assignment, type Gate,
   type ModuleMap} from './core.ts'
 
@@ -385,7 +385,7 @@ const KNOWN_STAGE_VALUES=new Set([
   'canceled','done','succeeded','in_progress','pending','paused','active','inactive'
 ])
 
-export function parseStage(raw:Row|undefined):string{
+export function parseStage(raw:Row|string|undefined):string{
   if(!raw||typeof raw!=='object'){
     const v=text(raw).toLowerCase()
     return KNOWN_STAGE_VALUES.has(v)?v:''
@@ -717,6 +717,20 @@ export async function collect(
 
   if(botListPartial)warnings.push('机器人清单不完整')
   const local:Row[]=worktrees.filter(w=>!w.hostId||w.hostId==='local').map(w=>({...w,agents:list(w.agents)}))
+  const request=deps.links
+  const foreignTrees=new Set<string>(worktrees.filter(w=>w.repoId&&w.repoId!==project.id&&!w.botHome).map(w=>w.worktreeId).filter(Boolean))
+  const scopedPanel=!!(deps.portfolio||request?.peers&&!deps.lookupOnly)
+  // Keep contradictory rows as negative evidence, but exclude their folders
+  // before any Git read, workspace history lookup or participant projection.
+  if(readGitStatus||deps.portfolio||request?.peers)for(const w of local){
+    if(w.repoId!==project.id)continue
+    const id=text(w.worktreeId)
+    if(!foreignTrees.has(id)&&matchesWorktree(project.id,id,text(w.path)))continue
+    w.repoId=''
+    w.botHome=false
+    modules.worktrees.partial=true
+    warnings.push('部分工作区归属冲突')
+  }
   // agent list can retain a finished session after its terminal disappears from worktree ps.
   // Only supplement a known local project workspace with an explicit session and state.
   // Restrict the projection to observation fields, without copying conversation titles.
@@ -732,25 +746,12 @@ export async function collect(
   }
   deps.onBotHomes?.(local.filter(w=>w.botHome===true&&w.workspaceKind==='folder-workspace')
     .map(w=>text(w.path)).filter(Boolean))
-  const request=deps.links
   const memberWarnings:string[]=[]
   if(request?.othersPartial)memberWarnings.push('其他项目的部分关联暂不可核实，已暂停新增')
   const query=request?.lookup==='group'?deps.groupName:request?.lookup==='members'?'':undefined
   const members=request?await memberIndex(botsSlot.value,cliFn,memberWarnings,query):new Map<string,Member|null>()
   if([...members.values()].includes(null))memberWarnings.push('部分成员归属冲突，已隐藏')
   warnings.push(...memberWarnings)
-  const foreignTrees=new Set<string>(worktrees.filter(w=>w.repoId&&w.repoId!==project.id&&!w.botHome).map(w=>w.worktreeId).filter(Boolean))
-  // Keep contradictory workspaces visible as negative evidence to the member
-  // resolver, without projecting their group observations into this project.
-  const scopedPanel=!!(deps.portfolio||request?.peers&&!deps.lookupOnly)
-  if(scopedPanel)for(const w of local){
-    if(w.repoId!==project.id)continue
-    const id=text(w.worktreeId)
-    if(id&&!foreignTrees.has(id)&&(!id.includes('::')||id.startsWith(project.id+'::')))continue
-    w.repoId=''
-    modules.worktrees.partial=true
-    warnings.push('部分工作区归属冲突')
-  }
   const spaces=local.filter(w=>w.repoId===project.id).map(space)
     .sort((a,b)=>Number(b.main)-Number(a.main)||a.name.localeCompare(b.name))
   const allDispatches=workersSlot.value.items

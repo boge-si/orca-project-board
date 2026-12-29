@@ -1,8 +1,8 @@
 import type { OrcaWorkerApi, PanelRequestContext } from 'orca/worker'
 import { randomUUID } from 'node:crypto'
-import { catalog, collect, execOrcaCli, parallel, readCatalog, recentProject, type Row } from './reader.ts'
+import { catalog, collect, execOrcaCli, parallel, parseStage, readCatalog, recentProject, type Row } from './reader.ts'
 import {observedId,type LinkOption,type LinkRequest} from './sources.ts'
-import { alerts } from './alerts.ts'
+import { alerts, SAFE_ALERT_KINDS, sanitizeAlertKind } from './alerts.ts'
 import { createAvatarReader } from './avatars.ts'
 import {branchCounts,branchKey,readBranches,type BranchReport} from './board85-branches.ts'
 import { publishLayout, readSharedLayout, readSharedRaw, restoreSharedRaw } from './sharing.ts'
@@ -10,6 +10,8 @@ import {
   LAYOUT_SCHEMA_VERSION,
   keyPath,
   makeStages,
+  matchesWorktree,
+  parseTimestampMs,
   readLayout,
   stampGroups,
   usageFor,
@@ -63,7 +65,7 @@ async function withTimeout<T>(fn:(signal:AbortSignal)=>Promise<T>,timeoutMs:numb
   }
 }
 
-export async function history(orca:OrcaWorkerApi,board:Snapshot,signal?:AbortSignal){
+export async function history(orca:OrcaWorkerApi,board:Snapshot,signal?:AbortSignal,projectId?:string){
   const data:Session[]=[]
   let sessionCapTruncated=false
   let workspaceListTruncated=false
@@ -79,7 +81,8 @@ export async function history(orca:OrcaWorkerApi,board:Snapshot,signal?:AbortSig
       SESSION_CALL_TIMEOUT_MS,
       signal
     )
-    const ids=new Map(list.workspaces.filter(w=>!w.hostId||w.hostId==='local').map(w=>[keyPath(w.path),w.id]))
+    const ids=new Map(list.workspaces.filter(w=>(!w.hostId||w.hostId==='local')&&
+      (!projectId||matchesWorktree(projectId,w.id,w.path))).map(w=>[keyPath(w.path),w.id]))
     workspaceListTruncated=Boolean(list.truncated)
     const results=await parallel(board.trees,async tree=>{
       if(signal?.aborted) throw Object.assign(new Error('请求已取消'),{code:'cancelled'})
@@ -473,9 +476,10 @@ function batchCli(read:ReadCli){
   }
 }
 
-const pathInText=/(?:[A-Za-z]:[\\/]|\\\\|file:\/|(?:^|[\s=：:"'(])\/[^\s/])/i
-const label=(s:string)=>pathInText.test(s)?'已隐藏路径':s
-const publicId=(s:string)=>s&&(pathInText.test(s)||s.includes('::'))?(s.startsWith('local-')?'local-':'')+observedId('id',s):s
+const pathInText=/(?:[A-Za-z]:[\\/]|\\\\|file:\/|(?:^|[\s=：:"'(|#\[【])\/[^\s/])/i
+const addressInText=/orca_session_id:|bot-group-member-/i
+const label=(s:string)=>pathInText.test(s)?'已隐藏路径':addressInText.test(s)?'已隐藏会话标识':s
+const publicId=(s:string)=>s&&(/[\\/]|::/.test(s)||addressInText.test(s))?(s.startsWith('local-')?'local-':'')+observedId('id',s):s
 const projectInfo=(p:Project)=>({id:publicId(p.id),name:label(p.name),kind:p.kind})
 const panelOptions=(rows:LinkOption[])=>rows.map(({label:name,records,roster,...rest})=>({...rest,label:label(name),
   ...(records?{records:records.map(label)}:{}),...(roster?{roster:roster.map(label)}:{})}))
@@ -485,6 +489,22 @@ function panelImpact(impact:NonNullable<Snapshot['impact']>){
 }
 
 const treeKey=(p:Project,key:string)=>key?branchKey(p.id,key):''
+const taskDate=(value:string)=>/^\d+$/.test(value)||parseTimestampMs(value)?value:''
+const states=new Set([...SAFE_ALERT_KINDS,'local','success','live','exited','skipped','planned','stopped',
+  'open','resolved','approved','rejected','accepted','closed','unconfirmed','cancellation','interruption'])
+const panelState=(value:string)=>value&&(states.has(value)||parseStage(value)===value)?value:'unknown'
+
+// Pane keys can change between the portfolio read and a click. A unique session
+// stays identifiable even if its owner becomes uncertain, independently of
+// the batch-only execution key used to count a session shared by two projects.
+function panelAgentIds(p:Project,agents:Snapshot['agents']){
+  const sessions=new Map<string,string>(),keys=new Map<string,string>()
+  for(const a of agents){
+    if(a.session)sessions.set(a.session,sessions.has(a.session)?'':a.id)
+  }
+  for(const [session,id] of sessions)if(id)keys.set(id,observedId('agent-session',p.id,session))
+  return (key:string)=>keys.get(key)||(!key||/^observed-[a-f0-9]{24}$/.test(key)?key:observedId('agent',p.id,key))
+}
 
 function panelLayout(layout:Layout):Layout{
   return {...layout,order:layout.order.map(publicId),groups:layout.groups.map(g=>({...g,id:publicId(g.id),
@@ -519,55 +539,70 @@ function layoutDecoder(layout:Layout,board:Snapshot){
 export function panelSnapshot(p:Project,board:Snapshot & {branches?:BranchReport|null},stored:StoredLayoutState,batch='',now=new Date()){
   const {items,tasks,agents,agentItems,itemOwners,modules,coverage,updated,updatedAt}=board
   const stages=makeStages(items,tasks,stored.layout)
-  const owners=new Set([...Object.values(itemOwners||{}),...agents.flatMap(a=>[a.ownerId,a.botId,a.issuerBotId]),...board.parents.map(p=>p.botId)])
+  const verifiedOwners=agents.flatMap(a=>a.ownerSource==='归属冲突'?[]:[a.ownerId,a.botId,a.issuerBotId])
+  const owners=new Set([...Object.values(itemOwners||{}),...verifiedOwners,...board.parents.map(p=>p.botId)])
   const partial=board.partial||stored.corrupt||coverage.partial||coverage.conflicts>0||
     agents.some(a=>a.ownerSource==='归属冲突'||a.activityUnknown||a.state==='unknown'&&!a.historyOnly)
   const botId=(id?:string)=>id&&publicId(id)===id?id:''
   const bots=board.bots.filter(b=>botId(b.id)&&owners.has(b.id)).map(({id,name})=>({id,name:label(name)}))
   const names=new Map(bots.map(b=>[b.id,b.name]))
-  const agentId=(key:string)=>!key||/^observed-[a-f0-9]{24}$/.test(key)?key:observedId('agent',p.id,key)
+  const agentId=panelAgentIds(p,agents)
   const main=new Set(board.trees.filter(t=>t.main).map(t=>t.id))
-  const alertRows=alerts({...board,trees:batch?[]:board.trees,gates:board.gates.filter(g=>g.state&&g.state!=='unknown')},stages,now)
-  const panelAgents=agents.map(a=>({
-    id:agentId(a.id),parent:agentId(a.parent),name:a.nativeChild?'子智能体':names.get(a.botId||a.ownerId||'')||'执行会话',
-    state:a.state,updated:a.updated,
-    ...(a.botId?{botId:botId(a.botId)}:{}),...(a.ownerId?{ownerId:botId(a.ownerId)}:{}),
-    ...(a.ownerSource?{ownerSource:a.ownerSource}:{}),...(a.source?{source:a.source}:{}),
-    ...(a.issuedBy?{issuedBy:agentId(a.issuedBy),issuerBotId:botId(a.issuerBotId)}:{}),
-    ...(a.nativeChild?{nativeChild:true}:{}),...(a.projectMember?{projectMember:true}:{}),
-    ...(a.historyOnly?{historyOnly:true}:{}),...(a.activityUnknown?{activityUnknown:true}:{}),
-    ...(a.interrupted?{interrupted:true}:{}),...(a.mainOutcome?{mainOutcome:a.mainOutcome}:{}),
-    ...(a.liveness?{liveness:a.liveness}:{}),...(a.livenessObservedAt?{livenessObservedAt:a.livenessObservedAt}:{}),
-    ...(a.assignmentRole?{assignmentRole:label(a.assignmentRole)}:{}),
-    ...(a.taskId||a.dispatchId?{assigned:true}:{}),
-    ...(a.primaryTaskId?{primaryTaskId:publicId(a.primaryTaskId)}:{}),
-    ...(a.session?{executionKey:observedId(batch||p.id,'execution',a.session)}:{}),
-    ...(!batch&&a.workspace?{workspace:treeKey(p,a.workspace)}:{}),...(main.has(a.workspace)?{onMain:true}:{}),
-    ...(a.attention?{attention:{requiresAction:a.attention.requiresAction,categories:a.attention.categories}}:{})
-  }))
-  const titles=new Map([...panelAgents,...tasks,...stages].map(t=>[t.id,label(t.name)]))
+  const worktrees=new Map(board.trees.map(t=>[t.id,treeKey(p,t.id)]))
+  const locate=(id:string)=>worktrees.get(id)||''
+  const gates=board.gates.map(g=>({...g,state:panelState(g.state)}))
+  const alertRows=alerts({...board,trees:batch?[]:board.trees,gates:gates.filter(g=>g.state!=='unknown')},stages,now)
+  const panelAgents=agents.map(a=>{
+    const trusted=a.ownerSource!=='归属冲突'
+    const name=trusted&&names.get(a.botId||a.ownerId||'')
+    return {
+      id:agentId(a.id),parent:agentId(a.parent),name:a.nativeChild?'子智能体':name||'执行会话',
+      state:panelState(a.state),updated:a.updated,
+      ...(trusted&&a.botId?{botId:botId(a.botId)}:{}),...(trusted&&a.ownerId?{ownerId:botId(a.ownerId)}:{}),
+      ...(a.ownerSource?{ownerSource:a.ownerSource}:{}),...(a.source?{source:a.source}:{}),
+      ...(trusted&&a.issuedBy?{issuedBy:agentId(a.issuedBy),issuerBotId:botId(a.issuerBotId)}:{}),
+      ...(a.nativeChild?{nativeChild:true}:{}),...(a.projectMember?{projectMember:true}:{}),
+      ...(a.historyOnly?{historyOnly:true}:{}),...(a.activityUnknown?{activityUnknown:true}:{}),
+      ...(a.interrupted?{interrupted:true}:{}),...(a.mainOutcome==='failure'?{mainOutcome:a.mainOutcome}:{}),
+      ...(a.liveness&&['live','stale','dead','exited'].includes(a.liveness)?{liveness:a.liveness}:{}),
+      ...(a.livenessObservedAt?{livenessObservedAt:a.livenessObservedAt}:{}),
+      ...(trusted&&a.assignmentRole&&label(a.assignmentRole)===a.assignmentRole?{assignmentRole:a.assignmentRole}:{}),
+      ...(a.taskId||a.dispatchId?{assigned:true}:{}),
+      ...(a.primaryTaskId?{primaryTaskId:publicId(a.primaryTaskId)}:{}),
+      ...(a.session?{executionKey:observedId(batch||p.id,'execution',a.session)}:{}),
+      ...(!batch&&a.workspace?{workspace:locate(a.workspace)}:{}),...(main.has(a.workspace)?{onMain:true}:{}),
+      ...(a.attention?{attention:{requiresAction:a.attention.requiresAction,categories:a.attention.categories.map(k=>sanitizeAlertKind(k))}}:{})
+    }
+  })
+  const titles={
+    agent:new Map(panelAgents.map(a=>[a.id,a.name])),
+    task:new Map(tasks.map(t=>[t.id,label(t.name)])),
+    stage:new Map(stages.map(s=>[s.id,label(s.name)]))
+  }
   const common={
     project:projectInfo(p),partial,updated,updatedAt,coverage,
     modules:Object.fromEntries(Object.entries(modules).map(([key,value])=>[key,value.error?{...value,error:label(value.error)}:value])),
     stages:stages.map(({detail,...s})=>{
       const {outcome,...stage}=s as typeof s&{outcome?:string}
       const key=board.recordKeys?.[s.id]
-      return {...stage,id:publicId(s.id),name:label(s.name),origin:label(s.origin),tasks:s.tasks.map(publicId),...(key?{recordKey:key}:{})}
+      return {...stage,id:publicId(s.id),name:label(s.name),origin:label(s.origin),state:panelState(s.state),
+        tasks:s.tasks.map(publicId),...(key?{recordKey:key}:{})}
     }),
-    items:items.map(({detail,outcome,...item})=>({...item,id:publicId(item.id),title:label(item.title),owner:label(item.owner),tasks:item.tasks.map(publicId)})),
+    items:items.map(({detail,outcome,...item})=>({...item,id:publicId(item.id),title:label(item.title),owner:label(item.owner),
+      state:panelState(item.state),tasks:item.tasks.map(publicId)})),
     tasks:tasks.map(t=>({
-      id:publicId(t.id),run:publicId(t.run),name:label(t.name),status:t.status,created:t.created,finished:t.finished,
+      id:publicId(t.id),run:publicId(t.run),name:label(t.name),status:panelState(t.status),created:taskDate(t.created),finished:taskDate(t.finished),
       agentId:agentId(t.agentId),agentLinkSource:t.agentLinkSource,agentLinkInferred:t.agentLinkInferred,verifiedAgent:t.verifiedAgent,
-      ownerIds:t.ownerIds.map(publicId),historical:t.historical,current:publicId(t.current),...(t.updated?{updated:t.updated}:{}),
-      ...(!batch?{space:treeKey(p,t.space),spaceName:label(t.spaceName),deps:t.deps.map(publicId),
-        attempts:t.attempts.map(d=>({id:publicId(d.id),space:treeKey(p,d.space),state:d.state}))}:{})
+      ownerIds:t.ownerIds.map(publicId),historical:t.historical,current:publicId(t.current),...(t.updated?{updated:taskDate(t.updated)}:{}),
+      ...(!batch?{space:locate(t.space),spaceName:t.historical?'':label(t.spaceName),deps:t.deps.map(publicId),
+        attempts:t.attempts.map(d=>({id:publicId(d.id),space:locate(d.space),state:panelState(d.state)}))}:{})
     })),
     agents:panelAgents,bots,
     parents:board.parents.filter(row=>botId(row.botId)).map(row=>({id:agentId(row.id),botId:row.botId})),
-    gates:board.gates.map(({task,state})=>({task:publicId(task),state})),
+    gates:gates.map(({task,state})=>({task:publicId(task),state})),
     alerts:alertRows.map(a=>{
-      const id=a.op==='agent'?agentId(a.id):a.op==='tree'?treeKey(p,a.id):publicId(a.id)
-      return {...a,id,summary:a.op==='tree'?label(a.summary):titles.get(a.op==='agent'?id:a.id)||'待处理'}
+      const id=a.op==='agent'?agentId(a.id):a.op==='tree'?locate(a.id):publicId(a.id)
+      return {...a,id,summary:a.op==='tree'?label(a.summary):titles[a.op].get(a.op==='agent'?id:a.id)||'待处理'}
     }),
     agentItems:Object.fromEntries(Object.entries(agentItems||{}).map(([k,v])=>[agentId(k),v.map(publicId)])),
     itemOwners:Object.fromEntries(Object.entries(itemOwners||{}).map(([k,v])=>[publicId(k),botId(v)])),
@@ -577,8 +612,8 @@ export function panelSnapshot(p:Project,board:Snapshot & {branches?:BranchReport
   return {...common,
     ...(board.branches?{branches:board.branches}:{}),
     layout:panelLayout(stored.layout),layoutCorrupt:stored.corrupt,
-    trees:board.trees.map(w=>({id:treeKey(p,w.id),name:label(w.name),main:w.main,branch:label(w.branch),
-      updated:w.updated,state:w.state,parent:treeKey(p,w.parent)})),
+    trees:board.trees.map(w=>({id:locate(w.id),name:label(w.name),main:w.main,branch:label(w.branch),
+      updated:w.updated,state:panelState(w.state),parent:locate(w.parent)})),
     choices:panelOptions(board.choices),links:panelOptions(board.links),autoLinks:panelOptions(board.autoLinks),
     hiddenLinks:panelOptions(board.hiddenLinks),choicesPartial:board.choicesPartial,ambiguous:board.ambiguous,
     agentSources:Object.fromEntries(Object.entries(board.agentSources).map(([k,v])=>[agentId(k),v])),
@@ -719,7 +754,7 @@ export function registerPanels(orca:OrcaWorkerApi,cliFn:ReadCli,transport:ReadTr
     const board=await collect(p,{cliFn,gitFn:transport.gitFn,links:links??{keys:[],unavailable:true},onBotHomes:homes=>{avatar=createAvatarReader(homes)}})
     if(!links)board.warnings.push('关联记录读取失败，已保留原数据')
     const [hist,stored,share,branches]=await Promise.all([
-      history(orca,board,context?.signal),
+      history(orca,board,context?.signal,p.id),
       readStoredLayout(orca.storage,p.id),
       orca.storage.get(sharingKey(p.id)),
       readBranches(p,board,transport.branchRunner).catch(()=>null)
