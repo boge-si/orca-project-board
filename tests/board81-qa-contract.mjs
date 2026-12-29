@@ -210,13 +210,30 @@ test('P0 0.5 · 汇总强制重读编排故障可见，恢复后与普通板一�
 })
 
 test('P0 0.5 · 同一 Bot 跨项目去重，同名异 ID 分列，重复任务 ID 和详情不串项目',async()=>{
-  const {BoardData}=modules()
   const rows=await projects()
   const [a,b]=rows.map(p=>p.snapshot)
+  const oldId=b.tasks[1].id
   b.tasks[1].id=a.tasks[4].id
+  for(const d of b.tasks[1].attempts)d.task=b.tasks[1].id
+  for(const stage of [...b.stages,...b.layout.groups]){
+    stage.tasks=stage.tasks.map(id=>id===oldId?b.tasks[1].id:id)
+  }
   b.alerts.find(x=>x.kind==='blocked').id=a.tasks[4].id
+  assert.notEqual(a.tasks[4].run,b.tasks[1].run)
+  assert.notEqual(a.tasks[4].space,b.tasks[1].space)
+  assert.notEqual(a.tasks[4].current,b.tasks[1].current)
+  const {BoardData}=modules()
   const result=BoardData.build({projects:rows,now})
   expectFields(result.summary,metrics)
+  // Repeat both a completed and a blocked row in their own projects. The
+  // cross-project number collision above must still contribute two tasks.
+  const repeated=structuredClone(rows)
+  repeated[0].snapshot.tasks.push(structuredClone(a.tasks[0]))
+  repeated[1].snapshot.tasks.push(structuredClone(b.tasks[1]))
+  const deduped=BoardData.build({projects:repeated,now})
+  expectFields(deduped.summary,{dispatchDone:5,dispatchTotal:7})
+  expectFields(deduped.projects.find(p=>p.projectId==='qa-a').summary,{dispatchDone:4,dispatchTotal:5})
+  expectFields(deduped.projects.find(p=>p.projectId==='qa-b').summary,{dispatchDone:1,dispatchTotal:2})
   const shared=result.bots.find(b=>b.botId==='qa-bot-common')
   assert.deepEqual([...shared.projectIds].sort(),['qa-a','qa-b'])
   assert.equal(shared.activity,'working')

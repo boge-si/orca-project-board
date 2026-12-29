@@ -9,6 +9,7 @@ import {join,resolve} from 'node:path'
 import {pathToFileURL} from 'node:url'
 import {bundle,fingerprint,host,manifest,now} from './board81-qa-fixture.mjs'
 import {flows} from './board81-qa-flows.mjs'
+import {inspectNavigation,measureNavigation,resizeNavigation} from './board81-qa-navigation.mjs'
 
 const {chromium}=createRequire(import.meta.url)(process.env.PLAYWRIGHT_CORE||'playwright-core')
 const [output,preview]=process.argv.slice(2)
@@ -17,7 +18,6 @@ const out=resolve(output), file=pathToFileURL(join(bundle,'panel.html')).href
 const demo=pathToFileURL(resolve(preview)).href
 mkdirSync(out)
 const widths=[320,420,520,521,959,960,1180,1440]
-const buttons=['home','agent','task','stage','tree']
 const modes=['tree','graph','cards']
 const nav=id=>'nav button[data-id="'+id+'"]'
 const toggle=id=>'[data-op="agent-view"][data-id="'+id+'"]'
@@ -143,16 +143,6 @@ async function benchmark(){
 
 function landscape(){
   const select=s=>[...document.querySelectorAll(s)].filter(e=>e.checkVisibility()&&e.getClientRects().length)
-  const nav=document.querySelector('nav').getBoundingClientRect()
-  const main=document.getElementById('view').getBoundingClientRect()
-  // The old vertical rail also touches the bottom edge. Use both axes.
-  const side=nav.right<=main.left+1||nav.left>=main.right-1
-  const position=side?'side':Math.abs(nav.bottom-innerHeight)<=1?'bottom':
-    nav.top>=-1&&nav.bottom<=main.top+1?'top':'other'
-  const clickable=e=>{
-    const b=e.getBoundingClientRect()
-    return e.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2))
-  }
   const tabs=select('nav button')
   const overflow=[document.documentElement,...select('header,.toolbar,nav,main,.member-layout,.members,.member-line,.view-toggle,.quick-grid,.dashboard,.date-tools,.plan-scroll,dialog[open]')]
     .filter(e=>e.scrollWidth>e.clientWidth+1)
@@ -161,9 +151,8 @@ function landscape(){
   return {
     font:parseFloat(getComputedStyle(document.documentElement).fontSize),
     background:getComputedStyle(document.documentElement).backgroundColor,
-    tabs:tabs.map(t=>t.dataset.id),selected:tabs.filter(t=>t.getAttribute('aria-current')==='page').map(t=>t.dataset.id),
-    position,
-    clickable:tabs.every(clickable),overflow:[...new Set(overflow)],
+    selected:tabs.filter(t=>t.getAttribute('aria-current')==='page').map(t=>t.dataset.id),
+    overflow:[...new Set(overflow)],
     small:[...new Set(small.map(e=>e.id||e.className||e.tagName))]
   }
 }
@@ -238,15 +227,18 @@ async function matrix(width,theme){
           await p.locator(nav(id)).press('Enter')
           await settle(p)
           const state=await p.evaluate(landscape)
+          const geometry=await p.evaluate(measureNavigation)
+          const {position,expected,issues}=inspectNavigation(geometry,scale)
+          check('nav-width',geometry.width===width,geometry.width)
+          check('nav-layout',!issues.includes('layout'),{id,expected,position})
+          for(const issue of issues)if(issue!=='layout')check('nav-'+issue,false,id)
           if(id==='home'){
-            sample.position=state.position
+            sample.position=position
+            sample.geometry=geometry
             sample.bg=state.background
             check('root-font',state.font===16*scale/100,state.font)
-            check('five-tabs',state.tabs.length===5&&buttons.every(id=>state.tabs.includes(id)),state.tabs)
-            check('nav-side',state.position===(width>=960?'top':'bottom'),state.position)
             await p.screenshot({path:join(out,label+'-home.png')})
           }
-          check('nav-hit-'+id,state.clickable)
           check('nav-active-'+id,state.selected.length===1&&state.selected[0]===id,state.selected)
           const focus=await p.evaluate(focusState)
           check('nav-focus-'+id,focus.visible&&focus.ring,focus)
@@ -317,6 +309,15 @@ report.browser=browser.version()
 try{
   try{await benchmark()}catch(e){report.errors.push('Benchmark: '+e.message.split('\n')[0])}
   await flows({run,settle,nav,toggle})
+  for(const theme of ['light','dark']){
+    const {p}=await newPage(520,theme)
+    try{
+      const transitions=await resizeNavigation(p,settle)
+      report[theme+'Resize']=transitions
+      const failed=transitions.filter(t=>t.issues.length)
+      if(failed.length)report.errors.push(theme+' resize failures '+failed.length+'/'+transitions.length)
+    }finally{await p.close()}
+  }
   for(const width of widths){
     for(const theme of ['light','dark'])await matrix(width,theme)
     const pair=report.matrix.slice(-4)
