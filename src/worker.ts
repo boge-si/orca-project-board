@@ -1,6 +1,7 @@
 import type { OrcaWorkerApi, PanelRequestContext } from 'orca/worker'
-import { catalog, collect, parallel, recentProject } from './reader.ts'
-import type {LinkOption,LinkRequest} from './sources.ts'
+import { randomUUID } from 'node:crypto'
+import { catalog, collect, execOrcaCli, parallel, readCatalog, recentProject, type Row } from './reader.ts'
+import {observedId,type LinkOption,type LinkRequest} from './sources.ts'
 import { alerts } from './alerts.ts'
 import { createAvatarReader } from './avatars.ts'
 import { publishLayout, readSharedLayout, readSharedRaw, restoreSharedRaw } from './sharing.ts'
@@ -316,22 +317,38 @@ export async function storedLinks(storage:OrcaWorkerApi['storage'],id:string):Pr
   return {revision:value.revision,keys:[...new Set(value.keys)],...(value.hidden?.length?{hidden:[...new Set(value.hidden)]}:{})}
 }
 
-export async function sourceRequest(storage:OrcaWorkerApi['storage'],project:Project,peers:Project[],lookup?:string):Promise<LinkRequest&Links>{
+// One consistent source index for a read. Hidden projects can still own links.
+async function sourceIndex(storage:OrcaWorkerApi['storage'],peers:Project[],current?:string){
   const ids=new Set<string>()
+  let partial=false
   const store=storage as typeof storage & {keys?:()=>Promise<string[]>}
   if(store.keys){
-    for(const k of await store.keys())if(k.startsWith('sources-'))ids.add(decodeURIComponent(k.slice(8)))
+    for(const k of await store.keys())if(k.startsWith('sources-')){
+      try{ids.add(decodeURIComponent(k.slice(8)))}catch{partial=true}
+    }
   }else for(const p of peers)ids.add(p.id)
-  ids.delete(project.id)
-  const others=new Map<string,Set<string>>()
-  let othersPartial=false
+  if(current)ids.add(current)
+  const records=new Map<string,Links>()
+  const claims=new Map<string,Set<string>>()
   await parallel([...ids],async id=>{
     try{
-      const {keys}=await storedLinks(storage,id)
-      if(keys.length)others.set(id,new Set(keys))
-    }catch{othersPartial=true}
+      const entry=await storedLinks(storage,id)
+      records.set(id,entry)
+      if(entry.keys.length)claims.set(id,new Set(entry.keys))
+    }catch{/* Missing entries remain unavailable, never an empty set of claims. */}
   })
-  return {...await storedLinks(storage,project.id),peers,others,othersPartial,lookup}
+  return (project:Project,lookup?:string):LinkRequest&Links=>{
+    const entry=ids.has(project.id)?records.get(project.id):{revision:0,keys:[]}
+    if(!entry)throw Error('关联记录无法识别，原记录已保留')
+    const others=new Map(claims)
+    others.delete(project.id)
+    return {...entry,peers,others,othersPartial:partial||records.size<ids.size,lookup}
+  }
+}
+
+export async function sourceRequest(storage:OrcaWorkerApi['storage'],project:Project,peers:Project[],lookup?:string):Promise<LinkRequest&Links>{
+  const index=await sourceIndex(storage,peers,project.id)
+  return index(project,lookup)
 }
 
 type LinkEdit={id?:unknown;key?:unknown;keys?:unknown;remove?:unknown;revision?:unknown;lookup?:unknown;groupName?:unknown;review?:unknown}
@@ -426,6 +443,138 @@ export function lookupResult(id:string,lookup:string,{choices,choicesPartial,amb
   return {id,choices,partial:choicesPartial,ambiguous,restore}
 }
 
+type ReadCli=(...args:string[])=>Promise<Row>
+type PortfolioOptions={cliFn?:ReadCli;now?:()=>number;onBotHomes?:(homes:string[])=>void}
+
+// The CLI budget spans project reads and even an invalidated batch unwinding.
+function limitCli(read:ReadCli){
+  const waiting:(()=>void)[]=[]
+  let active=0
+  return async(...args:string[])=>{
+    if(active===3)await new Promise<void>(resume=>waiting.push(resume))
+    else active++
+    try{return await read(...args)}
+    finally{
+      const resume=waiting.shift()
+      if(resume)resume()
+      else active--
+    }
+  }
+}
+
+// Identical reads share one promise (including failures) only within this batch.
+function batchCli(read:ReadCli){
+  const calls=new Map<string,Promise<Row>>()
+  return (...args:string[])=>{
+    const key=JSON.stringify(args)
+    if(!calls.has(key))calls.set(key,read(...args))
+    return calls.get(key)!
+  }
+}
+
+// Keep the IDs required for drill-down. Results, item descriptions, unselected
+// sources, workspace paths and the global roster are not portfolio data.
+function portfolioSnapshot(p:Project,board:Snapshot,stored:StoredLayoutState,batch:string,now:Date){
+  const {items,tasks,agents,agentItems,itemOwners,modules,coverage,updated,updatedAt}=board
+  const stages=makeStages(items,tasks,stored.layout)
+  const owners=new Set([...Object.values(itemOwners||{}),...agents.flatMap(a=>[a.ownerId,a.botId]),...board.parents.map(p=>p.botId)])
+  const partial=board.partial||stored.corrupt||coverage.partial||coverage.conflicts>0||
+    agents.some(a=>a.ownerSource==='归属冲突'||a.activityUnknown||a.state==='unknown'&&!a.historyOnly)
+  const taskNames=new Map(tasks.map(t=>[t.id,t.name]))
+  return {
+    project:{id:p.id,name:p.name,kind:p.kind},partial,updated,updatedAt,modules,coverage,
+    stages:stages.map(({detail,...s})=>{
+      const {outcome,...stage}=s as typeof s&{outcome?:string}
+      const key=board.recordKeys?.[s.id]
+      return key?{...stage,recordKey:key}:stage
+    }),
+    items:items.map(({detail,outcome,...item})=>item),
+    tasks:tasks.map(({id,run,name,status,created,finished,updated,agentId,agentLinkSource,agentLinkInferred,ownerIds,historical,current})=>({
+      id,run,name,status,created,finished,agentId,agentLinkSource,agentLinkInferred,ownerIds,historical,current,...(updated?{updated}:{})
+    })),
+    agents:agents.map(({session,address,workspace,job,toolName,provider,model,attention,nextAction,...a})=>({
+      ...a,...(session?{executionKey:observedId(batch,'execution',session)}:{}),
+      ...(attention?{attention:{requiresAction:attention.requiresAction,categories:attention.categories}}:{})
+    })),
+    bots:board.bots.filter(b=>owners.has(b.id)).map(({id,name})=>({id,name})),
+    parents:board.parents.filter(p=>p.botId).map(({id,botId})=>({id,botId})),
+    gates:board.gates.map(({task,state})=>({task,state})),
+    alerts:alerts({...board,trees:[]},stages,now).map(a=>a.kind==='decision'?{...a,summary:taskNames.get(a.id)||'待决定'}:a),
+    agentItems:agentItems||{},itemOwners:itemOwners||{},dispatchCount:board.dispatchCount
+  }
+}
+
+async function collectPortfolio(storage:OrcaWorkerApi['storage'],cliFn:ReadCli,options:PortfolioOptions){
+  const {projects:catalog,partial}=await readCatalog(cliFn)
+  const peers=[...new Map(catalog.map(p=>[p.id,p])).values()]
+  const batch=randomUUID()
+  const updated=(options.now??Date.now)()
+  if(!peers.length)return {batch,data:{projects:[],updated,partial},chunks:[] as string[]}
+  const links=await sourceIndex(storage,peers)
+  const now=new Date(updated)
+  const portfolio={recordKey:(bot:string,uid:string)=>observedId(batch,'item',bot,uid)}
+  let onBotHomes=options.onBotHomes
+  const projects=await parallel(peers,async p=>{
+    const project={projectId:p.id,projectName:p.name}
+    try{
+      const request=links(p)
+      const stored=await readStoredLayout(storage,p.id)
+      const board=await collect(p,{cliFn,links:request,portfolio,onBotHomes:homes=>{onBotHomes?.(homes);onBotHomes=undefined}})
+      const snapshot=portfolioSnapshot(p,board,stored,batch,now)
+      return {...project,snapshot,partial:snapshot.partial,error:''}
+    }catch{
+      return {...project,snapshot:null,partial:true,error:'项目记录暂不可读'}
+    }
+  },2)
+  const data={projects,updated,partial:partial||peers.length!==catalog.length||projects.some(p=>p.partial)}
+  const json=JSON.stringify(data)
+  // The host limits one JSON reply to 1 MiB. The already serialized JSON
+  // needs at most three UTF-8 bytes per UTF-16 unit when quoted again.
+  if(Buffer.byteLength(json)<900*1024)return {batch,data,chunks:[] as string[]}
+  const chunks:string[]=[],step=256*1024
+  for(let offset=0;offset<json.length;offset+=step)chunks.push(json.slice(offset,offset+step))
+  return {batch,data:null,chunks}
+}
+
+const PORTFOLIO_TTL_MS=60_000
+export function createPortfolioReader(storage:OrcaWorkerApi['storage'],options:PortfolioOptions={}){
+  const readCli=limitCli(options.cliFn??((...args)=>execOrcaCli(args)))
+  let cache:Awaited<ReturnType<typeof collectPortfolio>>|undefined
+  let flight:ReturnType<typeof collectPortfolio>|undefined
+  let savedAt=0
+  const now=options.now??Date.now
+  function invalidate(){cache=flight=undefined}
+  async function current(force:boolean){
+    if(flight)return flight
+    const time=now()
+    if(!force&&cache&&time>=savedAt&&time-savedAt<PORTFOLIO_TTL_MS&&new Date(time).toDateString()===new Date(savedAt).toDateString())return cache
+    cache=undefined
+    const pending=collectPortfolio(storage,batchCli(readCli),options).catch(()=>{throw Error('本机项目读取失败')})
+    flight=pending
+    try{
+      const batch=await pending
+      if(flight===pending){cache=batch;savedAt=time}
+      return batch
+    }finally{if(flight===pending)flight=undefined}
+  }
+  async function read(raw?:unknown,context?:PanelRequestContext){
+    const req=(raw??{}) as {batch?:unknown;part?:unknown;force?:unknown}
+    const more=req.batch!==undefined||req.part!==undefined
+    const check=()=>{
+      if(context?.signal?.aborted)throw Object.assign(new Error('请求已取消'),{code:'cancelled'})
+    }
+    check()
+    const result=more?cache:await current(req.force===true)
+    check()
+    if(!result||result!==cache||more&&req.batch!==result.batch)throw Error('汇总已更新，请重新读取')
+    if(!more&&result.data)return result.data
+    const part=more?req.part:0
+    if(typeof part!=='number'||!Number.isInteger(part)||part<0||part>=result.chunks.length)throw Error('汇总分段无效')
+    return {batch:result.batch,part,parts:result.chunks.length,chunk:result.chunks[part]}
+  }
+  return {read,invalidate}
+}
+
 export default function activate(orca:OrcaWorkerApi){
   let projects:Project[]=[]
   const known=async(id:unknown)=>{
@@ -441,9 +590,12 @@ export default function activate(orca:OrcaWorkerApi){
   }
 
   let avatar=createAvatarReader([])
+  const portfolio=createPortfolioReader(orca.storage,{onBotHomes:homes=>{avatar=createAvatarReader(homes)}})
+  orca.panels.handle('portfolio',portfolio.read)
   orca.panels.handle('avatar',raw=>avatar(raw))
   orca.panels.handle('projects',async()=>{
     const [all,focused]=await Promise.all([catalog(),orca.host.call('workspace.readContext',{}).catch(()=>null)])
+    if(projects.length&&JSON.stringify(projects)!==JSON.stringify(all))portfolio.invalidate()
     projects=all
     const current=all.find(p=>focused?.workspaceId?.startsWith(p.id+'::'))
     return {projects:all,focused:current?.id||await recentProject(all).catch(()=>'')}
@@ -461,7 +613,9 @@ export default function activate(orca:OrcaWorkerApi){
   })
   orca.panels.handle('link',async raw=>{
     const req=(raw||{}) as LinkEdit
-    return commitReviewedLink(orca.storage,await known(req.id),req,projects)
+    const result=await commitReviewedLink(orca.storage,await known(req.id),req,projects)
+    portfolio.invalidate()
+    return result
   })
   orca.panels.handle('board',async(raw,context?:PanelRequestContext)=>{
     const req=raw&&typeof raw==='object'&&!Array.isArray(raw)?(raw as {id?:unknown}):{}
@@ -521,6 +675,8 @@ export default function activate(orca:OrcaWorkerApi){
       :{}
     const p=await known(req.id)
     const expectedRevision=req.expectedRevision===undefined?undefined:(req.expectedRevision as number)
-    return saveOrganizedLayout(orca.storage,p.id,req.layout,expectedRevision)
+    const result=await saveOrganizedLayout(orca.storage,p.id,req.layout,expectedRevision)
+    portfolio.invalidate()
+    return result
   })
 }

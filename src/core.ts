@@ -11,6 +11,7 @@ export type Agent = {
   session:string; workspace:string; updated:number; job:string
   source?:'group-chat'
   historyOnly?:boolean
+  activityUnknown?:boolean
   botId?:string
   ownerId?:string
   ownerSource?:'来自主会话'|'派发来源'|'群聊父会话'|'归属冲突'

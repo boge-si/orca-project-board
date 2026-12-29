@@ -29,6 +29,7 @@ export type TreeEvidence={
 type Input={
   project:Project; trees:TreeEvidence[]; complete:boolean; partial:boolean; bots:BotInfo[]
   request?:LinkRequest; members:Map<string,Member|null>; assignments:Assignment[]; sources:ItemSource[]
+  recordKey?:(bot:string,uid:string)=>string
 }
 
 function addScope(scopes:Map<string,Set<string>>,key:string,id:string){
@@ -209,6 +210,7 @@ export function resolveSources(input:Input){
   const {seats,rooms,excluded}=sessionIndex(input,records)
   const full=new Map<string,Set<string>>(), participants=new Set<string>()
   const itemSources:Record<string,string>={}
+  const itemOwners:Record<string,string>={},recordKeys:Record<string,string>={}
   const sessionItems=new Map<string,Set<string>>()
   const visible=new Map<string,{bot:string;title:string;number:number}>()
   const targets=new Map<string,string[]>()
@@ -271,6 +273,10 @@ export function resolveSources(input:Input){
     // Keep an exact item-to-session join for the panel. A Bot may have other chats in this project.
     const show=(id:string)=>{
       visible.set(key,workItem)
+      if(request&&bot){
+        itemOwners[id]=bot
+        if(r.uid&&input.recordKey)recordKeys[id]=input.recordKey(bot,r.uid)
+      }
       if(request&&seat&&seat.botId===bot&&!seat.blocked)addScope(sessionItems,session,id)
     }
     targets.set(key,[bot])
@@ -333,7 +339,7 @@ export function resolveSources(input:Input){
   const agentSources=Object.fromEntries([...memberSources].map(([id,labels])=>[observedId(id),[...labels].join('、')]))
   // Identity is useful even when this parent isn't a visible project row. It never widens coverage.
   const eligibleOwners=new Map([...seats].filter(([,s])=>!s.blocked&&!s.mixed&&s.botId).map(([id,s])=>[id,s.botId]))
-  return {automatic,additions,selectedMembers,eligibleOwners,visible,targets,work,links,itemSources,agentSources,agentItems,choices:[...choices].map(k=>gaps.apply(options.get(k)!))
+  return {automatic,additions,selectedMembers,eligibleOwners,visible,targets,work,links,itemSources,itemOwners,recordKeys,agentSources,agentItems,choices:[...choices].map(k=>gaps.apply(options.get(k)!))
       .sort((a,b)=>Number(b.key.startsWith('item-'))-Number(a.key.startsWith('item-'))),
     autoLinks:autoLinks.map(gaps.apply),hiddenLinks:[...hidden].map(k=>gaps.apply(suppressed.get(k)||missing(k))),coverage,ambiguous:review.ambiguous,
     missing:links.some(l=>l.unavailable)}
