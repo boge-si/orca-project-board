@@ -730,6 +730,9 @@ function renderNavigation(){
   else if(el('settings').open)el('settings-content').innerHTML=settings()
   el('reports').hidden=!reportPreview||!data&&!portfolio
   project.title=project.selectedOptions[0]?.textContent||''
+  const reportScope='日报与周报 · '+(single?project.title:'全部项目')
+  el('reports').title=reportScope
+  el('reports').setAttribute('aria-label',reportScope)
 }
 
 async function drill(target,trigger){

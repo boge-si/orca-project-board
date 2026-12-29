@@ -254,6 +254,47 @@ test('设置内核对混用与冲突，详情、隐藏属性、剪贴板均无�
   assert.equal(find('#report-text').value,'')
 })
 
+test('顶部报表区分全部项目和所选项目，改日期、关窗或切项目均不能复制旧内容',async t=>{
+  const a=sample('a'),b=sample('b')
+  a.project.name='红项目'
+  b.project.name='蓝项目'
+  const {find,click,change,copies}=await open(t,[a,b])
+  const show=scope=>{
+    assert.equal(find('#reports').textContent,'报表')
+    assert.equal(find('#reports').getAttribute('aria-label'),'日报与周报 · '+scope)
+    click('#reports')
+    assert.equal(find('#heading').textContent,scope+' · 日报与周报')
+    return find('#report-text').value
+  }
+  const all=show('全部项目')
+  assert.match(all,/红项目/)
+  assert.match(all,/蓝项目/)
+  click('[data-op=close]')
+  click('.ck-project')
+  await tick()
+  click('#nav [data-id=task]')
+  const red=show('红项目')
+  assert.match(red,/红项目/)
+  assert.doesNotMatch(red,/蓝项目/)
+  const before=find('[data-op=copy-report]')
+  change('#report-date','2024-02-29')
+  assert.ok(before.disabled)
+  assert.equal(find('#report-text').value,'')
+  click('[data-op=generate-report]')
+  assert.notEqual(find('#report-text').value,red)
+  change('#project','b')
+  await tick()
+  assert.equal(find('dialog').open,false)
+  before.click()
+  assert.deepEqual(copies,[])
+  const blue=show('蓝项目')
+  assert.match(blue,/蓝项目/)
+  assert.doesNotMatch(blue,/红项目/)
+  click('[data-op=copy-report]')
+  await tick()
+  assert.deepEqual(copies,[blue])
+})
+
 test('里程碑仍可新建排序、编辑、验收和二次删除，冲突保留输入，共享开关只作用于本项目',async t=>{
   const {boards,state,find,click,writes}=await open(t)
   click('.ck-project')
