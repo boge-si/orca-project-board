@@ -94,52 +94,90 @@
   }
 
   function graph(rows,ctx){
-    const links=rows.map(({parent},i)=>parent<0?'':'<path data-from="'+parent+'" data-to="'+i+'"/>').join('')
-    const boxes=rows.map(({n,depth},i)=>{
-      const col=n.child?2:Math.min(depth,2)
+    const selected=new Set(),links=[],trail=[],dividers=[]
+    for(let i=rows.findIndex(({n})=>n.id===ctx.state.teamSelected);i>=0;i=rows[i].parent)selected.add(i)
+    const boxes=rows.map(({n,depth,parent},i)=>{
+      if(parent>=0){
+        const paths=selected.has(i)?trail:links
+        paths.push('<path data-from="'+parent+'" data-to="'+i+'"/>')
+      }else if(i)dividers.push('<line x1="4" data-root="'+i+'"/>')
+      // The child badge stays with the portrait even on a first-level executor.
+      const col=Math.min(depth,2)
       return '<foreignObject x="18" y="'+(i*120)+'" width="90%" height="120" data-col="'+col+'" data-depth="'+depth+'">'+
         node(n,ctx,'graph-row',32)+'</foreignObject>'
     }).join('')
-    return '<div class="bt-graph"><div class="bt-cols" aria-hidden="true"><span>总控 / 独立 Bot</span>'+
-      '<span>总控派发 / 一级协作</span><span>子智能体 / 二级分派</span></div>'+
+    const headings=ctx.state.teamFilter?['筛选起点','直接下级','后续层级']:
+      ['总控 / 独立 Bot','总控派发 / 一级协作','子智能体 / 二级分派']
+    return '<div class="bt-graph"><div class="bt-cols" aria-hidden="true"><span>'+headings.join('</span><span>')+'</span></div>'+
       '<svg width="100%" height="'+rows.length*120+'" role="group" aria-label="派发关系图">'+
-      '<g class="bt-links" aria-hidden="true">'+links+'</g>'+boxes+'</svg></div>'
+      '<g class="bt-links" aria-hidden="true">'+dividers.join('')+links.join('')+
+      '<g class="bt-trail">'+trail.join('')+'</g></g>'+boxes+'</svg></div>'
   }
 
   // Measure the actual split pane and each HTML button. Text and avatars never
   // shrink with an SVG viewBox, including when three columns become one.
   function layoutGraph(svg){
-    const width=svg.clientWidth
+    const width=svg.getBoundingClientRect().width
     if(!width)return
-    const narrow=width<548,space=22
-    const column=(width-2*space)/3
+    const narrow=width<548,space=22,gap=8,groupGap=24
+    const column=narrow?width:(width-2*space)/3
     const boxes=[...svg.querySelectorAll('foreignObject')]
+    const last=narrow?0:2
+    const levels=Math.max(1,...boxes.map(el=>+el.dataset.depth-last))
+    const step=Math.min(24,Math.max(0,column-136)/levels) // reserve 128px plus focus margins
     svg.parentElement.classList.toggle('bt-vertical',narrow)
     const cells=boxes.map(el=>{
-      const col=+el.dataset.col
-      const x=narrow?16+Math.min(+el.dataset.depth,3)*10:col*(column+space)
-      const w=(narrow?width-x:column)-8
+      const col=narrow?0:+el.dataset.col
+      const x=col*(column+space),indent=(+el.dataset.depth-col)*step
       el.setAttribute('x',x)
-      el.setAttribute('width',w+8)
-      return {el,x,w,col:narrow?0:col}
+      el.setAttribute('width',column)
+      el.style.setProperty('--bt-indent',indent+'px')
+      return {el,left:x+4+indent,right:x+column-4,stack:col===last,children:[]}
     })
-    const heights=cells.map(({el})=>Math.ceil(el.firstElementChild.getBoundingClientRect().height)+8)
-    const lanes=[0,0,0]
-    cells.forEach((cell,i)=>{
-      const y=lanes[cell.col],h=heights[i]
-      cell.el.setAttribute('height',h)
-      cell.el.setAttribute('y',y)
-      cell.cy=y+h/2
-      lanes[cell.col]+=h+8
-    })
-    svg.style.height=Math.max(...lanes)+'px'
-    for(const link of svg.querySelectorAll('path[data-from]')){
+    const links=svg.querySelectorAll('path[data-from]')
+    // Paint the selected route last, but keep siblings in the original tree order.
+    for(const link of links)cells[link.dataset.to].parent=cells[link.dataset.from]
+    for(const cell of cells)cell.parent?.children.push(cell)
+    for(let i=cells.length-1;i>=0;i--){
+      const c=cells[i]
+      c.h=c.el.firstElementChild.getBoundingClientRect().height+8
+      const children=c.children.reduce((sum,k)=>sum+k.span+gap,0)
+      c.span=c.stack?c.h+children:Math.max(c.h,children-gap)
+    }
+
+    // Each subtree owns its full vertical span. Beyond the last column, place
+    // descendants below their parent with a separate elbow at each level.
+    function place(c,top){
+      let cursor=top+(c.stack?c.h+gap:0)
+      for(const child of c.children){
+        place(child,cursor)
+        cursor+=child.span+gap
+      }
+      const center=!c.stack&&c.children.length?(c.children[0].cy+c.children.at(-1).cy)/2:top+c.h/2
+      const y=Math.min(top+c.span-c.h,Math.max(top,center-c.h/2))
+      c.cy=y+c.h/2
+      c.bottom=y+c.h-4
+      c.el.setAttribute('height',c.h)
+      c.el.setAttribute('y',y)
+    }
+    let top=0
+    for(const root of cells)if(!root.parent){
+      root.top=top
+      place(root,top)
+      top+=root.span+groupGap
+    }
+    svg.style.height=Math.max(0,Math.ceil(top-groupGap))+'px'
+    for(const line of svg.querySelectorAll('line[data-root]')){
+      const y=cells[line.dataset.root].top-groupGap/2
+      line.setAttribute('y1',y)
+      line.setAttribute('y2',y)
+      line.setAttribute('x2',width-4)
+    }
+    for(const link of links){
       const a=cells[link.dataset.from],b=cells[link.dataset.to]
-      const same=a.col===b.col
-      const start=same?a.x+4:a.x+a.w+4
-      const bend=same?Math.min(a.x,b.x)-(narrow?10:6):b.x-space/2
-      const bypass=b.col-a.col>1?' H'+(start+space/2)+' V2':''
-      link.setAttribute('d','M'+start+' '+a.cy+bypass+' H'+bend+' V'+b.cy+' H'+(b.x+4))
+      const start=a.stack?'M'+(a.left+12)+' '+a.bottom+' V'+(a.bottom+8)+' H'+(a.left+step/2):
+        'M'+a.right+' '+a.cy+' H'+((a.right+b.left)/2)
+      link.setAttribute('d',start+' V'+b.cy+' H'+b.left)
     }
   }
 
@@ -150,9 +188,10 @@
     if(!svg)return
     layoutGraph(svg)
     if(host.ResizeObserver){
-      let width=svg.clientWidth
+      let width=svg.getBoundingClientRect().width
       resize=new host.ResizeObserver(()=>{
-        if(svg.clientWidth!==width){width=svg.clientWidth;layoutGraph(svg)}
+        const next=svg.getBoundingClientRect().width
+        if(next!==width){width=next;layoutGraph(svg)}
       })
       resize.observe(svg.parentElement)
     }
