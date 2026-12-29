@@ -29,11 +29,14 @@ npm.cmd run test:panel
 node --test tests/board81-data*.test.mjs tests/board81-report*.test.mjs tests/board81-ui-dates.test.mjs tests/board85-panel.test.mjs
 npm.cmd run build
 node scripts/preview85.mjs dist/preview85
+node tests/board85-portraits.mjs dist/preview85/portraits
 node tests/board85-ui.cjs dist/preview85/index.html dist/preview85/shots
 node tests/board85-cockpit.mjs dist/preview85/index.html dist/preview85/gallery
 ```
 
 安装目录和离线预览的脚本顺序都是 `board-data.js → board-report.js → board-team.js → board85-branches.js → panel.js`。内存桥仅在预览最后的面板脚本前注入。三份样式按公共、协作、分支的顺序加载。构建从 `scripts/panel-assets.mjs` 读取固定清单，检查额外文件。旧预览 71 和基础演练仅作历史对照，不能当作新版附件。
+
+头像用例会在新输出目录中生成纯色测试 PNG 与匿名配置，头像读取器只指向该目录。检查像素、继承、版本变化、迟到响应和全屏恢复。关系图的按钮在 SVG 的 `foreignObject` 内，照片经统一读取后用 SVG `image` 绘制，其他页面用 HTML `img`。测试目录不会打入安装包或演练附件。
 
 ## 从固定提交复建
 
