@@ -1,0 +1,106 @@
+{
+  "commit": "384691eac3c4778df17e690eccff45ea29562d69",
+  "version": "0.4.0",
+  "node": "v26.5.0",
+  "browser": "159.0.8154.113",
+  "platform": "win32",
+  "clock": "2027-01-03T04:00:00.000Z",
+  "fixture": "23a0d18a93a3a1e82e06973c7016e035c7d6e1ede788503cbf7a878e216522b3",
+  "inputs": {
+    "panel.js": "4345867dbeb832ad99ac3d30bff594c37484aa41b57be2303c1cc9905fafd554",
+    "board.css": "8c6be7d858c9c4a5f38cb310ea54f7880f135d1937175260b67bbbeda21c7100",
+    "panel.html": "10a1b67a94cd816ba8f5ab18b1356a7f730182df221c16682a47beb69c3c41c8",
+    "src/worker.ts": "6b767bb40bcdd9813acc7b5efe364c54d2f185c65df38c229aeacac034182591"
+  },
+  "load": {
+    "times": [
+      162,
+      146,
+      176,
+      163,
+      145,
+      161,
+      162
+    ],
+    "median": 162,
+    "requests": {
+      "cli.agent list": 1,
+      "cli.bot chats": 3,
+      "cli.bot item": 3,
+      "cli.bot list": 1,
+      "cli.orchestration gate-list": 1,
+      "cli.orchestration run-list": 1,
+      "cli.orchestration task-list": 1,
+      "cli.orchestration worker-list": 1,
+      "cli.repo list": 1,
+      "cli.worktree ps": 1,
+      "git.status": 1,
+      "host.agent.listSessions": 1,
+      "host.workspace.list": 1,
+      "host.workspace.readContext": 1,
+      "panel.avatar": 2,
+      "panel.board": 1,
+      "panel.projects": 1,
+      "storage.get": 3,
+      "storage.keys": 1
+    }
+  },
+  "refresh": {
+    "times": [
+      43,
+      44,
+      33,
+      27,
+      30,
+      30,
+      32
+    ],
+    "median": 32,
+    "requests": {
+      "cli.agent list": 1,
+      "cli.bot chats": 3,
+      "cli.bot item": 3,
+      "cli.bot list": 1,
+      "cli.orchestration gate-list": 1,
+      "cli.orchestration run-list": 1,
+      "cli.orchestration task-list": 1,
+      "cli.orchestration worker-list": 1,
+      "cli.repo list": 1,
+      "cli.worktree ps": 1,
+      "git.status": 1,
+      "host.agent.listSessions": 1,
+      "host.workspace.list": 1,
+      "host.workspace.readContext": 1,
+      "panel.avatar": 2,
+      "panel.board": 1,
+      "panel.projects": 1,
+      "storage.get": 3,
+      "storage.keys": 1
+    }
+  },
+  "checks": {
+    "single-late": true,
+    "unavailable-cache-retry": true,
+    "avatar-timeline": true,
+    "offline-preview": "离线预览缺少汇总或报表模块",
+    "fullscreen-420": "未发现全屏入口",
+    "fullscreen-1180": "未发现全屏入口",
+    "all-drill-return": "缺少全部项目入口",
+    "all-partial": "缺少全部项目入口",
+    "all-late": "缺少全部项目入口",
+    "large-late-report": "缺少全部项目入口",
+    "copy-denied-and-stale": "未发现报表入口"
+  },
+  "errors": [],
+  "views": 32,
+  "failures": {
+    "nav-focus-home": 32,
+    "nav-focus-task": 32,
+    "nav-focus-stage": 32,
+    "nav-focus-tree": 32,
+    "nav-focus-agent": 32,
+    "scroll-roundtrip": 32,
+    "nav-side": 16
+  },
+  "minBottomGap": 12
+}
