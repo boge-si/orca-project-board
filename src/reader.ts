@@ -225,7 +225,8 @@ function groupChats(worktrees:Row[],projectId:string,complete:boolean,installati
   for(const [session,member] of selected||[]){
     if(!owners.has(session))owners.set(session,member.botId)
     if(!sources.has(session))agents.push({id:observedId(session),source:'group-chat',parent:'',name:'主会话 '+observedId(session).slice(-6),
-      provider:'',session:'',workspace:'',job:'',state:'unknown',updated:member.updated,botId:member.botId,historyOnly:true})
+      provider:'',session:'',workspace:'',job:'',state:'unknown',updated:member.updated,botId:member.botId,historyOnly:true,
+      ...(!member.closed&&!member.evidenceOnly?{activityUnknown:true}:{})})
   }
   for(const [session,{row,workspace}] of sources){
     const linked=selected?.get(session)
@@ -244,6 +245,7 @@ function groupChats(worktrees:Row[],projectId:string,complete:boolean,installati
     const root:Agent={id,source:'group-chat',parent:'',name:'主会话 '+id.slice(-6),
       provider:publicToken(row.agentType),session:'',workspace,job:'',state,updated:linked?.evidenceOnly?0:timestamp(row.updatedAt)||linked?.updated||0,
       ...(historyOnly?{historyOnly:true}:{}),
+      ...(historyOnly&&!linked?.closed&&!linked?.evidenceOnly&&(!row.state||row.state==='unknown')?{activityUnknown:true}:{}),
       ...(botId?{botId}:{}),...(started&&!historyOnly?{stateStartedAt:started}:{})}
     agents.push(root)
     if(live&&!historyOnly)agents.push(...observedChildren(row,root))
@@ -292,11 +294,19 @@ function space(w:Row):Space{
     bot:text(w.bot),...botIdentity(w),parent:text(w.parentWorktreeId),agents:normalizeAgents(w.agents,id)}
 }
 
-export async function catalog(){
-  const repos=await cli('repo','list')
-  return rows(repos.repos).filter(r=>r.id&&r.path&&!r.sshConnectionId&&(!r.hostId||r.hostId==='local')&&!r.hidden)
+export async function readCatalog(cliFn=cli){
+  const repos=await cliFn('repo','list')
+  const entries=rows(repos.repos)
+  const projects=entries.filter(r=>text(r.id)&&text(r.path)&&!r.sshConnectionId&&(!r.hostId||r.hostId==='local')&&!r.hidden)
     .map((r):Project=>({id:r.id,name:text(r.displayName)||shortPath(r.path),path:r.path,
       kind:r.kind==='folder'?'folder':'git',remote:text(r.gitRemoteIdentity?.canonicalKey)}))
+  const partial=Boolean(repos.truncated||repos.nextCursor||repos.page?.hasMore||entries.length!==repos.repos.length||
+    entries.some(r=>!text(r.id)||!text(r.path)))
+  return {projects,partial}
+}
+
+export async function catalog(){
+  return (await readCatalog()).projects
 }
 
 export async function recentProject(projects:Project[]){
@@ -569,6 +579,18 @@ async function captureSlot<T>(label:string,fn:()=>Promise<T>,fallback:T):Promise
 }
 
 type Resolved=ReturnType<typeof resolveSources>
+
+// A task-list response covers a whole run, which can span many projects.
+// Restrict both decisions and tasks to the verified (run, task) pairs.
+function portfolioDispatches(scoped:Assignment[],all:Assignment[],foreign:Set<string>,conflicts:Set<string>){
+  const runs=new Map<string,string>()
+  for(const d of all){
+    if(!d.id||conflicts.has(d.id)||(runs.has(d.task)&&runs.get(d.task)!==d.run))runs.set(d.task,'')
+    else runs.set(d.task,d.run)
+  }
+  return scoped.filter(d=>!foreign.has(d.space)&&runs.get(d.task)===d.run)
+}
+
 function sourceImpact(before:Resolved,after:Resolved,batch:string[],agents:Agent[],observations:(r:Resolved)=>Agent[],bots:BotInfo[]){
   const ids=batch.map(key=>key.replace(/^auto-/,'')),targets=new Set(ids.flatMap(k=>before.targets.get(k)||[]))
   const affected=(r:Resolved)=>[...r.visible].filter(([key,item])=>ids.includes(key)||
@@ -600,6 +622,7 @@ export async function collect(
     gitFn?:(w:Space,base:string)=>Promise<GitInfo>
     links?:LinkRequest
     lookupOnly?:boolean
+    portfolio?:{recordKey:(bot:string,uid:string)=>string}
     proposal?:{keys:string[];hidden:string[];batch:string[]}
     groupName?:string
     onBotHomes?:(homes:string[])=>void
@@ -612,11 +635,17 @@ export async function collect(
   const modules:ModuleMap={}
 
   const liveDispatches=new Set<string>(),dispatchConflicts=new Set<string>()
-  let botListPartial=false
+  const readGitStatus=project.kind==='git'&&!deps.lookupOnly&&!deps.portfolio
+  let botListPartial=false,agentListPartial=false
   // Independent slots prevent completion-order races from altering module partial/updatedAt state.
   const [state,agentsSlot,workersSlot,botsSlot,runsSlot]=await Promise.all([
     cliFn('worktree','ps','--limit','10000'),
-    captureSlot('父会话',async()=>rows((await cliFn('agent','list')).agents),[] as Row[]),
+    captureSlot('父会话',async()=>{
+      const data=await cliFn('agent','list')
+      const agents=rows(data.agents)
+      agentListPartial=!!(data.truncated||data.nextCursor||data.page?.hasMore||data.agents.length!==agents.length)
+      return agents
+    },[] as Row[]),
     captureSlot('派发',()=>fetchAssignments(cliFn,MAX_PAGES,liveDispatches,dispatchConflicts),{items:[] as Assignment[],incomplete:false}),
     captureSlot('机器人',async()=>{
       const data=await cliFn('bot','list')
@@ -625,7 +654,7 @@ export async function collect(
         data.bots.length!==bots.length||bots.some(b=>!b.id))
       return bots
     },[] as BotInfo[]),
-    captureSlot('运行名称',()=>fetchRunList(cliFn),{items:[] as {id:string;objective:string}[],incomplete:false})
+    captureSlot('运行名称',async()=>deps.portfolio?{items:[],incomplete:false}:fetchRunList(cliFn),{items:[] as {id:string;objective:string}[],incomplete:false})
   ])
 
   const worktrees=rows(state.worktrees)
@@ -635,9 +664,10 @@ export async function collect(
   if(incomplete) warnings.push('工作区列表不完整')
 
   modules.agents=agentsSlot.ok
-    ? {ok:true,partial:false,updatedAt:agentsSlot.updatedAt}
+    ? {ok:true,partial:agentListPartial,updatedAt:agentsSlot.updatedAt}
     : {ok:false,partial:false,updatedAt:null,error:agentsSlot.error}
   if(!agentsSlot.ok&&agentsSlot.error) warnings.push(agentsSlot.error)
+  if(agentListPartial)warnings.push('父会话列表不完整')
 
   if(!workersSlot.ok&&workersSlot.error) warnings.push(workersSlot.error)
   if(workersSlot.value.incomplete) warnings.push('派发列表不完整')
@@ -669,12 +699,28 @@ export async function collect(
   const members=request?await memberIndex(botsSlot.value,cliFn,memberWarnings,query):new Map<string,Member|null>()
   if([...members.values()].includes(null))memberWarnings.push('部分成员归属冲突，已隐藏')
   warnings.push(...memberWarnings)
+  const foreignTrees=new Set<string>(worktrees.filter(w=>w.repoId&&w.repoId!==project.id&&!w.botHome).map(w=>w.worktreeId).filter(Boolean))
+  // Keep contradictory workspaces visible as negative evidence to the member
+  // resolver, without projecting their group observations into this project.
+  if(deps.portfolio)for(const w of local){
+    if(w.repoId!==project.id)continue
+    const id=text(w.worktreeId)
+    if(id&&!foreignTrees.has(id)&&(!id.includes('::')||id.startsWith(project.id+'::')))continue
+    w.repoId=''
+    modules.worktrees.partial=true
+    warnings.push('部分工作区归属冲突')
+  }
   const spaces=local.filter(w=>w.repoId===project.id).map(space)
     .sort((a,b)=>Number(b.main)-Number(a.main)||a.name.localeCompare(b.name))
-  const dispatch=workersSlot.value.items.filter(d=>belongsTo(d.space,project,spaces))
-  const runIds=deps.lookupOnly?[]:[...new Set(dispatch.map(d=>d.run))]
+  const allDispatches=workersSlot.value.items
+  const scopedDispatches=allDispatches.filter(d=>belongsTo(d.space,project,spaces))
+  const dispatch=deps.portfolio?portfolioDispatches(scopedDispatches,allDispatches,foreignTrees,dispatchConflicts):scopedDispatches
+  const tasksByRun=new Map<string,Set<string>>()
+  if(!deps.lookupOnly)for(const d of dispatch){
+    if(!tasksByRun.has(d.run))tasksByRun.set(d.run,new Set())
+    tasksByRun.get(d.run)!.add(d.task)
+  }
   const runs=new Map<string,string>(runsSlot.value.items.map(r=>[r.id,r.objective]))
-  const foreignTrees=new Set(worktrees.filter(w=>w.repoId&&w.repoId!==project.id&&!w.botHome).map(w=>w.worktreeId).filter(Boolean))
   const peopleRows=agentsSlot.value.filter(a=>a.paneKey&&!groupSession(text(a.orcaSessionId))&&
     (!a.hostId||a.hostId==='local')&&!foreignTrees.has(a.worktreeId))
   const people=new Map<string,string>(peopleRows.filter(a=>a.title).map(a=>[a.paneKey,a.title]))
@@ -689,11 +735,12 @@ export async function collect(
   let gitOk=0, gitFailed=0, gitPartial=false
   let botItemOk=0, botItemFailed=0, botItemsIncomplete=false
   let runDetailOk=0, runDetailFailed=0
+  let runPartial=dispatch.length<scopedDispatches.length
 
   const [trees,itemBatches,batches]=await Promise.all([
     parallel(spaces,async w=>{
       let git:GitInfo|null=null
-      if(project.kind==='git'&&!deps.lookupOnly){
+      if(readGitStatus){
         const slot=await captureSlot(w.name+' Git ',()=>gitFn(w,base),null as GitInfo|null)
         if(slot.ok&&slot.value){
           git=slot.value
@@ -720,13 +767,26 @@ export async function collect(
       if(slot.error) warnings.push(slot.error)
       return [] as ItemSource[]
     },2),
-    parallel(runIds,async id=>{
+    parallel([...tasksByRun],async ([id,expected])=>{
+      function scoped(data:Row,field:'tasks'|'gates'){
+        const all=rows(data[field])
+        if(!deps.portfolio)return all
+        if(data.truncated||data.nextCursor||data.page?.hasMore||all.length!==data[field].length)runPartial=true
+        return all.filter(row=>{
+          const run=text(row.run_id||row.runId)
+          if(run&&run!==id){runPartial=true;return false}
+          if(!expected.has(text(field==='tasks'?row.id:row.task_id||row.taskId)))return false
+          if(field==='gates'&&['','unknown'].includes(text(row.status||row.state))){runPartial=true;return false}
+          return true
+        })
+      }
       const [taskSlot,gateSlot]=await Promise.all([
-        captureSlot('编排任务',async()=>rows((await cliFn('orchestration','task-list','--run',id,'--full')).tasks).map(task),[] as Task[]),
-        captureSlot('决策',async()=>rows((await cliFn('orchestration','gate-list','--run',id,'--full')).gates).map((g):Gate=>({
+        captureSlot('编排任务',async()=>scoped(await cliFn('orchestration','task-list','--run',id,'--full'),'tasks').map(task),[] as Task[]),
+        captureSlot('决策',async()=>scoped(await cliFn('orchestration','gate-list','--run',id,'--full'),'gates').map((g):Gate=>({
           task:text(g.task_id||g.taskId),state:text(g.status||g.state),title:text(g.question||g.title||g.prompt)||'待处理决策'
         })),[] as Gate[])
       ])
+      if(deps.portfolio&&new Set(taskSlot.value.map(t=>t.id)).size<expected.size)runPartial=true
       if(taskSlot.ok) runDetailOk++; else {runDetailFailed++; if(taskSlot.error) warnings.push(taskSlot.error)}
       if(gateSlot.ok) runDetailOk++; else {runDetailFailed++; if(gateSlot.error) warnings.push(gateSlot.error)}
       return {tasks:taskSlot.value,gates:gateSlot.value}
@@ -734,11 +794,11 @@ export async function collect(
   ])
 
   // Deterministic module aggregation (independent of Promise completion order).
-  const orchSuccesses=[workersSlot.ok?1:0,runsSlot.ok?1:0,runDetailOk].reduce((a,b)=>a+b,0)
+  const orchSuccesses=[workersSlot.ok?1:0,runsSlot.ok&&!deps.portfolio?1:0,runDetailOk].reduce((a,b)=>a+b,0)
   const orchFailures=[workersSlot.ok?0:1,runsSlot.ok?0:1,runDetailFailed].reduce((a,b)=>a+b,0)
-  const orchIncomplete=workersSlot.value.incomplete||runsSlot.value.incomplete
+  const orchIncomplete=workersSlot.value.incomplete||runsSlot.value.incomplete||runPartial
   const orchUpdatedAt=orchSuccesses>0
-    ? Math.max(workersSlot.updatedAt||0,runsSlot.updatedAt||0,runDetailOk>0?now():0)
+    ? Math.max(workersSlot.updatedAt||0,deps.portfolio?0:runsSlot.updatedAt||0,runDetailOk>0?now():0)
     : null
   modules.orchestration={
     ok:orchFailures===0,
@@ -757,19 +817,19 @@ export async function collect(
     ...(botsAnyFail?{error:botsAnyOk?'部分机器人事项读取失败':botsSlot.error||'机器人读取失败'}:{})
   }
 
-  if(project.kind==='git'&&!deps.lookupOnly){
+  if(readGitStatus){
     modules.git=gitFailed>0
       ? {ok:false,partial:gitOk>0||gitPartial,updatedAt:gitOk>0?now():null,error:gitOk>0?'部分工作树 Git 状态不可读':'Git 状态不可读'}
       : {ok:true,partial:gitPartial,updatedAt:now()}
   }
 
-  const sources=itemBatches.flat()
+  const sources=itemBatches.flat().filter(s=>!deps.portfolio||!s.entry.dispatches.some(d=>dispatchConflicts.has(d)))
   const projectsSlot=await captureSlot('项目归属',()=>resolveProjectIds(cliFn,project,members,sources),undefined)
   if(!projectsSlot.ok)warnings.push('部分项目标识无法核实')
   const choicesPartial=incomplete||botListPartial||!!request?.unavailable||!projectsSlot.ok||botsAnyFail||botItemsIncomplete||memberWarnings.length>0||
     !workersSlot.ok||workersSlot.value.incomplete
   const installationId=text(state.installationId)
-  const sourceInput={project,request,sources,members,bots:botsSlot.value,
+  const sourceInput={project,request,sources,members,bots:botsSlot.value,recordKey:deps.portfolio?.recordKey,
     assignments:workersSlot.value.items,trees:local.map(w=>treeEvidence(w,installationId)),complete:!incomplete&&!request?.unavailable,partial:choicesPartial}
   const resolved=resolveSources(sourceInput)
   const input={project,spaces,people,peopleMeta,bots:botsSlot.value,assignments:dispatch,runs,items:resolved.automatic,
@@ -806,7 +866,8 @@ export async function collect(
     ...linked,
     ...(impact?{impact}:{}),
     links:resolved.links,choices:resolved.choices,itemSources:resolved.itemSources,agentSources:resolved.agentSources,
-    ...(request?{agentItems:resolved.agentItems}:{}),
+    ...(request?{agentItems:resolved.agentItems,itemOwners:resolved.itemOwners}:{}),
+    ...(deps.portfolio?{recordKeys:resolved.recordKeys}:{}),
     choicesPartial,ambiguous:resolved.ambiguous,autoLinks:resolved.autoLinks,hiddenLinks:resolved.hiddenLinks,coverage:resolved.coverage,
     trees,
     warnings:uniqueWarnings,

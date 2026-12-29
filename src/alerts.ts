@@ -23,9 +23,8 @@ export function sanitizeAlertKind(raw:string|undefined,fallback='attention'):str
   return SAFE_ALERT_KINDS.has(k)?k:fallback
 }
 
-export function alerts(data:Snapshot,stages:ReturnType<typeof makeStages>){
+export function alerts(data:Snapshot,stages:ReturnType<typeof makeStages>,now=new Date()){
   const rows:Alert[]=[]
-  const now=new Date()
   const today=[now.getFullYear(),String(now.getMonth()+1).padStart(2,'0'),String(now.getDate()).padStart(2,'0')].join('-')
   const add=(op:Alert['op'],id:string,kind:string,summary:string,tone:Alert['tone']='warn')=>
     rows.push({op,id,kind:sanitizeAlertKind(kind),summary,tone})
@@ -48,7 +47,7 @@ export function alerts(data:Snapshot,stages:ReturnType<typeof makeStages>){
     if(w.git?.localAhead)add('tree',w.id,'unmerged',w.name+' · '+w.git.localAhead+' 个独有提交','neutral')
     if(w.git?.behind)add('tree',w.id,'behind',w.name+' · '+w.git.behind+' 个提交')
     if(w.git?.ahead)add('tree',w.id,'ahead',w.name+' · '+w.git.ahead+' 个提交','neutral')
-    if(!w.main&&w.state==='inactive'&&w.updated&&Date.now()-w.updated>86400000)add('tree',w.id,'idle_24h',w.name,'neutral')
+    if(!w.main&&w.state==='inactive'&&w.updated&&now.getTime()-w.updated>86400000)add('tree',w.id,'idle_24h',w.name,'neutral')
   }
   return rows
 }
