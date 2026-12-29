@@ -92,6 +92,18 @@ export type Inputs = {
 export const shortPath = (id:string) => id.replaceAll('\\','/').split('/').pop() || '未知工作区'
 export const keyPath = (id:string) => id.replaceAll('\\','/').toLowerCase()
 
+// Some host versions use a short opaque suffix, others put the absolute
+// checkout path after the repository ID. Registered checkouts may live outside
+// the repository root. Only compare paths when both fields describe a path.
+export function matchesWorktree(projectId:string,id:string,path:string){
+  if(!id)return false
+  if(!id.includes('::'))return true
+  if(!id.startsWith(projectId+'::'))return false
+  const suffix=id.slice(projectId.length+2)
+  if(!/^(?:[a-z]:)?[/\\]/i.test(suffix))return true
+  return typeof process!=='undefined'&&process.platform==='win32'?keyPath(suffix)===keyPath(path):suffix===path
+}
+
 export const isCompletedStatus = (s:string) => ['completed','done','succeeded','success'].includes(s)
 export const isActiveStatus = (s:string) => ['working','running','dispatched','active','in_progress','live'].includes(s)
 export const isAttentionStatus = (s:string) =>

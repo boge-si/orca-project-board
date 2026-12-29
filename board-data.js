@@ -237,7 +237,7 @@
       risk('stage',stage.id,stage.state)
     }
     for(const task of tasks.values()){
-      const botId=task.agentLinkSource==='id'&&!task.agentLinkInferred?owner(agents.get(task.agentId)):''
+      const botId=task.agentLinkSource==='id'&&!task.agentLinkInferred&&task.verifiedAgent!==false?owner(agents.get(task.agentId)):''
       // Task IDs are scoped to the source project, including in the global counters.
       const identity=key('task',projectId,task.id)
       const row=entry('task',task,identity,botId)
@@ -291,7 +291,7 @@
     const {agents,canonical,owner}=teamSessions(records,project,now)
     const tasks=index(invalid?[]:s.tasks,project,'task'),stages=index(invalid?[]:s.stages,project,'stage')
     const trees=index(invalid?[]:s.trees,project,'tree')
-    const branches=s.branches?new Set(list(s.branches.trees).map(w=>w.id)):null
+    const branches=new Set(list(s.branches?.trees).map(w=>w.id))
     const names=new Map(),members=new Map(),appointments=new Map()
     const rows=new Map(),nodes=new Map(),byStage=new Map()
     const leaders=new Set(),nonLeaders=new Set()
@@ -329,12 +329,16 @@
       const act=activity(a,now),active=act==='working'
       if(act==='unknown')project.partial=true
       const current=active||act==='observed'&&!a.interrupted&&!ended(a)&&!stale(a,now)
-      const tree=trees.get(a.workspace),job=jobs.get(a.id)
+      // An inventory row with a mismatching checkout can be absent from the
+      // verified branch list. It must not open a different worktree by name.
+      const tree=s.project?.kind==='git'&&!branches.has(a.workspace)?null:trees.get(a.workspace)
+      const job=jobs.get(a.id)
       const role=current?assignmentLabel(a.assignmentRole):''
       const row={id:a.id,botId,name:names.get(botId),botName:names.get(botId),active,role:role||appointments.get(botId)||'',
         state:a.state,child:!!(a.nativeChild||a.parent||a.issuedBy||a.ownerSource==='派发来源'),source:'',parent:'',updated:a.updated,
         task:current?id(job?.name):'',taskId:current?id(job?.id):'',inherited:!a.botId||a.ownerSource==='来自主会话',
-        worktreeId:tree?.id||'',branch:tree&&s.project?.kind!=='folder'&&(!branches||branches.has(tree.id))?tree.branch||tree.name:''}
+        historical:act==='history'||ended(a),unknown:act==='unknown',
+        worktreeId:tree?.id||'',branch:tree&&s.project?.kind!=='folder'?tree.branch||tree.name:''}
       if(row.child)row.name=row.task||(a.nativeChild?'子智能体':'工作器')+' · '+row.botName
       else if(!a.assigned&&!a.dispatchId&&!a.taskId&&!a.primaryTaskId&&(a.source==='group-chat'||a.onMain||tree?.main))row.source='自主执行'
       rows.set(a.id,row)

@@ -4,6 +4,7 @@
   const modes={tree:'层级',graph:'关系图',cards:'卡片'}
   const origins={'总控派发':'lead','子智能体':'sub','二级分派':'downstream','自主执行':'self'}
   const status=n=>n.active?'工作中':n.issuerOnly?'派发方':n.memberOnly?'项目成员':
+    n.historical?'已结束':n.unknown?'待核实':
     n.state==='blocked'?'受阻':['needs_you','needs-you','permission','approval_needed','decision','input_required'].includes(n.state)?
       '待确认':n.state==='waiting'?'等待中':n.state==='paused'?'已暂停':'空闲'
   const badge=n=>'<span class="bt-status'+(n.active?' bt-working':'')+'">'+status(n)+'</span>'
@@ -12,12 +13,17 @@
   const button=(action,id,ctx)=>' type="button" data-op="team-'+action+'" data-id="'+ctx.esc(id)+'"'
   function render(ctx){
     const {state,esc}=ctx
-    const team=host.BoardData.team(ctx.data)
+    const team=ctx.team||host.BoardData.team(ctx.data)
     const view=Object.hasOwn(modes,state.teamView)?state.teamView:'tree'
+    const target=team.nodes.find(n=>n.id===state.teamSelected)||team.agent(state.teamSelected)
+    // A jump from the overview may refer to another source or to an execution
+    // that has since ended. Show that record without adding it to the roster.
+    if(target&&state.teamFilter&&target.source!==state.teamFilter)state.teamFilter=''
     const filter=Object.hasOwn(origins,state.teamFilter)?state.teamFilter:''
     const visible=team.nodes.filter(n=>!filter||n.source===filter)
-    const selected=visible.find(n=>n.id===state.teamSelected)||visible[0]
-    state.teamSelected=selected?.id||''
+    const unresolved=!target&&state.teamSelected&&ctx.data.agents?.some(a=>a.id===state.teamSelected)
+    const selected=target||visible[0]
+    if(!unresolved)state.teamSelected=selected?.id||''
     const count=team.nodes.filter(n=>n.active&&!n.memberOnly).length
     const summary=team.partial?count?'已确认 '+count+' 运行中':'部分记录不可读':count+' 运行中'
     const filters=['',...Object.keys(origins)].map(s=>'<button'+button('filter',s,ctx)+
@@ -28,13 +34,15 @@
       '<div class="bt-filter" role="group" aria-label="筛选执行来源">'+filters+'</div>'+
       '<div class="bt-modes" role="group" aria-label="智能体展示视图">'+controls+'</div></div>'
     let body
-    if(!selected){
+    if(!selected&&!unresolved){
       body='<p class="bt-empty" role="status">'+(filter?'当前没有符合筛选的执行记录':
         team.partial?'暂时没有可核实的项目成员，请刷新后重试':'尚无项目成员或活跃派发')+'</p>'
     }else{
       const rows=hierarchy(visible)
       const content=view==='graph'?graph(rows,ctx):view==='cards'?cards(rows,ctx):tree(rows,ctx)
-      body='<div class="bt-split"><div class="bt-content">'+content+'</div>'+detail(selected,team.nodes,ctx)+'</div>'
+      const info=unresolved?'<aside class="bt-detail" aria-label="执行详情"><h2>执行详情</h2>'+
+        '<p role="status">执行会话的归属暂时无法核实。</p></aside>':detail(selected,team.nodes,ctx)
+      body='<div class="bt-split"><div class="bt-content">'+content+'</div>'+info+'</div>'
     }
     return '<div class="board-team">'+toolbar+body+'</div>'
   }
@@ -180,8 +188,10 @@
       state.teamSelected=id
       if(state.teamFilter&&![...ctx.root.querySelectorAll('.bt-content [data-op="team-select"]')].some(b=>b.dataset.id===id))state.teamFilter=''
     }else if(op==='team-view'&&Object.hasOwn(modes,id))state.teamView=id
-    else if(op==='team-filter'&&(!id||Object.hasOwn(origins,id)))state.teamFilter=id
-    else return false
+    else if(op==='team-filter'&&(!id||Object.hasOwn(origins,id))){
+      state.teamFilter=id
+      if(id&&(ctx.team||host.BoardData.team(ctx.data)).agent(state.teamSelected)?.source!==id)state.teamSelected=''
+    }else return false
     const focused=el.ownerDocument.activeElement===el
     ctx.render()
     if(focused){
