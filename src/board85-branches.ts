@@ -8,7 +8,6 @@ import type {collect} from './reader.ts'
 
 type Board=Pick<Awaited<ReturnType<typeof collect>>,'trees'|'agents'|'tasks'|'bots'|'dispatchCount'|'modules'>
 type Tree=Board['trees'][number]
-type Actor=Agent & {nativeChild?:boolean;issuedBy?:string;issuerBotId?:string}
 type Action='main'|'active'|'review'|'merge'|'clean'
 type Decision={action:Action;reason:string}
 type Person={botId:string;name:string;sub:boolean;active:boolean}
@@ -21,7 +20,7 @@ type Push='verified'|'different'|'absent'|'tracked'|'outdated'|'unknown'
 export type BranchSummary=Record<'total'|'active'|'merge'|'clean'|'review'|'actionable',number|null>
 export type BranchTree=Decision & {
   id:string;branch:string;folder:string;main:boolean;occupation:Occupancy
-  ahead:number|null;behind:number|null;changes:number|null;files:string[]
+  ahead:number|null;behind:number|null;upstreamAhead:number|null;upstreamBehind:number|null;changes:number|null
   commit:Commit|null;pr:Review|null;pushed:Push
 }
 export type BranchReport={
@@ -41,11 +40,6 @@ function label(value:string){
 function branchName(value:string){
   return value&&value.length<=240&&!privateText.test(value)&&!/[ :@]/.test(value)&&
     !value.startsWith('/')&&!value.startsWith('~/')&&!value.includes('..')?value:''
-}
-function fileNames(tree:Tree){
-  return (tree.git?.dirtyFiles??[]).slice(0,12)
-    .filter(name=>!/^([a-z]:|[\\/]|~[/\\])/i.test(name))
-    .map(name=>label(shortPath(name.replace(/\/$/,'')))).filter(Boolean)
 }
 
 function complete(board:Board,key:keyof Board['modules']){
@@ -88,11 +82,12 @@ function activity(board:Board,inventory:boolean){
   const covered=inventory&&complete(board,'agents')&&complete(board,'orchestration')&&
     new Set(attempts.map(a=>a.id)).size===board.dispatchCount
 
-  function person(a:Actor,active:boolean):Person|null{
-    let node:Actor|undefined=a
+  function person(a:Agent,active:boolean):Person|null{
+    let node:Agent|undefined=a
     const seen=new Set<string>()
     while(node&&!seen.has(node.id)){
-      if(node.ownerSource==='归属冲突'||byId.get(node.id)?.length!==1)return null
+      if(node.ownerSource==='归属冲突'||byId.get(node.id)?.length!==1||
+        node.botId&&node.ownerId&&node.botId!==node.ownerId)return null
       seen.add(node.id)
       // An issuer may supply an inherited portrait, never replace the executing Bot.
       const botId=node.botId||node.ownerId||node.issuerBotId
@@ -123,7 +118,7 @@ function activity(board:Board,inventory:boolean){
     const settled=(a:Agent|Assignment)=>endedExecution(a.state)&&!a.attention?.requiresAction&&
       (!a.liveness||['exited','ended','stopped','settled'].includes(a.liveness))
     const idle=covered&&['inactive','idle'].includes(tree.state)&&tree.terminals===0&&
-      sessions.every(a=>!a.activityUnknown&&a.ownerSource!=='归属冲突'&&byId.get(a.id)?.length===1&&settled(a))&&
+      sessions.every(a=>!a.activityUnknown&&settled(a)&&person(a,false))&&
       jobs.every(settled)&&linked.every(t=>endedExecution(t.status))
     return {state:idle?'idle':'unknown',current,last}
   }
@@ -143,8 +138,8 @@ export function branchCounts(p:Project,board:Board):BranchSummary{
   if(p.kind!=='git')return summary([],false,false,false)
   const scope=scopedTrees(p,board),occupation=activity(board,scope.complete)
   const states=scope.trees.map(tree=>tree.main?'main':occupation(tree).state)
-  return summary(states.map(s=>s==='idle'||s==='unknown'?'review':s),
-    scope.complete,!states.includes('unknown'),states.every(s=>s==='main'||s==='active'))
+  const known=!states.length||complete(board,'git')&&states.every(s=>s==='main'||s==='active')
+  return summary(states.map(s=>s==='idle'||s==='unknown'?'review':s),scope.complete,!states.includes('unknown'),known)
 }
 
 type Ref={sha:string;time:number|null;subject:string;symref:string}
@@ -217,8 +212,8 @@ type Remote={
   nameWithOwner:string;defaultBranchRef:RemoteRef;refs:Page<RemoteRef>
   open:Page<Pull>&{totalCount:number};past:Page<Pull>
 }
-function validPage<T>(page:Page<T>,valid:(x:T)=>boolean){
-  return Array.isArray(page?.nodes)&&typeof page.pageInfo?.hasNextPage==='boolean'&&page.nodes.every(valid)
+function validPage<T>(page:Page<T>,limit:number,valid:(x:T)=>boolean){
+  return Array.isArray(page?.nodes)&&page.nodes.length<=limit&&typeof page.pageInfo?.hasNextPage==='boolean'&&page.nodes.every(valid)
 }
 const validRef=(ref:RemoteRef)=>!!ref&&typeof ref.name==='string'&&!!ref.name&&oid(ref.target?.oid)
 function parseGitHub(raw:string,repo:string){
@@ -228,8 +223,8 @@ function parseGitHub(raw:string,repo:string){
     typeof pr.baseRefName==='string'&&oid(pr.headRefOid)&&
     (pr.headRepository===null||typeof pr.headRepository?.nameWithOwner==='string')
   if(data.errors?.length||r?.nameWithOwner?.toLowerCase()!==repo.toLowerCase()||!validRef(r.defaultBranchRef)||
-    !validPage(r.refs,validRef)||!validPage(r.open,p=>validPull(p)&&p.state==='OPEN')||
-    !validPage(r.past,p=>validPull(p)&&['MERGED','CLOSED'].includes(p.state))||
+    !validPage(r.refs,100,validRef)||!validPage(r.open,50,p=>validPull(p)&&p.state==='OPEN')||
+    !validPage(r.past,50,p=>validPull(p)&&['MERGED','CLOSED'].includes(p.state))||
     count(r.open.totalCount)===null||(!r.open.pageInfo.hasNextPage&&r.open.totalCount!==r.open.nodes.length))return null
   const heads=new Map(r.refs.nodes.map(n=>[n.name,n.target.oid]))
   if(heads.size!==r.refs.nodes.length)return null
@@ -238,14 +233,15 @@ function parseGitHub(raw:string,repo:string){
   heads.set(base.name,base.target.oid)
   const pulls=indexBy([...r.open.nodes,...r.past.nodes].filter(p=>
     p.headRepository?.nameWithOwner.toLowerCase()===repo.toLowerCase()),p=>p.headRefName)
-  return {base:base.name,heads,pulls,open:r.open.totalCount,refsComplete:!r.refs.pageInfo.hasNextPage,
-    openComplete:!r.open.pageInfo.hasNextPage,historyComplete:!r.past.pageInfo.hasNextPage}
+  const refsComplete=!r.refs.pageInfo.hasNextPage
+  return {base:base.name,heads,pulls,open:r.open.totalCount,refsComplete,
+    complete:refsComplete&&!r.open.pageInfo.hasNextPage&&!r.past.pageInfo.hasNextPage}
 }
 type GitHub=NonNullable<ReturnType<typeof parseGitHub>>
 
 function checkResult(rollup:Rollup|null):Checks{
   const rows=rollup?.contexts?.nodes
-  if(!rollup||!Array.isArray(rows)||!rows.length||rows.length!==rollup.contexts.totalCount)return 'unknown'
+  if(!rollup||!Array.isArray(rows)||!rows.length||rows.length>50||rows.length!==rollup.contexts.totalCount)return 'unknown'
   if(['ERROR','FAILURE'].includes(rollup.state))return 'failed'
   if(rollup.state!=='SUCCESS')return 'pending'
   // A successful rollup can include skipped checks. Require an actual success for every context.
@@ -263,20 +259,21 @@ function reviewFor(github:GitHub|null,branch:string,head:string|undefined,base:s
   const latest=pr.commits?.nodes?.[0]?.commit
   const rollup=latest?.oid===pr.headRefOid?latest.statusCheckRollup:null
   const checks=checkResult(rollup)
-  const ready=matches&&checks==='passed'&&pr.state==='OPEN'&&pr.mergeable==='MERGEABLE'&&pr.mergeStateStatus==='CLEAN'&&pr.isDraft===false&&
+  const ready=github.complete&&matches&&github.heads.get(branch)===head&&checks==='passed'&&pr.state==='OPEN'&&
+    pr.mergeable==='MERGEABLE'&&pr.mergeStateStatus==='CLEAN'&&pr.isDraft===false&&
     (pr.reviewDecision===null||pr.reviewDecision==='APPROVED')
   return {number:pr.number,state:pr.state,checks,ready,matches}
 }
 
 async function readRepository(p:Project,execute:Runner){
-  const git=(...args:string[])=>execute('git',['--no-optional-locks','-C',p.path,'-c','core.quotePath=false',...args]).catch(()=>'')
+  const git=(...args:string[])=>execute('git',['--no-optional-locks','-C',p.path,...args]).catch(()=>'')
   const [raw,worktrees,origin]=await Promise.all([
     git('for-each-ref','--format=%(refname)%00%(objectname)%00%(committerdate:unix)%00%(symref)%00%(subject)','refs/heads','refs/remotes/origin'),
     git('worktree','list','--porcelain'),git('remote','get-url','origin')
   ])
   const refs=refsFrom(raw),checkouts=checkoutIndex(worktrees)
   const repo=/^(https:\/\/|ssh:\/\/git@|git@)/i.test(origin)?githubRepo(origin):''
-  const conflict=!!p.remote&&githubRepo(p.remote).toLowerCase()!==repo.toLowerCase()
+  const conflict=!!origin&&!!p.remote&&githubRepo(p.remote).toLowerCase()!==repo.toLowerCase()
   const [owner,name]=repo.split('/')
   const github=repo&&!conflict?await execute('gh',['api','graphql','--hostname','github.com',
     '-f','query='+query,'-f','owner='+owner,'-f','name='+name]).then(s=>parseGitHub(s,repo)).catch(()=>null):null
@@ -342,7 +339,7 @@ function decide(tree:Tree,row:Omit<BranchTree,keyof Decision>,verified:boolean,g
   if(behind>0&&tree.updated>0&&Date.now()-tree.updated>86400000)return check('工作树已闲置超过一天且落后主干。请先核对是否还有需要保留的内容。')
   if(!github)return check('远端状态未核实。本机跟踪记录无法证明最新提交已经合入或检查已经通过。')
   if(!verified)return check('主干、工作树或远端记录未能相互印证。请核对分支、锁定状态和当前提交。')
-  if(!github.openComplete)return check('开放 PR 列表不完整，先确认是否还有其他待处理的 PR。')
+  if(!github.complete)return check('远端清单不完整，请先核对分支及对应的 PR。')
   if(!pr)return check('未查到对应的 PR，无法核实合入和检查状态。请先核对提交去向。')
   if(!pr.matches)return check('PR 的来源、目标或最新提交与本地记录不一致。请先核对 PR。')
   if(pr.state==='CLOSED')return check('PR 已关闭，尚无合入证明。请保留工作树。')
@@ -367,8 +364,10 @@ function projectTrees(p:Project,board:Board,scope:ReturnType<typeof scopedTrees>
     const compared=!!base&&git?.base===base&&!git.divergenceUnavailable
     const row={
       id:branchKey(p.id,tree.id),branch,main,folder:label(shortPath(tree.path))||'目录名不可用',
-      occupation:occupation(tree),changes:count(git?.changes),files:fileNames(tree),
+      // A basename can itself identify private work. Only project the status count.
+      occupation:occupation(tree),changes:count(git?.changes),
       ahead:compared?count(git?.localAhead):null,behind:compared?count(git?.localBehind):null,
+      upstreamAhead:count(git?.ahead),upstreamBehind:count(git?.behind),
       commit:commit(ref,git?.head),pushed:pushState(repo,branch,git?.head),pr:reviewFor(repo.github,branch,git?.head,base)
     }
     const consistent=verified&&complete(board,'git')&&!!branch&&paths.get(path)?.length===1&&
@@ -395,15 +394,23 @@ export async function readBranches(p:Project,board:Board,execute:Runner=run):Pro
       notice:p.kind!=='git'?'这是文件夹项目，没有 Git 分支。':scope.complete?'尚无登记的工作树。':'工作树列表暂不可读。',
       summary:branchCounts(p,board),trees:[],remoteBranches:[]}
   }
-  const repo=await readRepository(p,execute!==run||isAbsolute(p.path)?execute:async()=>'')
+  const readable=scope.trees.some(t=>t.git)
+  const repo=await readRepository(p,readable&&(execute!==run||isAbsolute(p.path))?execute:async()=>'')
   const info=baseline(p,scope,repo)
   const trees=projectTrees(p,board,scope,repo,info)
   const {github}=repo
-  const partial=!!github&&(!github.refsComplete||!github.openComplete||!github.historyComplete)
+  const partial=!!github&&!github.complete
+  const localComplete=complete(board,'git')&&trees.every(t=>t.changes!==null)
+  const activeKnown=!trees.some(t=>!t.main&&t.occupation.state==='unknown')
+  const totals=summary(trees.map(t=>t.action),scope.complete,activeKnown,localComplete)
+  if(!github||partial||!repo.refs.size||!repo.checkouts.get(pathKey(p.path))){
+    totals.merge=totals.clean=totals.actionable=null
+  }
   const notice=[!scope.complete?'工作树清单不完整，以下仅显示已核实的记录。':'',
+    !readable?'Git 状态暂不可读，已保留工作树和占用记录。':'',
     repo.conflict?'仓库标识与 origin 不一致，未查询 GitHub。':'',
     partial?'远端清单仅覆盖前 100 个分支、最近各 50 条开放和历史 PR。未列出不代表不存在。':''].filter(Boolean).join(' ')
   return {projectKey,repo:repo.repo,base:info.base,sync:info.sync,commit:info.commit,openPrCount:github?.open??null,
-    online:!!github,partial:partial||!scope.complete,notice,trees,remoteBranches:otherBranches(repo,trees,info.base),
-    summary:summary(trees.map(t=>t.action),scope.complete,!trees.some(t=>!t.main&&t.occupation.state==='unknown'),true)}
+    online:!!github,partial:partial||!scope.complete||!localComplete,notice,trees,remoteBranches:otherBranches(repo,trees,info.base),
+    summary:totals}
 }
