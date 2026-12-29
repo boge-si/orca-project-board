@@ -315,6 +315,24 @@ export async function recentProject(projects:Project[]){
     .sort((a,b)=>b.lastActivityAt-a.lastActivityAt)[0]?.repoId || ''
 }
 
+// Called once per project and run. Compare repeated IDs before task() drops
+// fields or truncates results. Distinct attempts and conflicting rows survive.
+function uniqueTasks(input:Row[]):Task[]{
+  const seen=new Map<string,Row|Set<string>>()
+  return input.filter(row=>{
+    const id=text(row.id)
+    if(!id)return true
+    const first=seen.get(id)
+    if(!first){seen.set(id,row);return true}
+    const variants=first instanceof Set?first:new Set([JSON.stringify(first)])
+    seen.set(id,variants)
+    const raw=JSON.stringify(row)
+    if(variants.has(raw))return false
+    variants.add(raw)
+    return true
+  }).map(task)
+}
+
 function task(row:Row):Task{
   const result=parsed(row.result), deps=parsed(row.deps)
   const outcome=typeof result==='string'?result:[text(result?.subject),text(result?.body)].filter(Boolean).join('\n')
@@ -582,10 +600,18 @@ type Resolved=ReturnType<typeof resolveSources>
 
 // A task-list response covers a whole run, which can span many projects.
 // Restrict both decisions and tasks to the verified (run, task) pairs.
-function portfolioDispatches(scoped:Assignment[],all:Assignment[],foreign:Set<string>,conflicts:Set<string>){
+function portfolioDispatches(scoped:Assignment[],all:Assignment[],foreign:Set<string>,conflicts:Set<string>,peers:Project[]=[]){
+  const here=new Set(scoped),repos=new Set(peers.map(p=>p.id))
   const runs=new Map<string,string>()
   for(const d of all){
-    if(!d.id||conflicts.has(d.id)||(runs.has(d.task)&&runs.get(d.task)!==d.run))runs.set(d.task,'')
+    // A task ID is local to a project. Ignore only verified other workspaces
+    // (including retired trees of known repos). Unresolved evidence still counts.
+    const invalid=!d.id||conflicts.has(d.id)
+    if(!invalid&&!here.has(d)){
+      const separator=d.space.indexOf('::')
+      if(foreign.has(d.space)||separator>0&&repos.has(d.space.slice(0,separator)))continue
+    }
+    if(invalid||(runs.has(d.task)&&runs.get(d.task)!==d.run))runs.set(d.task,'')
     else runs.set(d.task,d.run)
   }
   return scoped.filter(d=>!foreign.has(d.space)&&runs.get(d.task)===d.run)
@@ -714,7 +740,7 @@ export async function collect(
     .sort((a,b)=>Number(b.main)-Number(a.main)||a.name.localeCompare(b.name))
   const allDispatches=workersSlot.value.items
   const scopedDispatches=allDispatches.filter(d=>belongsTo(d.space,project,spaces))
-  const dispatch=deps.portfolio?portfolioDispatches(scopedDispatches,allDispatches,foreignTrees,dispatchConflicts):scopedDispatches
+  const dispatch=deps.portfolio?portfolioDispatches(scopedDispatches,allDispatches,foreignTrees,dispatchConflicts,request?.peers):scopedDispatches
   const tasksByRun=new Map<string,Set<string>>()
   if(!deps.lookupOnly)for(const d of dispatch){
     if(!tasksByRun.has(d.run))tasksByRun.set(d.run,new Set())
@@ -770,18 +796,19 @@ export async function collect(
     parallel([...tasksByRun],async ([id,expected])=>{
       function scoped(data:Row,field:'tasks'|'gates'){
         const all=rows(data[field])
-        if(!deps.portfolio)return all
-        if(data.truncated||data.nextCursor||data.page?.hasMore||all.length!==data[field].length)runPartial=true
+        if(deps.portfolio&&(data.truncated||data.nextCursor||data.page?.hasMore||all.length!==data[field].length))runPartial=true
         return all.filter(row=>{
           const run=text(row.run_id||row.runId)
           if(run&&run!==id){runPartial=true;return false}
+          // Even one board can read several shared runs. Match before linkBoard
+          // joins tasks to attempts and gates by project-local task ID.
           if(!expected.has(text(field==='tasks'?row.id:row.task_id||row.taskId)))return false
-          if(field==='gates'&&['','unknown'].includes(text(row.status||row.state))){runPartial=true;return false}
+          if(deps.portfolio&&field==='gates'&&['','unknown'].includes(text(row.status||row.state))){runPartial=true;return false}
           return true
         })
       }
       const [taskSlot,gateSlot]=await Promise.all([
-        captureSlot('编排任务',async()=>scoped(await cliFn('orchestration','task-list','--run',id,'--full'),'tasks').map(task),[] as Task[]),
+        captureSlot('编排任务',async()=>uniqueTasks(scoped(await cliFn('orchestration','task-list','--run',id,'--full'),'tasks')),[] as Task[]),
         captureSlot('决策',async()=>scoped(await cliFn('orchestration','gate-list','--run',id,'--full'),'gates').map((g):Gate=>({
           task:text(g.task_id||g.taskId),state:text(g.status||g.state),title:text(g.question||g.title||g.prompt)||'待处理决策'
         })),[] as Gate[])
