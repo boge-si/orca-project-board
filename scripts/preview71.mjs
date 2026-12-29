@@ -42,7 +42,7 @@ for(const options of sampleOptions){
 }
 
 const offline={
-  'node:crypto':'const keys='+JSON.stringify(digests)+'; export const createHash=()=>({update:key=>({digest:()=>keys[key]})}); export const randomBytes=unavailable',
+  'node:crypto':'const keys='+JSON.stringify(digests)+'; export const createHash=()=>({update:key=>({digest:()=>keys[key]})}); export const randomBytes=unavailable,randomUUID=()=>crypto.randomUUID()',
   'node:child_process':'export const execFile=unavailable',
   'node:util':'export const promisify=()=>unavailable',
   'node:path':'export const win32={},join=unavailable,resolve=unavailable,isAbsolute=unavailable',
@@ -90,22 +90,32 @@ const adapter=await build({stdin:{contents:`
   const paint=()=>document.documentElement.classList.toggle('dark',theme.matches)
   paint()
   theme.addEventListener('change',paint)
+  async function snapshot(s){
+    if(s.state.layout){
+      await s.organize({layout:s.state.layout,expectedRevision:0})
+      delete s.state.layout
+    }
+    return structuredClone(await s.board())
+  }
   window.orca={
     storage:samples[0].storage,
     plugin:{async request(op,args){
       if(op==='projects')return {projects,focused:projects[0].id}
       if(op==='avatar')return avatars.get(args.botId)||null
+      if(op==='portfolio'){
+        for(const label of ['collaboration','practice','mixed','ambiguous'])document.getElementById('demo-'+label).hidden=true
+        const rows=await Promise.all(samples.map(async s=>({
+          projectId:s.project.id,projectName:s.project.name,snapshot:await snapshot(s)
+        })))
+        return {projects:rows,updated:Date.now(),partial:rows.some(p=>p.snapshot.partial)}
+      }
       const s=samples.find(s=>s.project.id===args.id)
       if(op==='board'){
-        if(s.state.layout){
-          await s.organize({layout:s.state.layout,expectedRevision:0})
-          delete s.state.layout
-        }
         document.getElementById('demo-collaboration').hidden=s.project.id!=='collaboration'
         document.getElementById('demo-practice').hidden=s!==practice
         document.getElementById('demo-mixed').hidden=s.project.id!=='mixed'
         document.getElementById('demo-ambiguous').hidden=s.project.id!=='ambiguous'
-        return structuredClone(await s.board())
+        return snapshot(s)
       }
       if(op==='findLinks')return s.find(args.lookup,args.groupName)
       if(op==='previewLink')return s.review(args)
@@ -133,6 +143,7 @@ const page=read('panel.html')
     '<div id="demo-ambiguous" hidden><small>测试群名「重名演练组」，另一个成员缺少标题。</small></div>'+
     '<div id="demo-mixed" hidden><small>测试编号 102 可单独关联，103 属于其他项目，105 有冲突。</small></div>')
   .replace('</main>','</main><small id="demo-collaboration" hidden>模拟群名「设计协作组」「发布协作组」 · 事项 207 · 刷新页面复原</small>')
+  .replace('<script src="board-data.js" defer></script>',()=>inline(read('board-data.js')))
   .replace('<script src="board-report.js" defer></script>',()=>inline(read('board-report.js')))
   .replace('<script src="panel.js" defer></script>',()=>inline(adapter.outputFiles[0].text)+inline(read('panel.js')))
 mkdirSync(dest,{recursive:true})

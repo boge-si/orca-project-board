@@ -238,7 +238,8 @@
     }
     for(const task of tasks.values()){
       const botId=task.agentLinkSource==='id'&&!task.agentLinkInferred?owner(agents.get(task.agentId)):''
-      const identity=key('task',task.id)
+      // Task IDs are scoped to the source project, including in the global counters.
+      const identity=key('task',projectId,task.id)
       const row=entry('task',task,identity,botId)
       add('dispatchTotal',identity,row)
       if(completed(task.status))add('dispatchDone',identity,row)

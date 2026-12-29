@@ -83,6 +83,7 @@ h2 {font-size:14px;line-height:1.5}
 .error-state svg {color:var(--warn)}
 .warning {gap:8px;font-size:12px;color:var(--warn);border:1px solid color-mix(in srgb,currentColor 32%,transparent);background:color-mix(in srgb,currentColor 6%,var(--surface));padding:8px 10px;border-radius:10px;margin-top:12px;flex-wrap:wrap}
 .warning .link {flex:none;margin-left:auto}
+.warning>span {flex:1 1 120px;font-size:.9375rem}
 .module-strip {display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;width:100%}
 .module-pill {display:inline-flex;align-items:center;gap:4px;font-size:11px;padding:2px 7px;border-radius:6px;border:1px solid color-mix(in srgb,var(--warn) 35%,transparent);background:var(--surface);color:var(--warn)}
 .module-pill.partial {border-color:color-mix(in srgb,var(--live) 35%,transparent);color:var(--live)}
@@ -485,9 +486,15 @@ nav[data-scope=true] {grid-template-columns:repeat(3,minmax(0,1fr))}
 #scope-tools .secondary {margin-left:auto;background:var(--surface);color:var(--accent)}
 .portfolio-summary {background:var(--soft)}
 .portfolio-summary h2 {color:var(--accent)}
-.portfolio-entry {border-top:1px solid var(--line);padding-block:6px}
-.portfolio-entry summary {color:var(--fg)}
-.portfolio-entry[open]>summary {color:var(--accent)}
+.portfolio-entry {border-top:1px solid var(--line);padding-block:10px}
+.portfolio-head {display:flex;align-items:center;justify-content:space-between;gap:6px 16px;flex-wrap:wrap;color:var(--accent)}
+.portfolio-head .link {font-size:1.0625rem;font-weight:650;min-width:0;max-width:100%;text-align:left;padding:0}
+.portfolio-entry p,.portfolio-summary p {margin:4px 0}
+.portfolio-entry summary {font-weight:500}
+.portfolio-entry details[open]>summary {color:var(--accent)}
+.portfolio-records {padding:10px var(--inside);border-radius:14px;background:var(--bg)}
+.portfolio-records .section-title {margin-top:10px}
+.portfolio-records h2 {font-size:1rem}
 #report-text {display:block;padding:12px;border-radius:10px;white-space:pre-wrap;user-select:text;color:var(--fg);background:var(--bg);font:inherit;width:100%;border:1px solid var(--line);resize:vertical;height:clamp(128px,49dvh,540px)}
 #report-text:focus-visible {outline:2px solid var(--accent)}
 .report-actions {display:flex;align-items:center;gap:10px;justify-content:space-between;flex-wrap:wrap;margin-top:12px}

@@ -241,6 +241,10 @@ function markdown(scope,period,rows,activity){
     const number=n=>partial&&!n?'待核实':n+' 个'
     lines.push('','当前已知 · Bot '+number(activity.bots)+' · 工作中 '+number(activity.workingBots)+' · 运行中主会话 '+number(activity.main)+' · 运行中原生子级 '+number(activity.children))
   }
+  if(Number.isSafeInteger(activity?.dispatchDone)&&Number.isSafeInteger(activity.dispatchTotal)&&
+      activity.dispatchDone>=0&&activity.dispatchDone<=activity.dispatchTotal&&activity.dispatchTotal>0){
+    lines.push('','当前已知 · 派发任务完成 '+activity.dispatchDone+' / '+activity.dispatchTotal+' · 按项目及任务去重')
+  }
   section('decision')
   section('blocked')
   section('risk')

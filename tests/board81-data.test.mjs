@@ -325,10 +325,16 @@ test('项目内和全局去重，跨项目只合并有可信键的上游事项�
   const noKey={...upstream,id:'record-y',recordKey:''}
   const task={id:'shared',status:'done'}
   const p=row('p',{tasks:[task,task],stages:[upstream,{...upstream,id:'link-1'},local,noKey]})
-  const q=row('q',{tasks:[task],stages:[{...upstream,id:'record-z'},local,noKey]})
+  const q=row('q',{tasks:[{...task,status:'blocked'}],stages:[{...upstream,id:'record-z'},local,noKey]})
   const result=build({projects:[p,q],now})
   assert.deepEqual(result.projects.map(p=>p.summary.delivered),[3,3])
-  assert.deepEqual([result.summary.delivered,result.summary.review,result.summary.dispatchDone,result.summary.dispatchTotal],[5,5,1,1])
+  assert.deepEqual([result.summary.delivered,result.summary.review,result.summary.dispatchDone,result.summary.dispatchTotal],[5,5,1,2])
+  assert.deepEqual(result.projects.map(p=>[p.summary.dispatchDone,p.summary.dispatchTotal]),[[1,1],[0,1]])
+  const targets=key=>result.details[key].map(({projectId,op,id,kind})=>[projectId,op,id,kind])
+  const done=['p','task','shared','done'],blocked=['q','task','shared','blocked']
+  assert.deepEqual(targets('dispatchTotal'),[done,blocked])
+  assert.deepEqual(targets('dispatchDone'),[done])
+  assert.deepEqual(targets('blocked'),[blocked])
   assert.doesNotMatch(JSON.stringify(result),/PRIVATE-batch-key/)
 })
 

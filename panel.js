@@ -467,7 +467,7 @@ const isAttentionAgent=a=>{
 }
 // Stale/unconfirmed liveness=live or terminal work state never counts as 运行中.
 const isLiveAgent=a=>{
-  if(isLivenessStale(a)) return false
+  if(a.historyOnly||a.activityUnknown||a.interrupted||a.mainOutcome==='failure'||['exited','dead'].includes(a.liveness)||isLivenessStale(a))return false
   if(busy(a.state)) return true
   return false
 }
@@ -806,6 +806,7 @@ function home(){
 }
 function projectOverview(){
   const {delivered,running}=overviewRows()
+  const children=running.filter(a=>a.parent&&agentById(a.parent)).length
   const bots=new Map()
   for(const a of running){
     const id=agentOwner(a).bot?.id||a.id
@@ -815,7 +816,7 @@ function projectOverview(){
     (delivered.slice(0,3).map(s=>stageRow(s)).join('')||hint('今天暂无已记录交付。'))+'</section>'
   const team='<section>'+title('正在工作',btn('goto','agent','查看全部'+icon('right'),'link'))+
     ([...bots.values()].slice(0,4).map(a=>workButton(a)).join('')||hint('未观测到运行中会话。'))+
-    hint('运行数仅统计可观测的主子会话，历史会话单列。同一 Bot 在此显示一次。')+'</section>'
+    (running.length?hint('运行中 · 主会话 '+num(running.length-children)+' · 子级 '+num(children)+'。同一 Bot 在此显示一次。'):'')+'</section>'
   return '<div class="dashboard">'+hero()+sourceSummary()+receipts+team+'</div>'+progressSummary()
 }
 function agentSummary(){
@@ -1818,7 +1819,8 @@ function degradedModulesStrip(){
 function notice(){
   const c=data?.coverage
   const warnings=[...new Set([alertText,...(data?.warnings||[]),
-    portfolio?.partial?'部分项目读取不全，仅显示已知数据。':'',
+    portfolio?.partial?'部分数据未读全，缺失的数量显示为「—」。':'',
+    portfolio?.conflicts?'已排除归属冲突的记录。':'',
     c?.partial?'部分来源读取不全，仅统计已核实记录。':'',
     c?.mixed?'来源涉及多个项目，请按事项编号核对。':'',
     c?.conflicts?c.conflicts+' 条事项归属冲突，已排除。':'',
@@ -1857,48 +1859,73 @@ function renderScopeTools(){
   bar.innerHTML=scope+back+preview
 }
 
-const categories={decisions:'待拍板',blocked:'阻塞',review:'待验收',delivered:'今日交付',main:'运行中主会话',children:'运行中子级'}
+const categories={risks:'待拍板与阻塞',review:'待验收',delivered:'今日交付',dispatchTotal:'派发任务',mainRecords:'主会话记录',childRecords:'子级记录'}
 const known=(value,partial)=>partial&&!value?'—':num(value)
+function dispatchLabel(s,partial){
+  if(!s.dispatchTotal)return partial?'派发情况待核实':'暂无派发任务'
+  return '派发完成 '+num(s.dispatchDone)+' / '+num(s.dispatchTotal)+' · '+pct(s.dispatchDone,s.dispatchTotal)+'%'
+}
 function summaryLine(row){
   const s=row.summary
   const amount=key=>known(s[key],row.partial)
   return (row.partial?'已知 · ':'')+'主会话运行 '+amount('main')+' · 子级运行 '+amount('children')+
-    ' · 待拍板 '+amount('decisions')+' · 阻塞 '+amount('blocked')+' · 待验收 '+amount('review')
+    ' · 待拍板 '+amount('decisions')+' · 阻塞 '+amount('blocked')+' · 待验收 '+amount('review')+' · 今日交付 '+amount('delivered')
 }
-function portfolioDetails(row,keys=Object.keys(categories)){
+function portfolioDetails(row,keys,scope='risks'){
   return keys.map(key=>{
-    const records=row.details?.[key]
-    if(!records?.length)return ''
-    return title(categories[key])+records.map(r=>{
+    const records=row.details[key]
+    if(!records.length)return ''
+    return title(categories[key]+' · '+num(records.length))+records.map(r=>{
       const name=portfolio.projectNames.get(r.projectId)
-      if(!name)return ''
-      return btn('drill',JSON.stringify([r.projectId,r.op,r.id]),'<span class="fill"><b>'+esc(r.title)+'</b><small>'+esc(name)+'</small></span>'+icon('right'),'row')
+      const kind=({overdue:'逾期',decision:'待拍板',review:'待验收'})[r.kind]||(isKnownState(r.kind)?stateText(r.kind):'')
+      const label=[name,kind].filter(Boolean).join(' · ')
+      const target=JSON.stringify([r.projectId,r.op,r.id])
+      const focusKey=JSON.stringify([scope,key,target])
+      return '<button class="row"'+attr('drill',target)+' data-focus-key="'+esc(focusKey)+'"><span class="fill"><b>'+esc(r.title)+'</b><small>'+esc(label)+'</small></span>'+icon('right')+'</button>'
     }).join('')
   }).join('')
+}
+function fillPortfolioEntry(entry){
+  const content=entry.querySelector('.portfolio-records')
+  if(!content||content.childElementCount)return
+  const row=portfolio.model[entry.dataset.group][entry.dataset.index]
+  content.innerHTML=hint('记录总量含运行中 · 主会话 '+known(row.summary.mainRecords,row.partial)+' · 子级 '+known(row.summary.childRecords,row.partial))+
+    portfolioDetails(row,Object.keys(categories),entry.dataset.fold)
+}
+function numberedNames(rows,field,id){
+  const count=new Map(),order=new Map()
+  for(const r of rows)count.set(r[field],(count.get(r[field])||0)+1)
+  return new Map(rows.map(r=>{
+    const name=r[field]
+    order.set(name,(order.get(name)||0)+1)
+    return [r[id],count.get(name)>1?name+'（'+order.get(name)+'）':name]
+  }))
 }
 function portfolioPage(){
   const {model,partial}=portfolio
   const {projects,bots,summary}=model
   const total=key=>known(summary[key],partial)
-  const totals='<section class="portfolio-summary">'+title((partial?'已知 · ':'')+total('workingBots')+' 个 Bot 工作中')+
-    '<p>'+summaryLine({summary,partial})+'</p>'+hint(total('projects')+' 个项目 · '+total('bots')+' 个 Bot，按身份去重。主会话与子级分别统计。')+'</section>'
+  const totals='<section class="portfolio-summary">'+title((partial?'已知 · ':'')+(partial&&!summary.workingBots?'工作中 Bot 待核实':total('workingBots')+' 个 Bot 工作中'))+
+    '<p>'+summaryLine(model)+'</p><p>'+dispatchLabel(summary,partial)+'</p>'+
+    hint(total('projects')+' 个项目 · '+total('bots')+' 个不同的 Bot · 按项目计 '+total('memberships')+' 人次'+(summary.overdue?' · 阻塞中有 '+total('overdue')+' 条逾期':''))+'</section>'
   if(page==='todo'){
-    const risks=portfolioDetails(model,['decisions','blocked','review'])
+    const risks=portfolioDetails(model,['risks','review'])
     return totals+'<section>'+(risks||empty(partial?'读取不全，无法确认全部待办':'已读项目暂无待办'))+'</section>'
   }
   const byBot=page==='agent'
   const rows=byBot?bots:projects
   const status={working:'工作中',unknown:'状态未知',history:'仅历史',observed:'有观测记录'}
-  const entries=rows.map(row=>{
+  const names=byBot?numberedNames(rows,'name','botId'):portfolio.projectNames
+  const entries=rows.map((row,index)=>{
     const key=byBot?'bot:'+row.botId:'project:'+row.projectId
-    const name=byBot?row.name:row.projectName
+    const name=names.get(byBot?row.botId:row.projectId)
+    const head=byBot?'<b>'+esc(name)+'</b>':btn('drill',JSON.stringify([row.projectId]),esc(name)+icon('right'),'link')
     const caption=byBot?status[row.activity]:row.error?'读取失败':'工作中 '+known(row.summary.workingBots,row.partial)
-    const scope=byBot?hint(row.projectIds.map(id=>portfolio.projectNames.get(id)).filter(Boolean).join('、')):
-      btn('drill',JSON.stringify([row.projectId]),'查看项目'+icon('right'),'link')
-    const records=row.error?'':hint('记录总量（含运行中） · 主会话 '+known(row.summary.mainRecords,row.partial)+' · 子级 '+known(row.summary.childRecords,row.partial))
-    const info=row.error?'<small class="needs-review">'+esc(row.error)+'</small>':'<small>'+summaryLine(row)+'</small>'
-    return '<details class="portfolio-entry"'+foldAttr(key)+'><summary><span class="fill"><b>'+esc(name)+'</b>'+info+'</span><span>'+
-      esc(caption)+'</span></summary>'+scope+records+portfolioDetails(row)+'</details>'
+    const scope=byBot?hint(row.projectIds.map(id=>portfolio.projectNames.get(id)).join('、')):''
+    const info=row.error?'<p class="needs-review">'+esc(row.error)+'</p>':
+      scope+'<p>'+summaryLine(row)+'</p><details data-group="'+(byBot?'bots':'projects')+'" data-index="'+index+'"'+foldAttr(key)+'>'+
+      '<summary>'+dispatchLabel(row.summary,row.partial)+' · 查看明细</summary><div class="portfolio-records"></div></details>'
+    return '<article class="portfolio-entry"><div class="portfolio-head">'+head+'<b>'+esc(caption)+'</b></div>'+info+'</article>'
   }).join('')
   return totals+'<section>'+title(byBot?'Bot 负载与风险':'项目进度')+(entries||empty(partial?'仅显示已读记录，当前无数据':'暂无可汇总的记录'))+'</section>'
 }
@@ -1955,8 +1982,8 @@ function generateReport(){
   const partial=Boolean(alertText||portfolio?.partial||data?.partial)
   try{
     const now=Date.now()
-    const activity=canAggregate?BoardData.build({projects,now}).summary:undefined
-    report=reportPreview.generate({projects,period:el('report-period').value,date,now,partial,activity})
+    const model=canAggregate?BoardData.build({projects,now,partial}):null
+    report=reportPreview.generate({projects,period:el('report-period').value,date,now,partial:partial||model?.partial,activity:model?.summary})
     el('report-text').value=report.text
     status.textContent=report.partial?'读取不全，报告仅含已知数据。':'请核对内容后再复制。'
     copy.disabled=false
@@ -2004,6 +2031,7 @@ function render(position=capturePosition()){
   renderScopeTools()
   if(portfolio){
     view.innerHTML=portfolioPage()
+    for(const entry of view.querySelectorAll('details[open][data-group]'))fillPortfolioEntry(entry)
     syncHeaderOffset()
     restorePosition(position)
     return
@@ -2405,7 +2433,7 @@ function openDetail(op,id,back=false,triggerEl=null,presetFocusSelector=null){
   const info={stage:[stageById,stageInfo],task:[taskById,taskInfo],tree:[treeById,treeInfo],agent:[agentById,agentInfo],coordinator:[parentById,coordinatorInfo]}
   let heading,body,avatar=''
   if(op==='report'){
-    heading=project.selectedOptions[0].textContent+' · 报告预览'
+    heading=project.selectedOptions[0].textContent+' · 日报与周报'
     body=reportForm()
   }else if(op==='overview'){
     heading={running:'运行中',review:'待验收',delivered:'今日成果'}[id]
@@ -2680,7 +2708,6 @@ async function handle(button,triggerEl=null){
     }
     updateAgentBody()
     if(agentScroll.has(agentView))document.documentElement.scrollTop=agentScroll.get(agentView)
-    if(button===document.activeElement&&button.matches(':focus-visible'))button.scrollIntoView?.({block:'nearest'})
     return
   }
   if(op==='graph-expand'){
@@ -2826,9 +2853,9 @@ async function loadBoard(reload=false,background=false){
     avatarRequests.clear()
     invalidateReport()
     if(all){
-      const model=BoardData.build({projects:next.projects,now:Date.now()})
-      portfolio={projects:next.projects,model,partial:next.partial||model.partial,
-        projectNames:new Map(next.projects.map(p=>[p.projectId,p.projectName]))}
+      const model=BoardData.build({projects:next.projects,now:Date.now(),partial:next.partial})
+      portfolio={projects:next.projects,model,partial:model.partial,projectNames:numberedNames(model.projects,'projectName','projectId'),
+        conflicts:next.projects.some(p=>p.snapshot?.coverage?.conflicts||p.snapshot?.agents?.some(a=>a.ownerSource==='归属冲突'))}
     }else{
       data=next
       recordModuleSuccess(next)
@@ -2911,8 +2938,13 @@ document.addEventListener('keydown',event=>{
     event.preventDefault()
     const choices=inNav?[...el('nav').children]:[...view.querySelectorAll('[data-op=agent-view]')]
     const index=event.key==='Home'?0:event.key==='End'?choices.length-1:(choices.indexOf(event.target)+(event.key==='ArrowLeft'?-1:1)+choices.length)%choices.length
-    choices[index].focus()
-    choices[index].click()
+    const button=choices[index]
+    const from=event.target.getBoundingClientRect()
+    const visible=event.target.contains(document.elementFromPoint?.(from.x+from.width/2,from.y+from.height/2))
+    button.focus({preventScroll:!inNav})
+    button.click()
+    // Preserve the reader's position for an off-screen shortcut. An already visible switch keeps its focus ring in view.
+    if(!inNav&&visible)button.scrollIntoView({block:'nearest'})
     return
   }
   if(['group-name','item-number'].includes(event.target.id)&&event.key==='Enter'&&!event.isComposing&&event.keyCode!==229&&!saving){
@@ -3002,7 +3034,11 @@ el('fullscreen').innerHTML=icon('expand')
 el('fullscreen').onclick=()=>presentation?endPresentation():startPresentation()
 el('chevron').innerHTML=icon('down')
 document.addEventListener('visibilitychange',refreshCalendar)
-view.addEventListener('toggle',e=>{if(e.target.dataset.fold&&e.target.isConnected)foldState.set(e.target.dataset.fold,e.target.open)},true)
+view.addEventListener('toggle',({target})=>{
+  if(!target.dataset.fold||!target.isConnected)return
+  foldState.set(target.dataset.fold,target.open)
+  if(portfolio&&target.open&&target.dataset.group)fillPortfolioEntry(target)
+},true)
 project.options[0].value=''
 render()
 loadBoard(true)

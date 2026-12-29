@@ -47,18 +47,24 @@ const boot=await build({
     applyTheme()
     theme.addEventListener('change',applyTheme)
     const store=new Map()
+    function readBoard(row){
+      const snapshot=row===sample?sources.read():row
+      const stages=makeStages(snapshot.items,snapshot.tasks,snapshot.layout)
+      return structuredClone({...snapshot,stages,alerts:alerts(snapshot,stages)})
+    }
     window.orca={
       storage:{async set(k,v){store.set(k,v)},async get(k){return store.get(k)}},
       plugin:{async request(op,args){
         if(op==='projects')return {projects:local?[sample.project,local.project,blank.project]:[sample.project,blank.project],focused:'demo'}
         if(op==='avatar')return null
+        if(op==='portfolio')return {
+          projects:[sample,local,blank].filter(Boolean).map(row=>({
+            projectId:row.project.id,projectName:row.project.name,snapshot:readBoard(row)
+          })),updated:Date.now()
+        }
         const row=args.id==='demo'?sample:args.id==='blank'?blank:local
         if(!row)throw Error('项目不存在')
-        if(op==='board'){
-          const snapshot=row===sample?sources.read():row
-          const stages=makeStages(snapshot.items,snapshot.tasks,snapshot.layout)
-          return structuredClone({...snapshot,stages,alerts:alerts(snapshot,stages)})
-        }
+        if(op==='board')return readBoard(row)
         if(row!==sample)throw Error('此对照项目只读，请切换到模拟项目')
         if(op==='findLinks')return {choices:sources.options(args.lookup)}
         if(op==='link')return sources.change(args)
@@ -78,6 +84,7 @@ const script=source=>'<script>'+source.replace(/<\/script/gi,'<\\/script')+'</sc
 const html=read('panel.html').replace('<link rel="stylesheet" href="board.css">',()=>'<style>'+read('board.css')+
   '.demo-label{font-size:11px;letter-spacing:.03em;padding-top:6px;color:var(--warn);text-align:center}</style>')
   .replace('<header>','<header><div class="demo-label">离线模拟 · 关联示例 #207 · 不写回 Orca</div>')
+  .replace('<script src="board-data.js" defer></script>',()=>script(read('board-data.js')))
   .replace('<script src="board-report.js" defer></script>',()=>script(read('board-report.js')))
   .replace('<script src="panel.js" defer></script>',()=>script(boot.outputFiles[0].text)+script(read('panel.js')))
 mkdirSync(dest,{recursive:true})
