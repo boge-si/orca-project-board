@@ -1,0 +1,203 @@
+{
+  "source": "0c7122a9f1b48316c4de9ef674567cf62ca11283",
+  "head": "0c7122a9f1b48316c4de9ef674567cf62ca11283",
+  "version": "0.5.0",
+  "node": "v26.5.0",
+  "browser": "159.0.8154.113",
+  "baseline": true,
+  "fixture": "782f4c993af3bd70e2b13e56bcb5ed8bf9b3fe2c077ba9fd2402250565c7c60b",
+  "design": {
+    "html": "4692265e87b1ca78d0efc308610118a7a4a8838c49e71f34d2cf8f8ec595f051",
+    "spec": "0008271b83392b254b3581aa0bf3c918e1f1cad9512be74793788aeb829137a0"
+  },
+  "legacy": {
+    "commands": 24,
+    "nonzero": [],
+    "nodePass": 209,
+    "panelGroups": 13
+  },
+  "shipped": {
+    "files": 15,
+    "scripts": [
+      "board-data.js",
+      "board-report.js",
+      "panel.js"
+    ],
+    "preview": "9ae36bdc363a38f5c5e9e79528bf82b8c3f6405c96cf735aa2e3a00dd218100a",
+    "order": true,
+    "embedded": {
+      "absolute": true,
+      "composite": true,
+      "fixtureSecret": true
+    },
+    "previewProjects": 14,
+    "previewAlerts": [
+      "projects",
+      "board-1",
+      "board-2",
+      "board-3",
+      "board-4",
+      "board-5",
+      "board-6",
+      "board-7",
+      "board-8",
+      "board-9",
+      "board-10",
+      "board-11",
+      "board-12",
+      "board-13",
+      "board-14",
+      "page-0",
+      "portfolio"
+    ]
+  },
+  "contract": {
+    "pass": 13,
+    "fail": 8,
+    "cancelled": 0,
+    "skipped": 0
+  },
+  "flows": {
+    "system-theme": false,
+    "decision": false,
+    "task-days": true,
+    "task-privacy": false,
+    "task-report": true,
+    "stage-revoke": true,
+    "project-late": true,
+    "links": true,
+    "avatars": true,
+    "unowned": true,
+    "avatar-failure": true,
+    "appointment-ui-only": false,
+    "graph-resize": true,
+    "selection": true,
+    "branches": false,
+    "branch-jump": false,
+    "branch-guards": false
+  },
+  "unexpected": [],
+  "browserErrors": [],
+  "writes": [
+    [
+      "stage-revoke",
+      [
+        "layout-red",
+        "layout-red"
+      ]
+    ],
+    [
+      "links",
+      [
+        "sources-red",
+        "sources-red"
+      ]
+    ]
+  ],
+  "screens": 70,
+  "matricesWithFailures": 10,
+  "themes": {
+    "light": {
+      "pages": 35,
+      "byKind": {
+        "text": {
+          "pairs": 19,
+          "minimum": 5.9107,
+          "below": 0
+        },
+        "placeholder": {
+          "pairs": 1,
+          "minimum": 4.2609,
+          "below": 10
+        },
+        "child": {
+          "pairs": 0,
+          "minimum": null,
+          "below": 0
+        }
+      },
+      "manual": 0,
+      "overflow": 0,
+      "focus": 0,
+      "motion": 0,
+      "unreachable": 0
+    },
+    "dark": {
+      "pages": 35,
+      "byKind": {
+        "text": {
+          "pairs": 19,
+          "minimum": 7.5369,
+          "below": 0
+        },
+        "placeholder": {
+          "pairs": 1,
+          "minimum": 4.0743,
+          "below": 10
+        },
+        "child": {
+          "pairs": 0,
+          "minimum": null,
+          "below": 0
+        }
+      },
+      "manual": 0,
+      "overflow": 0,
+      "focus": 0,
+      "motion": 0,
+      "unreachable": 0
+    }
+  },
+  "reference": [
+    {
+      "width": 320,
+      "page": 320,
+      "client": 648,
+      "scroll": 648,
+      "boxRight": 662,
+      "nodes": 7,
+      "outside": 4
+    },
+    {
+      "width": 390,
+      "page": 390,
+      "client": 648,
+      "scroll": 648,
+      "boxRight": 662,
+      "nodes": 7,
+      "outside": 4
+    },
+    {
+      "width": 420,
+      "page": 420,
+      "client": 648,
+      "scroll": 648,
+      "boxRight": 662,
+      "nodes": 7,
+      "outside": 4
+    },
+    {
+      "width": 1080,
+      "page": 1080,
+      "client": 625,
+      "scroll": 648,
+      "boxRight": 645,
+      "nodes": 7,
+      "outside": 0
+    },
+    {
+      "width": 1440,
+      "page": 1440,
+      "client": 845,
+      "scroll": 845,
+      "boxRight": 865,
+      "nodes": 7,
+      "outside": 0
+    }
+  ],
+  "artifactsErrors": [],
+  "evidence": {
+    "count": 739,
+    "sha256": "dd53c9c28bed1362d01d4e4de57fc93a8177c01f466e4be4a3880d60dd855a2b"
+  }
+}
