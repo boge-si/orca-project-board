@@ -6,6 +6,8 @@ import {JSDOM} from 'jsdom'
 import {checkPanel,scripts} from '../scripts/panel-assets.mjs'
 import {demoSources} from './fixtures/links.mjs'
 import {calendarFixture} from './fixtures/calendar.mjs'
+import {previewFixture} from './fixtures/board71.mjs'
+import {registerPanels} from '../src/worker.ts'
 import {makeStages,readLayout,stampGroups} from '../src/core.ts'
 import {alerts} from '../src/alerts.ts'
 
@@ -35,7 +37,7 @@ function snapshot(board){
   const stages=makeStages(board.items,board.tasks,board.layout)
   return structuredClone({...board,stages,alerts:alerts(board,stages)})
 }
-async function open(t,boards=[sample('a'),sample('b')]){
+async function open(t,boards=[sample('a'),sample('b')],request){
   const html=read('panel.html')
   checkPanel(html)
   const {window}=new JSDOM(html,{runScripts:'outside-only',pretendToBeVisual:true})
@@ -73,6 +75,7 @@ async function open(t,boards=[sample('a'),sample('b')]){
     if(op==='share'){board.shared=args.enabled;writes.push(args.id);return {shared:args.enabled}}
     throw Error('unexpected '+op)
   }}}
+  if(request)window.orca.plugin.request=request
   for(const file of scripts)window.eval(read(file))
   await tick()
   const find=selector=>doc.querySelector(selector)
@@ -252,6 +255,55 @@ test('设置内核对混用与冲突，详情、隐藏属性、剪贴板均无�
   change('#report-period','week')
   assert.ok(find('[data-op=copy-report]').disabled)
   assert.equal(find('#report-text').value,'')
+})
+
+test('从设置按完整群名批选，同一 Bot 的另一群不混入，取消不落库，确认只保存当前关联',async t=>{
+  const f=previewFixture({id:'practice',size:2,count:0,unlinked:0,tasks:0,completed:0})
+  f.arrive()
+  const handlers=new Map()
+  registerPanels({
+    panels:{handle:(op,handler)=>handlers.set(op,handler)},
+    storage:{...f.storage,keys:async()=>[...f.map.keys()]},
+    host:{async call(op){
+      if(op==='workspace.readContext')return {workspaceId:f.tree.worktreeId}
+      if(op==='workspace.list')return {workspaces:[]}
+      assert.equal(op,'agent.listSessions')
+      return {sessions:[]}
+    }}
+  },async(...args)=>args[0]==='repo'&&args[1]==='list'?
+    {repos:[{...f.project,displayName:f.project.name}]}:f.cliFn(...args))
+  const {click,find,all,doc,safe}=await open(t,[],(op,args)=>
+    op==='avatar'?{reason:'default'}:handlers.get(op)(args))
+  click('.ck-project')
+  await tick()
+  click('#settings summary')
+  click('#settings [data-op=links]')
+  find('#group-name').value='春季排期组'
+  click('[data-op=lookup][data-id=group]')
+  await tick()
+  const members=all('#link-results [data-member]:enabled')
+  assert.equal(members.length,2,find('#link-results').textContent)
+  members.forEach(click)
+  click('[data-op=add-members]')
+  await tick()
+  const plan=find('#link-plan')
+  assert.equal(plan.hidden,false,find('#saveError').textContent)
+  assert.match(plan.textContent,/将补入 2 条记录/)
+  assert.doesNotMatch(plan.textContent,/秋季/)
+  safe()
+  click('[data-op=cancel-plan]')
+  assert.equal(doc.activeElement,find('[data-op=add-members]'))
+  assert.equal(f.map.size,0)
+  click('[data-op=add-members]')
+  await tick()
+  click('[data-op=confirm-plan]')
+  await tick()
+  assert.equal(find('#sheet').open,false)
+  assert.equal(f.map.size,1)
+  assert.doesNotMatch(JSON.stringify([...f.map]),/排期组|bot-group-member-|PRIVATE/)
+  assert.deepEqual((await f.board()).items.map(i=>i.number).sort(),[101,102])
+  assert.equal(f.items.length,4)
+  safe()
 })
 
 test('顶部报表区分全部项目和所选项目，改日期、关窗或切项目均不能复制旧内容',async t=>{

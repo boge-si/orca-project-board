@@ -836,7 +836,6 @@ function restorePosition(saved){
 }
 function openAgent(id){
   if(sheet.open)closeDetail(true)
-  if(teamState.teamFilter&&team?.agent(id)?.source!==teamState.teamFilter)teamState.teamFilter=''
   teamState.teamSelected=id
   go('agent')
 }

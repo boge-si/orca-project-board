@@ -10,7 +10,7 @@
     "test:live": "node tests/live.mjs",
     "check": "tsc -p .",
     "test": "node --test src/core.test.ts",
-    "test:panel": "node --test tests/board85-panel.test.mjs tests/board81-data-time-order.test.mjs tests/board81-ui-dates.test.mjs tests/board85-team.test.mjs tests/board85-branches.test.mjs",
+    "test:panel": "node --test tests/board85-panel.test.mjs tests/board81-data-time-order.test.mjs tests/board81-ui-dates.test.mjs tests/board85-team.test.mjs tests/board85-team-revision.test.mjs tests/board85-branches.test.mjs",
     "test:panel:legacy": "node tests/panel.mjs"
   },
   "devDependencies": {
