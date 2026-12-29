@@ -333,14 +333,23 @@ function uniqueTasks(input:Row[]):Task[]{
   }).map(task)
 }
 
+// Task dates stay strings. Numeric CLI values are milliseconds, and the
+// board's calendar parser accepts only four-digit years.
+function taskTime(raw:unknown):string{
+  if(typeof raw!=='number')return text(raw)
+  if(!Number.isSafeInteger(raw)||raw<=0||raw>=Date.UTC(10000,0,1))return ''
+  return new Date(raw).toISOString()
+}
+
 function task(row:Row):Task{
   const result=parsed(row.result), deps=parsed(row.deps)
   const outcome=typeof result==='string'?result:[text(result?.subject),text(result?.body)].filter(Boolean).join('\n')
+  const updated=taskTime(row.updated_at)
   return {id:text(row.id),run:text(row.run_id),name:text(row.display_name)||text(row.task_title)||'未命名任务',
     parent:text(row.parent_id),status:text(row.status)||'unknown',current:text(row.dispatch_id),
     deps:Array.isArray(deps)?deps.map(v=>text(v?.id||v)).filter(Boolean):[],
-    created:text(row.created_at),finished:text(row.completed_at),
-    ...(text(row.updated_at)?{updated:text(row.updated_at)}:{}),
+    created:taskTime(row.created_at),finished:taskTime(row.completed_at),
+    ...(updated?{updated}:{}),
     result:outcome.slice(0,500),...(outcome.length>500?{resultTruncated:true}:{})}
 }
 
