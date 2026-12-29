@@ -16,6 +16,10 @@ const symbols = {
   edit:'M4 16L16 4l4 4L8 20l-5 1zM13 7l4 4',clock:'M12 2a10 10 0 1 1 0 20 10 10 0 1 1 0-20M12 6v6l4 2',
   alert:'M12 3L2 21h20L12 3zM12 10v4m0 3v.3',pulse:'M2 12h5l3-8 4 16 3-8h5',
   link:'M10 13a5 5 0 0 0 7 .1l3-3a5 5 0 0 0-7-7l-2 2M14 11a5 5 0 0 0-7-.1l-3 3a5 5 0 1 0 7 7l2-2',
+  expand:'M3 9V4h5m8 0h5v5M3 15v5h5m8 0h5v-5',
+  collapse:'M3 9h6V3m6 0v6h6M3 15h6v6m6 0v-6h6',
+  pane:'M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zm10 0v16',
+  report:'M6 3h8l5 5v13H5V3zm8 0v5h5M9 12h6m-6 4h5',
   more:'M4 8h16M4 16h16'
 }
 const icon = key => '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="'+symbols[key]+'"/></svg>'
@@ -150,7 +154,11 @@ function lastEvent(row){
 }
 function refreshCalendar(){
   const now=new Date()
-  if(page==='task'&&data&&el('rows')&&(dates.range!=='all'||/今天|昨天/.test(query)))updateRows()
+  if(page==='task'&&data&&el('rows')&&(dates.range!=='all'||/今天|昨天/.test(query))){
+    const saved=capturePosition()
+    updateRows()
+    restorePosition(saved)
+  }
   for(const span of document.querySelectorAll('[data-day]')){
     const label=dayLabel(new Date(+span.dataset.day),now)
     if(label!==span.textContent)span.textContent=label
@@ -243,8 +251,9 @@ let data=null, page='home', query='', filter='all', seq=0, projectsSeq=0, refres
 let activeProjectId='', lastSuccessAt=0, moduleLastSuccess={}, pendingRefresh=false, dirtyEdit=false
 let agentFilter='all', agentProvider='', agentTree='', agentQuery='', agentView='tree', graphCompact=false, graphShowAll=false
 let selectedGraphKey='', selectedAgentId=''
-let sortStages=false,fullGraph=false
+let sortStages=false,fullGraph=false,previewOpen=true
 const foldState=new Map()
+const foldAttr=(key,initial=false)=>' data-fold="'+esc(key)+'"'+((foldState.get(key)??initial)?' open':'')
 let pinnedAgentIds=new Set()
 let lastFocusSelector=null, lastFocusElement=null, currentGraphState=null
 let graphNodeLookup=new Map()
@@ -523,8 +532,8 @@ function syncHeaderOffset(){
   const tall=h>window.innerHeight*.35
   hdr.classList.toggle('tall',tall)
   if(h>0) document.documentElement.style.setProperty('--header-h',tall?'0px':Math.ceil(h+4)+'px')
-  const nav=el('nav').getBoundingClientRect().height
-  if(nav>0)document.documentElement.style.setProperty('--nav-h',splitScreen?.matches?'12px':Math.ceil(nav+12)+'px')
+  const foot=bottomNav?.matches?el('nav').getBoundingClientRect().height:0
+  document.documentElement.style.setProperty('--nav-h',Math.ceil(foot+12)+'px')
 }
 
 function pending(){
@@ -586,9 +595,7 @@ function sourceSummary(){
   const c=data.coverage
   if(!c)return '<div class="source-bar">'+linkButton()+'</div>'
   const count=c.pending||c.gap
-  const message=c.partial?'部分来源读取不全，当前只统计可核实的记录。':
-    c.mixed?'部分来源涉及其他项目，请按事项编号核对。':
-    c.gap?'本机另有 '+c.gap+' 条未归属事项，需核对项目。':
+  const message=c.gap?'本机另有 '+c.gap+' 条未归属事项，需核对项目。':
     count?'可核对其他成员会话，确认后跟进该会话的新事项。':
     c.members?'仅统计能确认归属的记录，运行状态以实时观测为准。':'暂无已确认的群成员，可按事项编号查找。'
   const cta=count?btn('links','pending','待核对'+(c.pending?' · '+c.pending+' 个会话':''),'primary'):''
@@ -620,7 +627,7 @@ function versionHints(){
 }
 function sharingFacts(){
   const file={ok:'已核实',error:'缺失或异常',disabled:'未检查',unknown:'未检测'}[data.shareFile]||'未检测'
-  if(currentPanel())return '<details class="sharing-info"><summary>共享与发布信息 · 本机共享'+(data.shared?'允许':'关闭')+'</summary>'+
+  if(currentPanel())return '<details class="sharing-info"'+foldAttr('sharing')+'><summary>共享与发布信息 · 本机共享'+(data.shared?'允许':'关闭')+'</summary>'+
     hint('共享文件 · '+file+'。外部工具连接与发布状态请在对应客户端和发布页核对。')+
     btn('goto','stage','查看里程碑与共享设置'+icon('right'),'link')+'</details>'
   return '<div class="separate-status"><span>本机共享 · '+(data.shared?'允许':'关闭')+'</span><span>共享文件 · '+file+
@@ -688,7 +695,7 @@ const stageDone=s=>s.accepted||good(s.state)||s.state==='closed'
 function stageRow(s,editing=false){
   const tasks=s.tasks.map(taskById).filter(Boolean)
   const n=tasks.length,done=countDone(tasks)
-  const stats=n?done+'/'+n+' 任务完成':'未关联派发任务'
+  const stats=n?done+'/'+n+' 任务完成':''
   const bar=n?'<progress value="'+done+'" max="'+n+'" aria-label="已完成 '+done+' 项"></progress>':''
   const moves=editing?'<div class="moves">'+small('up',s.id,'up','上移')+small('down',s.id,'down','下移')+'</div>':''
   return '<div class="milestone">'+btn('stage',s.id,'<span class="record-head"><b>'+esc(s.name)+'</b>'+
@@ -702,7 +709,7 @@ function stageList(editing=false){
   const complete=rows.filter(stageDone)
   const current=rows.filter(s=>!stageDone(s))
   return current.map(s=>stageRow(s)).join('')+
-    (complete.length?'<details class="completed-group" data-fold="completed"'+((foldState.get('completed')??(complete.length<=3))?' open':'')+'>'+
+    (complete.length?'<details class="completed-group"'+foldAttr('completed',complete.length<=3)+'>'+
       '<summary>已完成及已关闭 · '+complete.length+'</summary>'+complete.map(s=>stageRow(s)).join('')+'</details>':'')
 }
 function memberPill(a,job){
@@ -791,7 +798,7 @@ function home(){
   const team='<section>'+title('协作概况',more('agent'))+agentSummary()+usageSummary()+'</section>'
   if(currentPanel()){
     return projectOverview()+
-      '<details class="more-home"><summary>里程碑、近期任务与协作概况</summary>'+stages+tasks+deliverySummary()+team+'</details>'+versionHints()
+      '<details class="more-home"'+foldAttr('more-home')+'><summary>里程碑、近期任务与协作概况</summary>'+stages+tasks+deliverySummary()+team+'</details>'+versionHints()
   }
   const intro=hero()+(data.coverage?sourceSummary():'')+workToday()+progressSummary()
   if(stackedHome?.matches)return intro+stages+tasks+deliverySummary()+team+versionHints()
@@ -836,7 +843,7 @@ function usageSummary(){
   const all=data.usage.reduce((n,s)=>n+s.count,0)
   const truncNote=historyScopeNotes()
   const uniqueAgents=[...dedupedAgents().values()]
-  return '<details class="history-note" data-fold="history"'+(foldState.get('history')?' open':'')+'><summary>历史用量与覆盖范围</summary><div class="stats">'+
+  return '<details class="history-note"'+foldAttr('history')+'><summary>历史用量与覆盖范围</summary><div class="stats">'+
     '<div><strong>'+uniqueAgents.filter(a=>a.parent).length+'</strong><small>子会话</small></div>'+
     '<div><strong>'+data.dispatchCount+'</strong><small>派发次数</small></div>'+
     '<div><strong title="'+num(tokens)+'">'+compact(tokens)+'</strong><small>历史 Token</small></div></div>'+
@@ -1386,10 +1393,10 @@ function renderRelationshipGraph(res){
 
 const narrowGraph=window.matchMedia?.('(max-width:560px)')
 narrowGraph?.addEventListener('change',()=>{
-  fullGraph=false
   if(data&&page==='agent'&&agentView==='graph')updateAgentBody()
 })
-const splitScreen=window.matchMedia?.('(min-width:941px)')
+const splitScreen=window.matchMedia?.('(min-width:960px)')
+const bottomNav=window.matchMedia?.('(max-width:520px)')
 const collapsedAgents=new Set()
 const currentPanel=()=>Boolean(data?.coverage&&data.linkRevision!=null)
 function memberMetrics(){
@@ -1468,14 +1475,16 @@ function workButton(a,cls=''){
   const label=memberTitle(a)
   const work=jobTitle(a)
   const recent=a.historyOnly&&confirmedWork(a).records[0]
-  const info=a.historyOnly?(recent?'历史会话 · '+recent.name:'历史会话'):(label!==work&&work)||[child?'子会话':'主会话',a.provider].filter(Boolean).join(' · ')
-  const state=a.historyOnly?'':isLiveAgent(a)?'工作中':hasReportedState(a.state)?stateText(a.state):'未上报'
-  const kind=a.historyOnly?'历史会话':child?'子会话':'主会话'
+  const info=a.historyOnly?['历史会话',recent?.name].filter(Boolean).join(' · '):(label!==work&&work)||[child?'子会话':'主会话',a.provider].filter(Boolean).join(' · ')
+  const state=a.historyOnly?'':isLiveAgent(a)?'工作中':hasReportedState(a.state)?stateText(a.state):''
+  const conflict=a.ownerSource==='归属冲突'
+  const source=conflict?'归属冲突，未认定 Bot':a.ownerSource&&owner.bot?word([a.ownerSource,owner.bot.name]):''
   return '<button class="work-button '+cls+(a.id===selectedAgentId?' is-selected':'')+'"'+attr('agent',a.id)+
-    ' data-agent-id="'+esc(a.id)+'" data-focus-key="work:'+esc(a.id)+'" aria-label="'+esc([label,kind,state,label!==work&&work].filter(Boolean).join('，'))+'">'+
+    ' data-agent-id="'+esc(a.id)+'" data-focus-key="work:'+esc(a.id)+'" aria-current="'+(a.id===selectedAgentId)+'">'+
     avatarStamp(owner.bot)+'<span class="fill"><b>'+esc(label)+'</b>'+
     (state?'<span class="work-state '+agentTone(a)+'">'+esc(state)+'</span>':'')+
-    '<small>'+esc(info)+'</small>'+(a.ownerSource&&owner.bot?'<small>'+word([a.ownerSource,owner.bot.name])+'</small>':'')+
+    (info&&info!==label?'<small>'+esc(info)+'</small>':'')+
+    (source?'<small class="'+(conflict?'needs-review':'')+'">'+source+'</small>':'')+
     (attentionText(a)?'<small class="needs-review">'+esc(attentionText(a))+'</small>':'')+'</span></button>'
 }
 // Measure the cards after layout. Parent and child rows can have different heights and wrap independently.
@@ -1553,13 +1562,13 @@ function memberList(res){
     grouped.get(key).push(a)
   }
   const pastRow=a=>workButton(a)+(agentView==='cards'?memberActions(a,true,alerts):'')
-  const history=[...grouped.values()].map(list=>'<div class="past-member">'+pastRow(list[0])+
-    (list.length>1?'<details><summary>另有 '+(list.length-1)+' 个历史会话</summary>'+list.slice(1).map(pastRow).join('')+'</details>':'')+'</div>').join('')
+  const history=[...grouped].map(([key,list])=>'<div class="past-member">'+pastRow(list[0])+
+    (list.length>1?'<details'+foldAttr('past:'+key)+'><summary>另有 '+(list.length-1)+' 个历史会话</summary>'+list.slice(1).map(pastRow).join('')+'</details>':'')+'</div>').join('')
   const pastWaiting=new Set(all.filter(a=>a.historyOnly).flatMap(a=>confirmedWork(a).records.filter(awaiting).map(s=>s.id)))
-  const archive=history?'<details class="past" data-fold="past"'+((res.hasFilters||foldState.get('past'))?' open':'')+
+  const archive=history?'<details class="past"'+foldAttr(res.hasFilters?'past-filtered':'past',res.hasFilters)+
     '><summary>历史成员　'+grouped.size+(pastWaiting.size?' · 待验收 '+pastWaiting.size:'')+'</summary>'+history+'</details>':''
   const advanced=agentView==='graph'?btn('full-graph','','展开会话与任务明细','secondary'):''
-  const preview=first&&splitScreen?.matches&&agentView==='tree'?memberPreview(first):''
+  const preview=previewOpen&&first&&splitScreen?.matches&&agentView==='tree'?memberPreview(first):''
   const layer=agentView==='graph'?'<svg class="member-edges" aria-hidden="true"></svg>':''
   const section=content?'<div class="members '+agentView+'">'+layer+content+'</div>':''
   return '<div class="member-layout'+(preview?' split':'')+'"><div>'+section+archive+advanced+'</div>'+preview+'</div>'
@@ -1569,18 +1578,24 @@ function memberPreview(a){
   const children=data.agents.filter(c=>c.parent===a.id&&c!==a)
   const work=jobTitle(a)
   const parent=agentById(a.parent),label=memberTitle(a)
+  const state=a.historyOnly?'历史会话':isLiveAgent(a)?'工作中':hasReportedState(a.state)?stateText(a.state):''
   return '<aside id="agent-preview" aria-label="会话详情"><div class="person-head">'+avatarStamp(owner.bot)+'<div><h2>'+esc(label)+'</h2>'+
-    '<small>'+esc(a.historyOnly?'历史会话':isLiveAgent(a)?'工作中':hasReportedState(a.state)?stateText(a.state):'未上报')+'</small></div></div>'+
+    (state?'<small>'+esc(state)+'</small>':'')+'</div></div>'+
     (work&&work!==label?'<div class="work-description"><small>'+(parent?'子会话':'主会话')+'</small><b>'+esc(work)+'</b></div>':'')+
+    (a.ownerSource==='归属冲突'?hint('归属冲突，未认定 Bot。'):'')+
     (parent?btn('agent',parent.id,'父会话 · '+esc(memberTitle(parent))+icon('right'),'card-action'):'')+
-    memberActions(a,true)+(owner.bot?hint(word([owner.role,owner.bot.name])):'')+
+    memberActions(a,true)+(owner.bot&&owner.bot.name!==label?hint([owner.role,owner.bot.name].filter(Boolean).join(' · ')):'')+
     (children.length?title('子智能体 · '+children.length)+children.map(c=>workButton(c)).join(''):'')+
     btn('agent-more',a.id,'查看详情与来源'+icon('right'),'card-action')+'</aside>'
 }
 function memberHeader(toggle){
   const m=memberMetrics()
-  return '<div class="member-heading"><div><h1>智能体</h1><p id="bot-summary">'+m.bots+' 个 Bot · '+m.working+' 个工作中 · '+m.children+
-    ' 个子智能体</p><small>'+m.roots+' 个主会话 · '+m.history+' 个仅有历史的成员</small>'+localProgress()+'</div>'+toggle+'</div>'
+  const count=partialModule('agents')||data.coverage?.partial?'已知 ':''
+  const pane='<button class="pane-toggle"'+attr('toggle-preview')+' aria-expanded="'+previewOpen+'" title="'+(previewOpen?'收起详情':'展开详情')+'">'+icon('pane')+
+    '<span>'+(previewOpen?'收起详情':'展开详情')+'</span></button>'
+  return '<div class="member-heading"><div><h1 id="bot-summary">'+count+m.bots+' 个 Bot · '+m.working+' 个工作中 · '+m.children+
+    ' 个子智能体</h1><small>'+m.roots+' 个主会话'+(m.history?' · '+m.history+' 个仅有历史的成员':'')+'</small>'+localProgress()+'</div>'+
+    '<div class="member-switch">'+toggle+pane+'</div></div>'
 }
 splitScreen?.addEventListener('change',()=>{if(page==='agent')updateAgentBody()})
 function renderAgentViewContent(res){
@@ -1630,7 +1645,7 @@ function agents(){
         data.trees.map(w=>'<option value="'+esc(w.id)+'"'+(w.id===agentTree?' selected':'')+'>'+esc(w.name)+'</option>').join('')+'</select>'+
       '<small id="agentCount">'+res.matched.length+' / '+res.totalUnique+' 个会话</small>'+
     '</div></div>'
-  const head=modern?memberHeader(toggle)+'<details class="agent-options"'+(res.hasFilters?' open':'')+'><summary>搜索与筛选</summary>'+controls+'</details>':sourceSummary()+controls
+  const head=modern?memberHeader(toggle)+'<details class="agent-options"'+foldAttr('filters',res.hasFilters)+'><summary>搜索与筛选<span id="filter-count">'+(res.hasFilters?res.matched.length+' / '+res.totalUnique:'')+'</span></summary>'+controls+'</details>':sourceSummary()+controls
   return head+'<div id="agentBody">'+renderAgentViewContent(res)+'</div>'+(modern?sourceSummary():'')+
     '<section>'+title('工作区用量')+usageSummary()+data.usage.filter(u=>u.count||u.messages||u.tokens).map(u=>btn('tree',u.id,'<span class="fill">'+esc(treeById(u.id)?.name)+
       '<small>'+u.count+' 个历史会话 · '+num(u.messages)+' 条消息</small></span><b>'+num(u.tokens)+' Token</b>','row')).join('')+
@@ -1641,6 +1656,7 @@ function updateAgentBody(){
   const body=el('agentBody')
   if(!body||!data) return
   const res=filterAgentsResult()
+  if(el('filter-count'))el('filter-count').textContent=res.hasFilters?res.matched.length+' / '+res.totalUnique:''
   const countEl=el('agentCount')
   if(countEl) countEl.textContent=res.matched.length+' / '+res.totalUnique+' 个会话'
   const clearBtn=view.querySelector('[data-op="agent-clear-filters"]')
@@ -1650,11 +1666,20 @@ function updateAgentBody(){
   }else if(!res.hasFilters&&clearBtn){
     clearBtn.remove()
   }
-  const past=body.querySelector('.past')
-  if(past&&!res.hasFilters)foldState.set('past',past.open)
+  const previous=capturePosition(body)
   body.innerHTML=renderAgentViewContent(res)
+  syncPreviewToggle()
   connectMembers()
   loadAvatars(body)
+  restorePosition(previous)
+}
+
+function syncPreviewToggle(){
+  const button=view.querySelector('[data-op=toggle-preview]')
+  if(!button)return
+  button.hidden=agentView!=='tree'||!view.querySelector('.member-layout')
+  button.setAttribute('aria-expanded',String(previewOpen))
+  button.title=button.querySelector('span').textContent=previewOpen?'收起详情':'展开详情'
 }
 
 function highlightGraphSelection(opaqueKey){
@@ -1743,7 +1768,9 @@ function searchPage(){
     btn('timeline','deliveries','交付时间线',deliveryView?'chosen':'')+'</div>':''
   const choices=tasks&&deliveryView?{all:'全部',waiting:'待验收',accepted:'已验收'}:tasks?{all:'全部',live:'进行中',warn:'需处理',ok:'已完成',free:'未归组'}:
     {all:'全部',dirty:'有改动',ahead:'未合并',idle:'闲置'}
-  return '<section>'+toggles+title(tasks?(deliveryView?'交付时间线':'派发任务'):data.project.kind==='git'?'工作树与分支':'本地工作区','<small id="amount"></small>')+
+  const amount='<small id="amount"></small>'
+  const head=tasks?'<div class="section-title">'+toggles+amount+'</div>':title(data.project.kind==='git'?'工作树与分支':'本地工作区',amount)
+  return '<section>'+head+
     '<div class="find">'+icon('search')+'<input type="search" id="query" aria-label="搜索" placeholder="'+
     (tasks?(deliveryView?'搜索交付、事项编号或负责人':'搜索任务、编号、里程碑、工作区'):'搜索名称、分支、路径')+'" value="'+esc(query)+'"></div>'+
     '<div class="chips">'+Object.entries(choices).filter(([k])=>tasks||data.project.kind==='git'||['all','idle'].includes(k))
@@ -1788,47 +1815,200 @@ function degradedModulesStrip(){
   return pills.length?'<div class="module-strip" aria-label="模块健康状态">'+pills.join('')+'</div>':''
 }
 function notice(){
-  const warnings=[...new Set([alertText,...(data?.warnings||[])].filter(Boolean))]
+  const c=data?.coverage
+  const warnings=[...new Set([alertText,...(data?.warnings||[]),
+    portfolio?.partial?'部分项目读取不全，仅显示已知数据。':'',
+    c?.partial?'部分来源读取不全，仅统计已核实记录。':'',
+    c?.mixed?'来源涉及多个项目，请按事项编号核对。':'',
+    c?.conflicts?c.conflicts+' 条事项归属冲突，已排除。':'',
+    data?.agents?.some(a=>a.ownerSource==='归属冲突')?'部分会话归属冲突，未认定 Bot。':''
+  ].filter(Boolean))]
   const strip=degradedModulesStrip()
   el('notice').innerHTML=(warnings.length||strip)
-    ?'<div class="warning">'+icon('alert')+'<span>'+esc(warnings.join('，')||'部分模块处于降级状态')+'</span>'+btn('retry','','重试')+strip+'</div>'
+    ?'<div class="warning">'+icon('alert')+'<span>'+esc(warnings.join(' ')||'部分模块处于降级状态')+'</span>'+btn('retry','','重试')+strip+'</div>'
     :''
 }
-function captureFocus(){
+
+// The portfolio and report modules ship separately from the single-project worker response.
+const canAggregate=typeof BoardData!=='undefined'
+const reportPreview=typeof BoardReport!=='undefined'?BoardReport.createPreview():null
+let allProjectsId='',portfolio=null,returnToPortfolio=null,report=null
+const isPortfolio=()=>Boolean(allProjectsId&&activeProjectId===allProjectsId)
+const aggregateNames={home:'项目汇总',agent:'Bot 负载',todo:'待办与风险'}
+function renderNavigation(){
+  const nav=el('nav'),all=isPortfolio()
+  if(nav.dataset.scope!==String(all)){
+    nav.dataset.scope=String(all)
+    nav.innerHTML=Object.entries(all?aggregateNames:names).map(([id,label])=>
+      btn('goto',id,icon(id)+'<span>'+label+'</span>','tab')).join('')
+  }
+  for(const button of nav.children)button.setAttribute('aria-current',button.dataset.id===page?'page':'false')
+  el('inbox').setAttribute('aria-current',page==='todo'?'page':'false')
+  el('top-links').hidden=el('inbox').hidden=all
+  project.title=project.selectedOptions[0]?.textContent||''
+}
+function renderScopeTools(){
+  const bar=el('scope-tools')
+  const back=returnToPortfolio?btn('portfolio-back','','返回全部项目','link'):''
+  const scope=isPortfolio()?'<span>本机只读汇总 · 不含 Git、用量及共享设置</span>':''
+  const preview=reportPreview&&(portfolio||data&&page==='home')?btn('report','day',icon('report')+'日报与周报','secondary'):''
+  bar.hidden=!(scope||back||preview)
+  bar.innerHTML=scope+back+preview
+}
+
+const categories={decisions:'待拍板',blocked:'阻塞',review:'待验收',delivered:'今日交付',main:'运行中主会话',children:'运行中子级'}
+const known=(value,partial)=>partial&&!value?'—':num(value)
+function summaryLine(row){
+  const s=row.summary
+  const amount=key=>known(s[key],row.partial)
+  return (row.partial?'已知 · ':'')+'主会话运行 '+amount('main')+' · 子级运行 '+amount('children')+
+    ' · 待拍板 '+amount('decisions')+' · 阻塞 '+amount('blocked')+' · 待验收 '+amount('review')
+}
+function portfolioDetails(row,keys=Object.keys(categories)){
+  return keys.map(key=>{
+    const records=row.details?.[key]
+    if(!records?.length)return ''
+    return title(categories[key])+records.map(r=>{
+      const name=portfolio.projectNames.get(r.projectId)
+      if(!name)return ''
+      return btn('drill',JSON.stringify([r.projectId,r.op,r.id]),'<span class="fill"><b>'+esc(r.title)+'</b><small>'+esc(name)+'</small></span>'+icon('right'),'row')
+    }).join('')
+  }).join('')
+}
+function portfolioPage(){
+  const {model,partial}=portfolio
+  const {projects,bots,summary}=model
+  const total=key=>known(summary[key],partial)
+  const totals='<section class="portfolio-summary">'+title((partial?'已知 · ':'')+total('workingBots')+' 个 Bot 工作中')+
+    '<p>'+summaryLine({summary,partial})+'</p>'+hint(total('projects')+' 个项目 · '+total('bots')+' 个 Bot，按身份去重。主会话与子级分别统计。')+'</section>'
+  if(page==='todo'){
+    const risks=portfolioDetails(model,['decisions','blocked','review'])
+    return totals+'<section>'+(risks||empty(partial?'读取不全，无法确认全部待办':'已读项目暂无待办'))+'</section>'
+  }
+  const byBot=page==='agent'
+  const rows=byBot?bots:projects
+  const status={working:'工作中',unknown:'状态未知',history:'仅历史',observed:'有观测记录'}
+  const entries=rows.map(row=>{
+    const key=byBot?'bot:'+row.botId:'project:'+row.projectId
+    const name=byBot?row.name:row.projectName
+    const caption=byBot?status[row.activity]:row.error?'读取失败':'工作中 '+known(row.summary.workingBots,row.partial)
+    const scope=byBot?hint(row.projectIds.map(id=>portfolio.projectNames.get(id)).filter(Boolean).join('、')):
+      btn('drill',JSON.stringify([row.projectId]),'查看项目'+icon('right'),'link')
+    const records=row.error?'':hint('记录总量（含运行中） · 主会话 '+known(row.summary.mainRecords,row.partial)+' · 子级 '+known(row.summary.childRecords,row.partial))
+    const info=row.error?'<small class="needs-review">'+esc(row.error)+'</small>':'<small>'+summaryLine(row)+'</small>'
+    return '<details class="portfolio-entry"'+foldAttr(key)+'><summary><span class="fill"><b>'+esc(name)+'</b>'+info+'</span><span>'+
+      esc(caption)+'</span></summary>'+scope+records+portfolioDetails(row)+'</details>'
+  }).join('')
+  return totals+'<section>'+title(byBot?'Bot 负载与风险':'项目进度')+(entries||empty(partial?'仅显示已读记录，当前无数据':'暂无可汇总的记录'))+'</section>'
+}
+async function drill(target,trigger){
+  const [projectId,op,id]=JSON.parse(target)
+  if(!Array.from(project.options).some(option=>option.value===projectId)){
+    alertText='项目列表已变化，请刷新全部项目。'
+    return notice()
+  }
+  returnToPortfolio=viewState()
+  returnToPortfolio.position.selector=stableSelectorFor(trigger)
+  project.value=projectId
+  resetProjectState(projectId)
+  const current=await loadBoard()
+  if(!current||!op||activeProjectId!==projectId)return
+  const lookup={agent:agentById,stage:stageById,task:taskById}
+  if(!Object.hasOwn(lookup,op)||!lookup[op](id)){
+    alertText='该项目已无法核对这条记录，请返回汇总刷新。'
+    return notice()
+  }
+  go(op)
+  openDetail(op,id,false,el('scope-tools').querySelector('[data-op=portfolio-back]'))
+}
+async function portfolioBack(){
+  const saved=returnToPortfolio
+  returnToPortfolio=null
+  project.value=allProjectsId
+  resetProjectState(allProjectsId)
+  if(await loadBoard()&&isPortfolio())resumeView(saved)
+}
+
+function invalidateReport(){
+  reportPreview?.invalidate()
+  report=null
+}
+function reportForm(){
+  return '<div class="date-tools"><select id="report-period" aria-label="报告周期"><option value="day">日报</option><option value="week">周报</option></select>'+
+    '<input type="date" id="report-date" aria-label="报告日期" value="'+fullDay(new Date()).replaceAll('/','-')+'">'+
+    btn('copy-report','','复制报告','primary')+'</div><p id="report-status" role="status"></p>'+
+    '<pre id="report-text" tabindex="0"></pre>'
+}
+function generateReport(){
+  invalidateReport()
+  const date=calendarDay(el('report-date').value)
+  const status=el('report-status'),copy=sheet.querySelector('[data-op=copy-report]')
+  copy.disabled=true
+  el('report-text').textContent=''
+  if(!date){status.textContent='请选择报告日期。';return}
+  const projects=portfolio?.projects||[{projectId:data.project.id,projectName:data.project.name,snapshot:data,partial:data.partial}]
+  const partial=Boolean(alertText||portfolio?.partial||data?.partial)
+  try{
+    report=reportPreview.generate({projects,period:el('report-period').value,date,now:Date.now(),partial})
+    el('report-text').textContent=report.text
+    status.textContent=report.partial?'读取不全，报告仅含已知数据。':'请核对内容后再复制。'
+    copy.disabled=false
+  }catch{status.textContent='暂时无法生成预览，请刷新数据后重试。'}
+}
+async function copyReport(button){
+  const current=report
+  if(!current)return
+  button.disabled=true
+  const result=await reportPreview.copy(current)
+  if(report!==current||result.stale)return
+  button.disabled=false
+  el('report-status').textContent=result.message||(result.ok?'已复制。':'无法复制，请选中下方文字手动复制。')
+}
+
+// Snapshot the live view just before replacing it. It may have changed while a request was in flight.
+function capturePosition(root=view){
+  for(const d of root.querySelectorAll('details[data-fold]'))foldState.set(d.dataset.fold,d.open)
   const active=document.activeElement
-  if(!active||!view.contains(active)) return null
-  if(active.id==='query'||active.id==='agentQuery'){
-    return {id:active.id,start:active.selectionStart,end:active.selectionEnd}
-  }
-  if(active.id==='agentProvider'||active.id==='agentTree'||active.dataset.date) return {id:active.id}
-  return null
+  const selector=root.contains(active)||root===view&&el('scope-tools').contains(active)?stableSelectorFor(active):null
+  const scrollers=['#agent-preview','.graph-scroll'].flatMap(key=>{
+    const node=root.querySelector(key)
+    return node?[{key,top:node.scrollTop,left:node.scrollLeft}]:[]
+  })
+  return {selector,start:active?.selectionStart,end:active?.selectionEnd,top:document.documentElement.scrollTop,scrollers}
 }
-function restoreFocus(saved){
-  if(!saved) return
-  const target=el(saved.id)
-  if(!target) return
-  target.focus()
-  if(typeof saved.start==='number'&&typeof target.setSelectionRange==='function'){
-    try{target.setSelectionRange(saved.start,saved.end)}catch{}
+function restorePosition(saved){
+  if(!saved)return
+  const target=saved.selector&&document.querySelector(saved.selector)
+  if(target){
+    target.focus({preventScroll:true})
+    if(typeof saved.start==='number')target.setSelectionRange?.(saved.start,saved.end)
   }
+  for(const {key,top,left} of saved.scrollers){
+    const node=view.querySelector(key)
+    if(node){node.scrollTop=top;node.scrollLeft=left}
+  }
+  document.documentElement.scrollTop=saved.top
 }
-function render(){
-  const savedFocus=captureFocus()
+function render(position=capturePosition()){
   notice()
-  el('nav').innerHTML=Object.entries(names).map(([id,label])=>'<button'+attr('goto',id)+' aria-current="'+(page===id||page==='todo'&&id==='home'?'page':'false')+'">'+
-    icon(id)+label+'</button>').join('')
+  renderNavigation()
+  renderScopeTools()
+  if(portfolio){
+    view.innerHTML=portfolioPage()
+    syncHeaderOffset()
+    restorePosition(position)
+    return
+  }
   if(!data){connectorObserver?.disconnect();syncHeaderOffset();return}
   const show={home,stage:stagePage,task:searchPage,agent:agents,tree:searchPage,todo}
   view.innerHTML=show[page]()
-  for(const b of view.querySelectorAll('.view-toggle button')){
-    const selected=b.dataset.op==='agent-view'?b.dataset.id===agentView:b.classList.contains('chosen')
-    b.setAttribute('aria-pressed',String(selected))
-  }
+  for(const b of view.querySelectorAll('.view-toggle button,.chip'))b.setAttribute('aria-pressed',String(b.classList.contains('chosen')))
+  syncPreviewToggle()
   connectMembers()
   loadAvatars(view)
   if(el('rows'))updateRows()
   syncHeaderOffset()
-  restoreFocus(savedFocus)
+  restorePosition(position)
 }
 function go(tab,selected='all',deliveries=false){
   dates=resetDates()
@@ -1837,9 +2017,78 @@ function go(tab,selected='all',deliveries=false){
   if(deliveries)dates.basis='finished'
   filter=selected
   query=''
-  render()
+  render(null)
   document.documentElement.scrollTop=0
 }
+
+function viewState(){
+  const position=capturePosition()
+  return {page,query,filter,dates:{...dates},deliveryView,sortStages,agentView,agentFilter,agentQuery,agentProvider,agentTree,
+    fullGraph,graphCompact,graphShowAll,selectedAgentId,selectedGraphKey,previewOpen,
+    folds:new Map(foldState),collapsed:new Set(collapsedAgents),position}
+}
+function resumeView(saved){
+  ;({page,query,filter,dates,deliveryView,sortStages,agentView,agentFilter,agentQuery,agentProvider,agentTree,
+    fullGraph,graphCompact,graphShowAll,selectedAgentId,selectedGraphKey,previewOpen}=saved)
+  foldState.clear()
+  for(const [key,open] of saved.folds)foldState.set(key,open)
+  collapsedAgents.clear()
+  for(const id of saved.collapsed)collapsedAgents.add(id)
+  render(saved.position)
+}
+
+// A restricted host can deny the request even if the WebView exposes the API.
+let presentation=null
+async function startPresentation(){
+  if(!activeProjectId||saving||sheet.open)return
+  const session={id:activeProjectId,saved:viewState()}
+  presentation=session
+  if(document.fullscreenEnabled&&document.documentElement.requestFullscreen){
+    try{await document.documentElement.requestFullscreen()}catch{}
+  }
+  if(presentation!==session)return
+  const native=document.fullscreenElement===document.documentElement
+  document.body.dataset.presentation=native?'fullscreen':'panel'
+  const label=native?'全屏汇报':'面板内展开 · 宿主未开放全屏'
+  el('presentation').hidden=false
+  el('presentation').innerHTML='<b>'+esc(project.selectedOptions[0]?.textContent)+'</b><span>'+label+'</span>'
+  const button=el('fullscreen')
+  button.innerHTML=icon('collapse')+'退出'
+  button.setAttribute('aria-pressed','true')
+  button.setAttribute('aria-label',native?'退出全屏':'退出面板内展开')
+  button.title=button.getAttribute('aria-label')+' (Esc)'
+  syncHeaderOffset()
+  button.focus({preventScroll:true})
+}
+async function endPresentation(){
+  if(document.fullscreenElement===document.documentElement){
+    try{await document.exitFullscreen()}catch{
+      if(document.fullscreenElement===document.documentElement){
+        el('presentation').textContent='退出全屏失败，请按 Esc 退出。'
+        return
+      }
+    }
+  }
+  finishPresentation()
+}
+function finishPresentation(){
+  if(!presentation)return
+  const {id,saved}=presentation
+  presentation=null
+  delete document.body.dataset.presentation
+  el('presentation').hidden=true
+  el('presentation').replaceChildren()
+  const button=el('fullscreen')
+  button.innerHTML=icon('expand')
+  button.setAttribute('aria-pressed','false')
+  button.setAttribute('aria-label','全屏汇报')
+  button.title='全屏汇报'
+  if(id===activeProjectId)resumeView(saved)
+  if(!sheet.open&&!saved.position.selector)button.focus({preventScroll:true})
+}
+document.addEventListener('fullscreenchange',()=>{
+  if(document.body.dataset.presentation==='fullscreen'&&!document.fullscreenElement)finishPresentation()
+})
 
 const line=(name,value)=>'<div class="pair"><dt>'+esc(name)+'</dt><dd>'+value+'</dd></div>'
 const field=(name,value)=>line(name,esc(value||'—'))
@@ -1888,8 +2137,9 @@ function agentInfo(a){
   return tools+'<dl>'+(hasReportedState(a.state)?line('工作状态',badge(a.state)):'')+
     (a.source==='group-chat'?line('来源',word([owner.role,owner.bot?.name,a.ownerSource,data.agentSources?.[a.parent||a.id],
       currentPanel()?'成员 '+(a.parent||a.id).slice(-6):''])):owner.bot?field(owner.role,owner.bot.name):'')+
+    (a.ownerSource==='归属冲突'?field('身份核对','归属冲突，未认定 Bot。'):'')+
     (a.historyOnly?field('记录类型','历史会话'):'')+
-    detail('当前工作',currentPanel()?jobTitle(a):tel.job?.name||a.job)+
+    detail('当前工作',currentPanel()?(jobTitle(a)!==memberTitle(a)?jobTitle(a):''):tel.job?.name||a.job)+
     (liveInfo?field('连接/活跃观测',liveInfo.text+(liveInfo.detail?'（'+liveInfo.detail+'）':'')):'')+
     detail('智能体',a.provider)+detail('模型',tel.model)+
     (a.toolName?field('当前工具',a.toolName):'')+
@@ -2121,12 +2371,15 @@ function editor(id){
 
 function stableSelectorFor(src){
   if(!src||typeof src.getAttribute!=='function') return null
+  if(src.id)return '[id="'+cssEscapeAttr(src.id)+'"]'
+  if(src.matches('summary')&&src.parentElement.dataset.fold)return '[data-fold="'+cssEscapeAttr(src.parentElement.dataset.fold)+'"]>summary'
+  const scope=src.closest('#agent-preview')?'#agent-preview ':view.contains(src)?'#view ':''
   const gNode=src.getAttribute('data-graph-node')
   if(gNode) return '[data-graph-node="'+cssEscapeAttr(gNode)+'"]'
   const fk=src.getAttribute('data-focus-key')
-  if(fk) return '[data-focus-key="'+cssEscapeAttr(fk)+'"]'
+  if(fk) return scope+'[data-focus-key="'+cssEscapeAttr(fk)+'"]'
   const opAttr=src.getAttribute('data-op'), idAttr=src.getAttribute('data-id')
-  if(opAttr) return 'button[data-op="'+cssEscapeAttr(opAttr)+'"]'+(idAttr?'[data-id="'+cssEscapeAttr(idAttr)+'"]':'')
+  if(opAttr) return scope+'button[data-op="'+cssEscapeAttr(opAttr)+'"]'+(idAttr?'[data-id="'+cssEscapeAttr(idAttr)+'"]':'')
   return null
 }
 
@@ -2139,7 +2392,10 @@ function openDetail(op,id,back=false,triggerEl=null,presetFocusSelector=null){
   if(!back) modalTrail.push({op,id})
   const info={stage:[stageById,stageInfo],task:[taskById,taskInfo],tree:[treeById,treeInfo],agent:[agentById,agentInfo],coordinator:[parentById,coordinatorInfo]}
   let heading,body,avatar=''
-  if(op==='overview'){
+  if(op==='report'){
+    heading=project.selectedOptions[0].textContent+' · 报告预览'
+    body=reportForm()
+  }else if(op==='overview'){
     heading={running:'运行中',review:'待验收',delivered:'今日成果'}[id]
     body=overviewList(id)
   }else if(op==='links'){
@@ -2163,10 +2419,12 @@ function openDetail(op,id,back=false,triggerEl=null,presetFocusSelector=null){
   }
   sheet.classList.toggle('milestone-editor',op==='edit'||op==='new')
   sheet.classList.toggle('link-manager',op==='links')
-  sheet.innerHTML='<div class="dialog-top">'+(modalTrail.length>1?btn('back','','返回'):'')+avatar+'<h2 id="heading">'+esc(heading)+
+  const backButton=modalTrail.length>1||op==='agent'&&!splitScreen?.matches?btn('back','','返回'):''
+  sheet.innerHTML='<div class="dialog-top">'+backButton+avatar+'<h2 id="heading">'+esc(heading)+
     '</h2>'+small('close','','close','关闭')+'</div><div class="body">'+body+'<div id="saveError" role="alert"></div></div>'
   loadAvatars(sheet)
   if(!sheet.open)sheet.showModal()
+  if(op==='report')generateReport()
   if(op==='links'&&id==='pending'&&el('link-results'))findLinks('members')
   sheet.scrollTop=0
   if(el('name'))el('name').focus()
@@ -2176,15 +2434,16 @@ function restoreTriggerFocus(){
   const toFocus=(lastFocusElement&&lastFocusElement.isConnected)?lastFocusElement:(lastFocusSelector?document.querySelector(lastFocusSelector):null)
   lastFocusElement=null
   lastFocusSelector=null
-  if(toFocus&&typeof toFocus.focus==='function') toFocus.focus()
+  toFocus?.focus?.({preventScroll:true})
 }
 function flushPendingRefresh(){
-  if(pendingRefresh&&!saving&&!refreshing&&!sheet.open&&data){
+  if(pendingRefresh&&!saving&&!refreshing&&!sheet.open&&(data||portfolio)){
     pendingRefresh=false
     loadBoard(false,true)
   }
 }
 function closeDetail(skipRefresh=false){
+  invalidateReport()
   pendingLink=null
   modalTrail=[]
   dirtyEdit=false
@@ -2287,8 +2546,17 @@ async function handle(button,triggerEl=null){
   if(saving)return
   if(op==='retry')return loadBoard(true)
   if(op==='reload-conflict'){closeDetail(true);return loadBoard(false)}
-  if(!data)return
+  if(op==='portfolio-back'&&returnToPortfolio)return portfolioBack()
+  if(!data&&!portfolio)return
+  if(op==='report'&&reportPreview)return openDetail('report','',false,button)
+  if(op==='copy-report')return copyReport(button)
+  if(op==='close')return closeDetail()
+  if(op==='back')return back()
   if(op==='goto')return go(id)
+  if(portfolio){
+    if(op==='drill')return drill(id,button)
+    return
+  }
   if(op==='deliveries')return go('task','all',true)
   if(op==='timeline'||op==='clear-search'&&deliveryView){
     if(op==='timeline')deliveryView=id==='deliveries'
@@ -2349,17 +2617,16 @@ async function handle(button,triggerEl=null){
     }
     return save(null,false,edit)
   }
-  if(op==='filter'){
-    filter=id
-    for(const chip of document.querySelectorAll('.chip'))chip.classList.toggle('chosen',chip===button)
-    return updateRows()
-  }
-  if(op==='clear-search')return go(page)
-  if(op==='agent-filter'){
+  if(op==='filter'||op==='agent-filter'){
+    for(const chip of view.querySelectorAll('.chip')){
+      chip.classList.toggle('chosen',chip===button)
+      chip.setAttribute('aria-pressed',String(chip===button))
+    }
+    if(op==='filter'){filter=id;return updateRows()}
     agentFilter=id
-    for(const chip of view.querySelectorAll('.chip'))chip.classList.toggle('chosen',chip===button)
     return updateAgentBody()
   }
+  if(op==='clear-search')return go(page)
   if(op==='agent-clear-filters'){
     agentFilter='all'
     agentProvider=''
@@ -2368,7 +2635,10 @@ async function handle(button,triggerEl=null){
     if(el('agentQuery')) el('agentQuery').value=''
     if(el('agentProvider')) el('agentProvider').value=''
     if(el('agentTree')) el('agentTree').value=''
-    for(const chip of view.querySelectorAll('.chip')) chip.classList.toggle('chosen',chip.dataset.id==='all')
+    return handle(view.querySelector('[data-op=agent-filter][data-id=all]'))
+  }
+  if(op==='toggle-preview'){
+    previewOpen=!previewOpen
     return updateAgentBody()
   }
   if(op==='fold-agent'){
@@ -2403,6 +2673,7 @@ async function handle(button,triggerEl=null){
   if(op==='agent'&&id){
     selectedAgentId=id
     selectedGraphKey=opaqueGraphKey('agent:'+id)
+    if(!sheet.open)previewOpen=true
     if(page==='agent') updateAgentBody()
   }
   if(op==='agent'&&page==='agent'&&agentView==='tree'&&splitScreen?.matches&&currentPanel()&&!sheet.open){
@@ -2410,8 +2681,6 @@ async function handle(button,triggerEl=null){
     focus?.focus({preventScroll:true})
     return
   }
-  if(op==='close')return closeDetail()
-  if(op==='back')return back()
   if(op==='save'){
     if(!el('name').value.trim()){el('name').value='';el('name').reportValidity();return}
     const due=el('due'), extension=el('extension')
@@ -2430,6 +2699,9 @@ async function handle(button,triggerEl=null){
 }
 
 function resetProjectState(nextId){
+  if(presentation)endPresentation()
+  invalidateReport()
+  portfolio=null
   data=null
   avatarRequests.clear()
   avatarThumbs.clear()
@@ -2450,12 +2722,14 @@ function resetProjectState(nextId){
   selectedGraphKey=''
   selectedAgentId=''
   foldState.clear()
+  previewOpen=true
   fullGraph=sortStages=false
   pinnedAgentIds.clear()
   collapsedAgents.clear()
   graphShowAll=false
   graphNodeLookup=new Map()
-  notice()
+  render(null)
+  document.documentElement.scrollTop=0
   view.innerHTML=empty(nextId?'正在汇总项目…':'请先在 Orca 打开一个本机项目',nextId?'refresh':'home')
 }
 
@@ -2467,6 +2741,7 @@ async function fetchCatalog(){
 }
 
 function applyCatalog({projects,focused,storedLast}){
+  const keepPortfolio=isPortfolio()
   const last=activeProjectId||project.value||storedLast
   const choice=projects.find(p=>p.id===last)||projects.find(p=>p.id===focused)||projects[0]
   project.innerHTML=projects.map(p=>'<option value="'+esc(p.id)+'" title="'+esc(p.path)+'">'+esc(p.name)+'</option>').join('')
@@ -2475,8 +2750,13 @@ function applyCatalog({projects,focused,storedLast}){
     project.value=''
     return ''
   }
-  project.value=choice.id
-  return choice.id
+  if(canAggregate){
+    allProjectsId='__all__'
+    while(projects.some(p=>p.id===allProjectsId))allProjectsId+='_'
+    project.insertAdjacentHTML('afterbegin','<option value="'+allProjectsId+'">全部项目</option>')
+  }
+  project.value=keepPortfolio?allProjectsId:choice.id
+  return project.value
 }
 
 function recordModuleSuccess(next){
@@ -2489,12 +2769,13 @@ function recordModuleSuccess(next){
 async function loadBoard(reload=false,background=false){
   const token=++seq
   const pToken=reload?++projectsSeq:projectsSeq
+  const fromRefresh=document.activeElement===el('refresh')
   refreshing=true
   el('refresh').disabled=true
   project.disabled=reload
   el('stamp').classList.remove('feedback')
   el('stamp').textContent='更新中…'
-  if(!data)view.innerHTML=empty('正在读取本机数据…','refresh')
+  if(!data&&!portfolio)view.innerHTML=empty('正在读取本机数据…','refresh')
   try{
     let id=project.value
     if(reload){
@@ -2509,9 +2790,10 @@ async function loadBoard(reload=false,background=false){
       resetProjectState(id)
     }
     if(!id){resetProjectState('');el('stamp').textContent='暂无项目';return}
-    const next=await api('board',{id})
-    if(token!==seq)return
-    if(next.project?.id&&next.project.id!==id) return
+    const all=isPortfolio()
+    const next=all?await BoardData.load(api,{force:reload}):await api('board',{id})
+    if(token!==seq||id!==activeProjectId||project.value!==id)return
+    if(!all&&next.project?.id!==id)throw Error('项目不匹配')
     const typing=document.activeElement===el('query')||document.activeElement===el('agentQuery')||document.activeElement?.dataset.date
     if(sheet.open||(background&&typing)){
       pendingRefresh=true
@@ -2520,20 +2802,24 @@ async function loadBoard(reload=false,background=false){
     }
     pendingRefresh=false
     avatarRequests.clear()
-    data=next
-    activeProjectId=next.project.id
-    if(project.value!==activeProjectId&&Array.from(project.options).some(o=>o.value===activeProjectId)){
-      project.value=activeProjectId
+    invalidateReport()
+    if(all){
+      const model=BoardData.build({projects:next.projects,now:Date.now()})
+      portfolio={projects:next.projects,model,partial:next.partial||model.partial,
+        projectNames:new Map(next.projects.map(p=>[p.projectId,p.projectName]))}
+    }else{
+      data=next
+      recordModuleSuccess(next)
     }
     lastSuccessAt=next.updated||Date.now()
-    recordModuleSuccess(next)
     el('stamp').textContent=time(lastSuccessAt)+' 更新'
     render()
+    return true
   }catch(err){
     if(token!==seq)return
-    const sameProject=Boolean(data&&data.project?.id===activeProjectId&&activeProjectId===project.value)
+    const sameProject=Boolean((portfolio||data?.project?.id===activeProjectId)&&activeProjectId===project.value)
     if(sameProject){
-      const stampTime=time(lastSuccessAt||data.updated)
+      const stampTime=time(lastSuccessAt)
       el('stamp').textContent=stampTime+' 缓存'
       alertText='刷新失败，当前显示上次结果（上次成功 '+stampTime+'）'
       notice()
@@ -2550,6 +2836,8 @@ async function loadBoard(reload=false,background=false){
       refreshing=false
       el('refresh').disabled=saving
       project.disabled=!project.value||saving
+      el('refresh').title='刷新数据 · '+el('stamp').textContent
+      if(fromRefresh&&document.activeElement===document.body)el('refresh').focus({preventScroll:true})
     }
   }
 }
@@ -2567,10 +2855,12 @@ project.addEventListener('change',()=>{
     closeDetail(true)
   }
   ++projectsSeq
+  returnToPortfolio=null
   resetProjectState(nextId)
-  window.orca.storage.set(prefsKey,nextId).catch(()=>{})
+  if(!isPortfolio())window.orca.storage.set(prefsKey,nextId).catch(()=>{})
   loadBoard()
 })
+el('refresh').addEventListener('mousedown',event=>{if(view.contains(document.activeElement))event.preventDefault()})
 el('refresh').onclick=()=>loadBoard(true)
 
 function activateGraphNode(gNode){
@@ -2590,9 +2880,14 @@ document.addEventListener('click',event=>{
   if(button)handle(button)
 })
 document.addEventListener('keydown',event=>{
-  if(event.target.dataset?.op==='agent-view'&&['ArrowLeft','ArrowRight','Home','End'].includes(event.key)){
+  if(event.key==='Escape'&&presentation&&!sheet.open){
     event.preventDefault()
-    const choices=[...view.querySelectorAll('[data-op=agent-view]')]
+    return endPresentation()
+  }
+  const inNav=el('nav').contains(event.target)
+  if((inNav||event.target.dataset?.op==='agent-view')&&['ArrowLeft','ArrowRight','Home','End'].includes(event.key)){
+    event.preventDefault()
+    const choices=inNav?[...el('nav').children]:[...view.querySelectorAll('[data-op=agent-view]')]
     const index=event.key==='Home'?0:event.key==='End'?choices.length-1:(choices.indexOf(event.target)+(event.key==='ArrowLeft'?-1:1)+choices.length)%choices.length
     choices[index].focus()
     choices[index].click()
@@ -2631,6 +2926,7 @@ sheet.addEventListener('focusin',event=>{
   if(event.target.hasAttribute('data-member'))event.target.closest('.member-pick').scrollIntoView?.({block:'nearest'})
 })
 document.addEventListener('input',event=>{
+  if(event.target.id==='report-date'||event.target.id==='report-period')return generateReport()
   if(event.target.hasAttribute('data-member')){
     const results=el('link-results')
     results.dataset.seq=String(Number(results.dataset.seq||0)+1)
@@ -2653,6 +2949,7 @@ document.addEventListener('input',event=>{
   if(sheet.open&&sheet.contains(event.target)) dirtyEdit=true
 })
 document.addEventListener('change',event=>{
+  if(event.target.id==='report-date'||event.target.id==='report-period')return generateReport()
   const key=event.target.dataset?.date
   if(key&&Object.hasOwn(dates,key)){
     dates[key]=event.target.value
@@ -2676,10 +2973,11 @@ if(typeof ResizeObserver==='function'){
   if(hdr) new ResizeObserver(syncHeaderOffset).observe(hdr)
 }
 
-el('inbox').innerHTML=icon('todo')
+el('inbox').innerHTML=icon('todo')+'<span>待办</span>'
 el('refresh').innerHTML=icon('refresh')
-el('mark').innerHTML=icon('home')
-if(el('top-links'))el('top-links').innerHTML=icon('link')+'<span>管理关联</span>'
+el('top-links').innerHTML=icon('link')+'<span>关联</span>'
+el('fullscreen').innerHTML=icon('expand')
+el('fullscreen').onclick=()=>presentation?endPresentation():startPresentation()
 el('chevron').innerHTML=icon('down')
 document.addEventListener('visibilitychange',refreshCalendar)
 view.addEventListener('toggle',e=>{if(e.target.dataset.fold&&e.target.isConnected)foldState.set(e.target.dataset.fold,e.target.open)},true)

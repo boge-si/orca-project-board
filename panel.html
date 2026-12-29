@@ -8,17 +8,21 @@
 </head>
 <body>
   <header>
-    <div class="brand"><span id="mark"></span>项目看板</div>
     <div class="toolbar">
       <div class="project"><select id="project" aria-label="切换项目" disabled><option>读取本机项目…</option></select><span id="chevron"></span></div>
-      <span id="stamp" role="status">连接 Orca</span>
-      <button id="top-links" data-op="links" data-id="" aria-label="管理关联"></button>
-      <button id="inbox" data-op="goto" data-id="todo" aria-label="待办与风险" title="待办与风险"></button>
-      <button id="refresh" aria-label="刷新数据" title="刷新数据"></button>
+      <nav id="nav" aria-label="看板视图"></nav>
+      <div id="presentation" role="status" hidden></div>
+      <div class="tools">
+        <button id="inbox" data-op="goto" data-id="todo" aria-label="待办与风险" title="待办与风险"></button>
+        <button id="top-links" data-op="links" data-id="" aria-label="管理关联" title="管理关联"></button>
+        <button id="refresh" aria-label="刷新数据" title="刷新数据"></button>
+        <button id="fullscreen" aria-label="全屏汇报" title="全屏汇报" aria-pressed="false"></button>
+      </div>
     </div>
-    <nav id="nav" aria-label="看板视图"></nav>
+    <span id="stamp" role="status">连接 Orca</span>
   </header>
   <div id="notice" role="status"></div>
+  <div id="scope-tools" hidden></div>
   <main id="view" aria-live="polite"></main>
   <dialog id="sheet" aria-labelledby="heading"></dialog>
   <script src="panel.js" defer></script>

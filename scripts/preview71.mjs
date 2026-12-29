@@ -126,12 +126,12 @@ const read=f=>readFileSync(join('dist/project-board',f),'utf8')
 const inline=code=>'<script>'+code.replaceAll('</script','<\\/script')+'</script>'
 const page=read('panel.html')
   .replace('<link rel="stylesheet" href="board.css">',()=>'<style>'+read('board.css')+
-    '.demo-mark{font-size:13px;color:var(--warn);line-height:1.15}#demo-collaboration{padding:12px var(--pad)}'+
+    '.demo-mark{font-size:13px;color:var(--warn);line-height:1.3;text-align:center;padding:3px var(--pad)}#demo-collaboration{padding:12px var(--pad)}'+
     '</style>')
-  .replace('<header>','<header><small class="demo-mark" title="刷新浏览器页面复原 · '+commit.slice(0,10)+'">离线模拟 · '+commit.slice(0,10)+'</small>')
-  .replace('<nav id="nav"','<div id="demo-practice" hidden><small>测试群名「春季排期组」「秋季排期组」</small><button id="demo-arrive" class="secondary">模拟两群新增</button></div>'+
+  .replace('<header>','<small class="demo-mark" title="刷新浏览器页面复原">离线模拟 · '+commit.slice(0,10)+'</small><header>')
+  .replace('</header>','</header><div id="demo-practice" class="demo-mark" hidden><small>测试群名「春季排期组」「秋季排期组」</small><button id="demo-arrive" class="secondary">模拟两群新增</button></div>'+
     '<div id="demo-ambiguous" hidden><small>测试群名「重名演练组」，另一个成员缺少标题。</small></div>'+
-    '<div id="demo-mixed" hidden><small>测试编号 102 可单独关联，103 属于其他项目，105 有冲突。</small></div><nav id="nav"')
+    '<div id="demo-mixed" hidden><small>测试编号 102 可单独关联，103 属于其他项目，105 有冲突。</small></div>')
   .replace('</main>','</main><small id="demo-collaboration" hidden>模拟群名「设计协作组」「发布协作组」 · 事项 207 · 刷新页面复原</small>')
   .replace('<script src="panel.js" defer></script>',()=>inline(adapter.outputFiles[0].text)+inline(read('panel.js')))
 mkdirSync(dest,{recursive:true})
