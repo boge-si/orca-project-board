@@ -816,7 +816,8 @@ function projectOverview(){
     (delivered.slice(0,3).map(s=>stageRow(s)).join('')||hint('今天暂无已记录交付。'))+'</section>'
   const team='<section>'+title('正在工作',btn('goto','agent','查看全部'+icon('right'),'link'))+
     ([...bots.values()].slice(0,4).map(a=>workButton(a)).join('')||hint('未观测到运行中会话。'))+
-    (running.length?hint('运行中 · 主会话 '+num(running.length-children)+' · 子级 '+num(children)+'。同一 Bot 在此显示一次。'):'')+'</section>'
+    hint((running.length?'主会话 '+num(running.length-children)+' · 子级 '+num(children)+'。':'')+
+      '运行数仅统计可观测的主子会话，历史会话单列。同一 Bot 在此显示一次。')+'</section>'
   return '<div class="dashboard">'+hero()+sourceSummary()+receipts+team+'</div>'+progressSummary()
 }
 function agentSummary(){
@@ -1861,8 +1862,8 @@ function renderScopeTools(){
 
 const categories={risks:'待拍板与阻塞',review:'待验收',delivered:'今日交付',dispatchTotal:'派发任务',mainRecords:'主会话记录',childRecords:'子级记录'}
 const known=(value,partial)=>partial&&!value?'—':num(value)
-function dispatchLabel(s,partial){
-  if(!s.dispatchTotal)return partial?'派发情况待核实':'暂无派发任务'
+function dispatchLabel(s,partial,byBot=false){
+  if(!s.dispatchTotal)return partial?'派发情况待核实':byBot?'暂无可确认归属的派发任务':'暂无派发任务'
   return '派发完成 '+num(s.dispatchDone)+' / '+num(s.dispatchTotal)+' · '+pct(s.dispatchDone,s.dispatchTotal)+'%'
 }
 function summaryLine(row){
@@ -1924,7 +1925,7 @@ function portfolioPage(){
     const scope=byBot?hint(row.projectIds.map(id=>portfolio.projectNames.get(id)).join('、')):''
     const info=row.error?'<p class="needs-review">'+esc(row.error)+'</p>':
       scope+'<p>'+summaryLine(row)+'</p><details data-group="'+(byBot?'bots':'projects')+'" data-index="'+index+'"'+foldAttr(key)+'>'+
-      '<summary>'+dispatchLabel(row.summary,row.partial)+' · 查看明细</summary><div class="portfolio-records"></div></details>'
+      '<summary>'+dispatchLabel(row.summary,row.partial,byBot)+' · 查看明细</summary><div class="portfolio-records"></div></details>'
     return '<article class="portfolio-entry"><div class="portfolio-head">'+head+'<b>'+esc(caption)+'</b></div>'+info+'</article>'
   }).join('')
   return totals+'<section>'+title(byBot?'Bot 负载与风险':'项目进度')+(entries||empty(partial?'仅显示已读记录，当前无数据':'暂无可汇总的记录'))+'</section>'
