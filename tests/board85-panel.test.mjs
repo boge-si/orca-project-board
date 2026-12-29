@@ -110,6 +110,7 @@ test('默认全部项目，同名按标识区分，拍板只读且阻塞不触�
   await tick()
   assert.equal(find('#project').value,'a')
   assert.equal(find('#heading').textContent,'整理验收记录')
+  assert.match(find('#sheet').textContent,/决策状态待拍板/)
   safe()
   click('[data-op=close]')
   boards[0].gates[0].state='resolved'
@@ -120,8 +121,7 @@ test('默认全部项目，同名按标识区分，拍板只读且阻塞不触�
   await tick()
   click('#nav [data-id=task]')
   click('#rows [data-id=work]')
-  assert.match(find('#sheet').textContent,/决策状态已处理/)
-  assert.doesNotMatch(find('#sheet').textContent,/待拍板/)
+  assert.doesNotMatch(find('#sheet').textContent,/决策状态|待拍板/)
   safe()
   click('[data-op=close]')
   click('#back-home')
