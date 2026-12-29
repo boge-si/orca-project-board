@@ -181,19 +181,57 @@
     }
   }
 
-  let resize
+  function revealGraphFocus(svg,header){
+    const node=svg.ownerDocument.activeElement
+    if(!svg.contains(node)||!node.matches('.bt-graph-row:focus-visible'))return
+    // The SVG box includes the four pixels reserved for the focus outline.
+    const box=node.parentElement.getBoundingClientRect()
+    const sticky=header&&['sticky','fixed'].includes(host.getComputedStyle(header).position)
+    const top=sticky?Math.max(0,header.getBoundingClientRect().bottom):0
+    const bottom=host.innerHeight
+    if(box.top>=top&&box.bottom<=bottom)return
+    const dy=box.top<top?Math.floor(box.top-top):Math.ceil(box.bottom-bottom)
+    host.scrollBy({top:dy,behavior:'instant'})
+  }
+
+  let stopLayout
   function afterRender({root}){
-    resize?.disconnect()
+    stopLayout?.()
     const svg=root.querySelector('.bt-graph svg')
     if(!svg)return
     layoutGraph(svg)
-    if(host.ResizeObserver){
-      let width=svg.getBoundingClientRect().width
-      resize=new host.ResizeObserver(()=>{
-        const next=svg.getBoundingClientRect().width
-        if(next!==width){width=next;layoutGraph(svg)}
-      })
-      resize.observe(svg.parentElement)
+    if(host.ResizeObserver)stopLayout=watchLayout(svg)
+  }
+
+  function watchLayout(svg){
+    const header=svg.ownerDocument.querySelector('body>header')
+    let width=svg.getBoundingClientRect().width,height=host.innerHeight,bar=header?.offsetHeight,frame
+    const resize=new host.ResizeObserver(update)
+    resize.observe(svg.parentElement)
+    if(header)resize.observe(header)
+    host.addEventListener('resize',viewport)
+    return stop
+
+    function update(){
+      if(!svg.isConnected)return stop()
+      const next=svg.getBoundingClientRect().width
+      // Ignore the graph's own height notification and ordinary page scrolling.
+      if(next===width&&height===host.innerHeight&&bar===header?.offsetHeight)return
+      height=host.innerHeight
+      bar=header?.offsetHeight
+      if(next!==width){width=next;layoutGraph(svg)}
+      revealGraphFocus(svg,header)
+    }
+    // A shorter viewport can clip the focus ring without resizing the graph.
+    function viewport(){
+      host.cancelAnimationFrame(frame)
+      frame=host.requestAnimationFrame(update)
+    }
+    function stop(){
+      resize.disconnect()
+      host.removeEventListener('resize',viewport)
+      host.cancelAnimationFrame(frame)
+      if(stopLayout===stop)stopLayout=undefined
     }
   }
 
