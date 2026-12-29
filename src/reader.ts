@@ -373,10 +373,16 @@ function item(i:Row,owner:string):Item{
 function parseAttention(raw:Row|undefined):AgentAttention|undefined{
   if(!raw||typeof raw!=='object') return undefined
   const categories=listStrings(raw.categories)
-  const requiresAction=Boolean(raw.requiresAction)
+  const requiresAction=raw.requiresAction===true
   const reason=text(raw.reason)
   if(!requiresAction&&!categories.length&&!reason) return undefined
   return {requiresAction,categories,...(reason?{reason}:{})}
+}
+
+function readGate(row:Row):Gate{
+  const status=text(row.status),state=text(row.state)
+  return {task:text(row.task_id||row.taskId),state:status&&state&&status!==state?'unknown':status||state,
+    title:text(row.question||row.title||row.prompt)||'待处理决策'}
 }
 
 const KNOWN_STAGE_VALUES=new Set([
@@ -819,16 +825,14 @@ export async function collect(
           // Even one board can read several shared runs. Match before linkBoard
           // joins tasks to attempts and gates by project-local task ID.
           if(!expected.has(text(field==='tasks'?row.id:row.task_id||row.taskId)))return false
-          if(deps.portfolio&&field==='gates'&&['','unknown'].includes(text(row.status||row.state))){runPartial=true;return false}
           return true
         })
       }
       const [taskSlot,gateSlot]=await Promise.all([
         captureSlot('编排任务',async()=>uniqueTasks(scoped(await cliFn('orchestration','task-list','--run',id,'--full'),'tasks')),[] as Task[]),
-        captureSlot('决策',async()=>scoped(await cliFn('orchestration','gate-list','--run',id,'--full'),'gates').map((g):Gate=>({
-          task:text(g.task_id||g.taskId),state:text(g.status||g.state),title:text(g.question||g.title||g.prompt)||'待处理决策'
-        })),[] as Gate[])
+        captureSlot('决策',async()=>scoped(await cliFn('orchestration','gate-list','--run',id,'--full'),'gates').map(readGate),[] as Gate[])
       ])
+      if(deps.portfolio&&gateSlot.value.some(g=>!g.state||g.state==='unknown'))runPartial=true
       if(deps.portfolio&&new Set(taskSlot.value.map(t=>t.id)).size<expected.size)runPartial=true
       if(taskSlot.ok) runDetailOk++; else {runDetailFailed++; if(taskSlot.error) warnings.push(taskSlot.error)}
       if(gateSlot.ok) runDetailOk++; else {runDetailFailed++; if(gateSlot.error) warnings.push(gateSlot.error)}
