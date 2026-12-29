@@ -182,12 +182,13 @@ function observedChildren(row:Row,parent:Agent):Agent[]{
     // Keep project ownership on the parent so the panel can distinguish it from the child's own ID.
     const own=botIdentity(child).botId
     const conflict=!!(own&&child.botOwner?.botId&&own!==child.botOwner.botId)
-    const botId=own||(parent.source==='group-chat'?parent.botId:undefined)
-    return [{id,parent:parent.id,name:'子智能体 '+id.slice(-6),provider:parent.provider,
+    const botId=own||(parent.source==='group-chat'&&parent.ownerSource!=='归属冲突'?parent.botId:undefined)
+    const entry:Agent={id,parent:parent.id,nativeChild:true,name:'子智能体 '+id.slice(-6),provider:parent.provider,
       session:'',job:'',workspace:parent.workspace,state:child.state,updated:timestamp(child.observedAt),
       ...(parent.source?{source:parent.source}:{}),...(botId?{botId}:{}),
       ...(conflict?{ownerSource:'归属冲突' as const}:botId&&!own?{ownerSource:'来自主会话' as const}:{}),
-      ...(model?{model}:{})}]
+      ...(model?{model}:{})}
+    return [entry,...observedChildren(child,entry)]
   })
 }
 
@@ -226,7 +227,7 @@ function groupChats(worktrees:Row[],projectId:string,complete:boolean,installati
     if(!owners.has(session))owners.set(session,member.botId)
     if(!sources.has(session))agents.push({id:observedId(session),source:'group-chat',parent:'',name:'主会话 '+observedId(session).slice(-6),
       provider:'',session:'',workspace:'',job:'',state:'unknown',updated:member.updated,botId:member.botId,historyOnly:true,
-      ...(!member.closed&&!member.evidenceOnly?{activityUnknown:true}:{})})
+      ...(!member.closed&&!member.evidenceOnly?{activityUnknown:true,projectMember:true}:{})})
   }
   for(const [session,{row,workspace}] of sources){
     const linked=selected?.get(session)
@@ -238,12 +239,15 @@ function groupChats(worktrees:Row[],projectId:string,complete:boolean,installati
     const historyOnly=!!linked&&(linked.closed||linked.evidenceOnly===true||!live)
     const state=live&&!historyOnly?row.state:'unknown'
     const id=observedId(session), botId=explicit||owner
+    const conflict=explicit&&((linked&&explicit!==linked.botId)||(row.botOwner?.botId&&explicit!==row.botOwner.botId))
     aliases.set(session,id)
     if(text(row.paneKey)) aliases.set(text(row.paneKey),id)
     const started=timestamp(row.stateStartedAt)||timestamp(row.mainAgent?.stateStartedAt)
     // Session titles, messages, tool input, child descriptions and folder paths stay out of the snapshot.
     const root:Agent={id,source:'group-chat',parent:'',name:'主会话 '+id.slice(-6),
       provider:publicToken(row.agentType),session:'',workspace,job:'',state,updated:linked?.evidenceOnly?0:timestamp(row.updatedAt)||linked?.updated||0,
+      ...(linked&&!linked.closed&&!linked.evidenceOnly?{projectMember:true}:{}),
+      ...(conflict?{ownerSource:'归属冲突' as const}:{}),
       ...(historyOnly?{historyOnly:true}:{}),
       ...(historyOnly&&!linked?.closed&&!linked?.evidenceOnly&&(!row.state||row.state==='unknown')?{activityUnknown:true}:{}),
       ...(botId?{botId}:{}),...(started&&!historyOnly?{stateStartedAt:started}:{})}
@@ -256,20 +260,21 @@ function groupChats(worktrees:Row[],projectId:string,complete:boolean,installati
 export function normalizeAgents(data:unknown,workspace:string,parent=''):Agent[]{
   return list(data).flatMap(a=>{
     const id=text(a.paneKey)||text(a.orcaSessionId)
-    if(!id||groupSession(text(a.orcaSessionId))) return []
+    if(!id||a.kind==='terminal'||groupSession(text(a.orcaSessionId))) return []
     if(!parent&&!text(a.orcaSessionId)&&!text(a.agentType)&&!text(a.dispatchId)&&!text(a.taskId)&&!botIdentity(a).botId) return []
     const entry:Agent={
       id,
       workspace,
       ...botIdentity(a),
       parent:text(a.parentPaneKey)||parent,
-      name:text(a.displayName)||text(a.taskTitle)||text(a.conversationName)||text(a.agentType)||'未命名会话',
+      name:text(a.displayName)||text(a.taskTitle)||publicToken(a.agentType)||'未命名会话',
       provider:text(a.agentType),
       job:text(a.taskTitle),
       state:text(a.state)||'unknown',
       session:text(a.orcaSessionId),
       updated:Number(a.updatedAt)||0
     }
+    if(entry.botId&&a.botOwner?.botId&&entry.botId!==a.botOwner.botId)entry.ownerSource='归属冲突'
     const address=text(a.address)
     if(address) entry.address=address
     const dispatchId=text(a.dispatchId)
@@ -305,12 +310,12 @@ export async function readCatalog(cliFn=cli){
   return {projects,partial}
 }
 
-export async function catalog(){
-  return (await readCatalog()).projects
+export async function catalog(cliFn=cli){
+  return (await readCatalog(cliFn)).projects
 }
 
-export async function recentProject(projects:Project[]){
-  const state=await cli('worktree','ps','--limit','10000')
+export async function recentProject(projects:Project[],cliFn=cli){
+  const state=await cliFn('worktree','ps','--limit','10000')
   return rows(state.worktrees).filter(w=>projects.some(p=>p.id===w.repoId))
     .sort((a,b)=>b.lastActivityAt-a.lastActivityAt)[0]?.repoId || ''
 }
@@ -737,7 +742,8 @@ export async function collect(
   const foreignTrees=new Set<string>(worktrees.filter(w=>w.repoId&&w.repoId!==project.id&&!w.botHome).map(w=>w.worktreeId).filter(Boolean))
   // Keep contradictory workspaces visible as negative evidence to the member
   // resolver, without projecting their group observations into this project.
-  if(deps.portfolio)for(const w of local){
+  const scopedPanel=!!(deps.portfolio||request?.peers&&!deps.lookupOnly)
+  if(scopedPanel)for(const w of local){
     if(w.repoId!==project.id)continue
     const id=text(w.worktreeId)
     if(id&&!foreignTrees.has(id)&&(!id.includes('::')||id.startsWith(project.id+'::')))continue
@@ -749,7 +755,7 @@ export async function collect(
     .sort((a,b)=>Number(b.main)-Number(a.main)||a.name.localeCompare(b.name))
   const allDispatches=workersSlot.value.items
   const scopedDispatches=allDispatches.filter(d=>belongsTo(d.space,project,spaces))
-  const dispatch=deps.portfolio?portfolioDispatches(scopedDispatches,allDispatches,foreignTrees,dispatchConflicts,request?.peers):scopedDispatches
+  const dispatch=scopedPanel?portfolioDispatches(scopedDispatches,allDispatches,foreignTrees,dispatchConflicts,request?.peers):scopedDispatches
   const tasksByRun=new Map<string,Set<string>>()
   if(!deps.lookupOnly)for(const d of dispatch){
     if(!tasksByRun.has(d.run))tasksByRun.set(d.run,new Set())
@@ -859,7 +865,7 @@ export async function collect(
       : {ok:true,partial:gitPartial,updatedAt:now()}
   }
 
-  const sources=itemBatches.flat().filter(s=>!deps.portfolio||!s.entry.dispatches.some(d=>dispatchConflicts.has(d)))
+  const sources=itemBatches.flat().filter(s=>!scopedPanel||!s.entry.dispatches.some(d=>dispatchConflicts.has(d)))
   const projectsSlot=await captureSlot('项目归属',()=>resolveProjectIds(cliFn,project,members,sources),undefined)
   if(!projectsSlot.ok)warnings.push('部分项目标识无法核实')
   const choicesPartial=incomplete||botListPartial||!!request?.unavailable||!projectsSlot.ok||botsAnyFail||botItemsIncomplete||memberWarnings.length>0||

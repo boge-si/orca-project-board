@@ -4,6 +4,7 @@ import { catalog, collect, execOrcaCli, parallel, readCatalog, recentProject, ty
 import {observedId,type LinkOption,type LinkRequest} from './sources.ts'
 import { alerts } from './alerts.ts'
 import { createAvatarReader } from './avatars.ts'
+import {branchCounts,branchKey,readBranches,type BranchReport} from './board85-branches.ts'
 import { publishLayout, readSharedLayout, readSharedRaw, restoreSharedRaw } from './sharing.ts'
 import {
   LAYOUT_SCHEMA_VERSION,
@@ -421,7 +422,7 @@ export async function reviewLink(storage:OrcaWorkerApi['storage'],p:Project,edit
   const choices=checkedChoices(result)
   if(lookup)checkBatch(batch,choices)
   const impact=result.impact!
-  return {id:p.id,impact,review:JSON.stringify([p.id,links.revision,batch,edit.remove,impact])}
+  return {id:publicId(p.id),impact:panelImpact(impact),review:observedId('review',JSON.stringify([p.id,links.revision,batch,edit.remove,impact]))}
 }
 
 export async function commitReviewedLink(storage:OrcaWorkerApi['storage'],p:Project,edit:LinkEdit,
@@ -440,7 +441,7 @@ export function checkedChoices(result:Pick<Snapshot,'choices'|'choicesPartial'|'
 
 export function lookupResult(id:string,lookup:string,{choices,choicesPartial,ambiguous,hiddenLinks}:Snapshot){
   const restore=hiddenLinks.filter(o=>o.number!=null&&String(o.number)===lookup)
-  return {id,choices,partial:choicesPartial,ambiguous,restore}
+  return {id:publicId(id),choices:panelOptions(choices),partial:choicesPartial,ambiguous,restore:panelOptions(restore)}
 }
 
 type ReadCli=(...args:string[])=>Promise<Row>
@@ -472,35 +473,117 @@ function batchCli(read:ReadCli){
   }
 }
 
-// Keep the IDs required for drill-down. Results, item descriptions, unselected
-// sources, workspace paths and the global roster are not portfolio data.
-function portfolioSnapshot(p:Project,board:Snapshot,stored:StoredLayoutState,batch:string,now:Date){
+const pathInText=/(?:[A-Za-z]:[\\/]|\\\\|file:\/|(?:^|[\s=：:"'(])\/[^\s/])/i
+const label=(s:string)=>pathInText.test(s)?'已隐藏路径':s
+const publicId=(s:string)=>s&&(pathInText.test(s)||s.includes('::'))?(s.startsWith('local-')?'local-':'')+observedId('id',s):s
+const projectInfo=(p:Project)=>({id:publicId(p.id),name:label(p.name),kind:p.kind})
+const panelOptions=(rows:LinkOption[])=>rows.map(({label:name,records,roster,...rest})=>({...rest,label:label(name),
+  ...(records?{records:records.map(label)}:{}),...(roster?{roster:roster.map(label)}:{})}))
+function panelImpact(impact:NonNullable<Snapshot['impact']>){
+  const clean=(rows:typeof impact.added)=>rows.map(r=>({...r,title:label(r.title)}))
+  return {...impact,names:impact.names.map(label),added:clean(impact.added),removed:clean(impact.removed),kept:clean(impact.kept)}
+}
+
+const treeKey=(p:Project,key:string)=>key?branchKey(p.id,key):''
+
+function panelLayout(layout:Layout):Layout{
+  return {...layout,order:layout.order.map(publicId),groups:layout.groups.map(g=>({...g,id:publicId(g.id),
+    name:label(g.name),tasks:g.tasks.map(publicId)}))}
+}
+
+// Older projects can have display names and compound keys in their local
+// layout. A round-trip through the redacted view must preserve those entries.
+function layoutDecoder(layout:Layout,board:Snapshot){
+  const ids=new Map<string,string>(),names=new Map<string,string>()
+  function remember(key:string){
+    const safe=publicId(key)
+    if(key!==safe)ids.set(safe,key)
+  }
+  layout.order.forEach(remember)
+  for(const g of layout.groups){
+    remember(g.id)
+    g.tasks.forEach(remember)
+    if(label(g.name)!==g.name)names.set(g.id,g.name)
+  }
+  for(const row of [...board.items,...board.tasks])remember(row.id)
+  if(!ids.size&&!names.size)return
+  const decode=(key:string)=>ids.get(key)||key
+  return (next:Layout)=>({...next,order:next.order.map(decode),groups:next.groups.map(g=>{
+    const id=decode(g.id),name=names.get(id)
+    return {...g,id,name:name&&g.name===label(name)?name:g.name,tasks:g.tasks.map(decode)}
+  })})
+}
+
+// Both panel routes use the same public IDs. Batch-only keys still de-duplicate
+// executions across repositories without exposing those session IDs to the panel.
+export function panelSnapshot(p:Project,board:Snapshot & {branches?:BranchReport|null},stored:StoredLayoutState,batch='',now=new Date()){
   const {items,tasks,agents,agentItems,itemOwners,modules,coverage,updated,updatedAt}=board
   const stages=makeStages(items,tasks,stored.layout)
-  const owners=new Set([...Object.values(itemOwners||{}),...agents.flatMap(a=>[a.ownerId,a.botId]),...board.parents.map(p=>p.botId)])
+  const owners=new Set([...Object.values(itemOwners||{}),...agents.flatMap(a=>[a.ownerId,a.botId,a.issuerBotId]),...board.parents.map(p=>p.botId)])
   const partial=board.partial||stored.corrupt||coverage.partial||coverage.conflicts>0||
     agents.some(a=>a.ownerSource==='归属冲突'||a.activityUnknown||a.state==='unknown'&&!a.historyOnly)
-  const taskNames=new Map(tasks.map(t=>[t.id,t.name]))
-  return {
-    project:{id:p.id,name:p.name,kind:p.kind},partial,updated,updatedAt,modules,coverage,
+  const botId=(id?:string)=>id&&publicId(id)===id?id:''
+  const bots=board.bots.filter(b=>botId(b.id)&&owners.has(b.id)).map(({id,name})=>({id,name:label(name)}))
+  const names=new Map(bots.map(b=>[b.id,b.name]))
+  const agentId=(key:string)=>!key||/^observed-[a-f0-9]{24}$/.test(key)?key:observedId('agent',p.id,key)
+  const main=new Set(board.trees.filter(t=>t.main).map(t=>t.id))
+  const alertRows=alerts({...board,trees:batch?[]:board.trees,gates:board.gates.filter(g=>g.state&&g.state!=='unknown')},stages,now)
+  const panelAgents=agents.map(a=>({
+    id:agentId(a.id),parent:agentId(a.parent),name:a.nativeChild?'子智能体':names.get(a.botId||a.ownerId||'')||'执行会话',
+    state:a.state,updated:a.updated,
+    ...(a.botId?{botId:botId(a.botId)}:{}),...(a.ownerId?{ownerId:botId(a.ownerId)}:{}),
+    ...(a.ownerSource?{ownerSource:a.ownerSource}:{}),...(a.source?{source:a.source}:{}),
+    ...(a.issuedBy?{issuedBy:agentId(a.issuedBy),issuerBotId:botId(a.issuerBotId)}:{}),
+    ...(a.nativeChild?{nativeChild:true}:{}),...(a.projectMember?{projectMember:true}:{}),
+    ...(a.historyOnly?{historyOnly:true}:{}),...(a.activityUnknown?{activityUnknown:true}:{}),
+    ...(a.interrupted?{interrupted:true}:{}),...(a.mainOutcome?{mainOutcome:a.mainOutcome}:{}),
+    ...(a.liveness?{liveness:a.liveness}:{}),...(a.livenessObservedAt?{livenessObservedAt:a.livenessObservedAt}:{}),
+    ...(a.assignmentRole?{assignmentRole:label(a.assignmentRole)}:{}),
+    ...(a.taskId||a.dispatchId?{assigned:true}:{}),
+    ...(a.primaryTaskId?{primaryTaskId:publicId(a.primaryTaskId)}:{}),
+    ...(a.session?{executionKey:observedId(batch||p.id,'execution',a.session)}:{}),
+    ...(!batch&&a.workspace?{workspace:treeKey(p,a.workspace)}:{}),...(main.has(a.workspace)?{onMain:true}:{}),
+    ...(a.attention?{attention:{requiresAction:a.attention.requiresAction,categories:a.attention.categories}}:{})
+  }))
+  const titles=new Map([...panelAgents,...tasks,...stages].map(t=>[t.id,label(t.name)]))
+  const common={
+    project:projectInfo(p),partial,updated,updatedAt,coverage,
+    modules:Object.fromEntries(Object.entries(modules).map(([key,value])=>[key,value.error?{...value,error:label(value.error)}:value])),
     stages:stages.map(({detail,...s})=>{
       const {outcome,...stage}=s as typeof s&{outcome?:string}
       const key=board.recordKeys?.[s.id]
-      return key?{...stage,recordKey:key}:stage
+      return {...stage,id:publicId(s.id),name:label(s.name),origin:label(s.origin),tasks:s.tasks.map(publicId),...(key?{recordKey:key}:{})}
     }),
-    items:items.map(({detail,outcome,...item})=>item),
-    tasks:tasks.map(({id,run,name,status,created,finished,updated,agentId,agentLinkSource,agentLinkInferred,ownerIds,historical,current})=>({
-      id,run,name,status,created,finished,agentId,agentLinkSource,agentLinkInferred,ownerIds,historical,current,...(updated?{updated}:{})
+    items:items.map(({detail,outcome,...item})=>({...item,id:publicId(item.id),title:label(item.title),owner:label(item.owner),tasks:item.tasks.map(publicId)})),
+    tasks:tasks.map(t=>({
+      id:publicId(t.id),run:publicId(t.run),name:label(t.name),status:t.status,created:t.created,finished:t.finished,
+      agentId:agentId(t.agentId),agentLinkSource:t.agentLinkSource,agentLinkInferred:t.agentLinkInferred,verifiedAgent:t.verifiedAgent,
+      ownerIds:t.ownerIds.map(publicId),historical:t.historical,current:publicId(t.current),...(t.updated?{updated:t.updated}:{}),
+      ...(!batch?{space:treeKey(p,t.space),spaceName:label(t.spaceName),deps:t.deps.map(publicId),
+        attempts:t.attempts.map(d=>({id:publicId(d.id),space:treeKey(p,d.space),state:d.state}))}:{})
     })),
-    agents:agents.map(({session,address,workspace,job,toolName,provider,model,attention,nextAction,...a})=>({
-      ...a,...(session?{executionKey:observedId(batch,'execution',session)}:{}),
-      ...(attention?{attention:{requiresAction:attention.requiresAction,categories:attention.categories}}:{})
-    })),
-    bots:board.bots.filter(b=>owners.has(b.id)).map(({id,name})=>({id,name})),
-    parents:board.parents.filter(p=>p.botId).map(({id,botId})=>({id,botId})),
-    gates:board.gates.map(({task,state})=>({task,state})),
-    alerts:alerts({...board,trees:[]},stages,now).map(a=>a.kind==='decision'?{...a,summary:taskNames.get(a.id)||'待决定'}:a),
-    agentItems:agentItems||{},itemOwners:itemOwners||{},dispatchCount:board.dispatchCount
+    agents:panelAgents,bots,
+    parents:board.parents.filter(row=>botId(row.botId)).map(row=>({id:agentId(row.id),botId:row.botId})),
+    gates:board.gates.map(({task,state})=>({task:publicId(task),state})),
+    alerts:alertRows.map(a=>{
+      const id=a.op==='agent'?agentId(a.id):a.op==='tree'?treeKey(p,a.id):publicId(a.id)
+      return {...a,id,summary:a.op==='tree'?label(a.summary):titles.get(a.op==='agent'?id:a.id)||'待处理'}
+    }),
+    agentItems:Object.fromEntries(Object.entries(agentItems||{}).map(([k,v])=>[agentId(k),v.map(publicId)])),
+    itemOwners:Object.fromEntries(Object.entries(itemOwners||{}).map(([k,v])=>[publicId(k),botId(v)])),
+    dispatchCount:board.dispatchCount
+  }
+  if(batch)return common
+  return {...common,
+    ...(board.branches?{branches:board.branches}:{}),
+    layout:panelLayout(stored.layout),layoutCorrupt:stored.corrupt,
+    trees:board.trees.map(w=>({id:treeKey(p,w.id),name:label(w.name),main:w.main,branch:label(w.branch),
+      updated:w.updated,state:w.state,parent:treeKey(p,w.parent)})),
+    choices:panelOptions(board.choices),links:panelOptions(board.links),autoLinks:panelOptions(board.autoLinks),
+    hiddenLinks:panelOptions(board.hiddenLinks),choicesPartial:board.choicesPartial,ambiguous:board.ambiguous,
+    agentSources:Object.fromEntries(Object.entries(board.agentSources).map(([k,v])=>[agentId(k),v])),
+    itemSources:Object.fromEntries(Object.entries(board.itemSources).map(([k,v])=>[publicId(k),v])),
+    degraded:board.degraded,warnings:board.warnings.map(label)
   }
 }
 
@@ -515,15 +598,15 @@ async function collectPortfolio(storage:OrcaWorkerApi['storage'],cliFn:ReadCli,o
   const portfolio={recordKey:(bot:string,uid:string)=>observedId(batch,'item',bot,uid)}
   let onBotHomes=options.onBotHomes
   const projects=await parallel(peers,async p=>{
-    const project={projectId:p.id,projectName:p.name}
+    const project={projectId:publicId(p.id),projectName:label(p.name)}
     try{
       const request=links(p)
       const stored=await readStoredLayout(storage,p.id)
       const board=await collect(p,{cliFn,links:request,portfolio,onBotHomes:homes=>{onBotHomes?.(homes);onBotHomes=undefined}})
-      const snapshot=portfolioSnapshot(p,board,stored,batch,now)
-      return {...project,snapshot,partial:snapshot.partial,error:''}
+      const snapshot=panelSnapshot(p,board,stored,batch,now)
+      return {...project,snapshot,branchSummary:branchCounts(p,board),partial:snapshot.partial,error:''}
     }catch{
-      return {...project,snapshot:null,partial:true,error:'项目记录暂不可读'}
+      return {...project,snapshot:null,branchSummary:null,partial:true,error:'项目记录暂不可读'}
     }
   },2)
   const data={projects,updated,partial:partial||peers.length!==catalog.length||projects.some(p=>p.partial)}
@@ -576,44 +659,55 @@ export function createPortfolioReader(storage:OrcaWorkerApi['storage'],options:P
 }
 
 export default function activate(orca:OrcaWorkerApi){
+  registerPanels(orca,(...args)=>execOrcaCli(args))
+}
+
+type ReadTransports={
+  gitFn?:NonNullable<Parameters<typeof collect>[1]>['gitFn']
+  branchRunner?:Parameters<typeof readBranches>[2]
+}
+export function registerPanels(orca:OrcaWorkerApi,cliFn:ReadCli,transport:ReadTransports={}){
   let projects:Project[]=[]
+  const decodeLayouts=new Map<string,(layout:Layout)=>Layout>()
   const known=async(id:unknown)=>{
     if(typeof id!=='string'||!id.trim()) throw Object.assign(new Error('项目标识无效'),{code:'invalid_params'})
-    if(!projects.length) projects=await catalog()
-    let project=projects.find(p=>p.id===id)
+    if(!projects.length) projects=await catalog(cliFn)
+    let project=projects.find(p=>publicId(p.id)===id)
     if(!project){
-      projects=await catalog()
-      project=projects.find(p=>p.id===id)
+      projects=await catalog(cliFn)
+      project=projects.find(p=>publicId(p.id)===id)
     }
     if(!project) throw Object.assign(new Error('请重新选择本机项目'),{code:'invalid_params'})
     return project
   }
 
   let avatar=createAvatarReader([])
-  const portfolio=createPortfolioReader(orca.storage,{onBotHomes:homes=>{avatar=createAvatarReader(homes)}})
+  const portfolio=createPortfolioReader(orca.storage,{cliFn,onBotHomes:homes=>{avatar=createAvatarReader(homes)}})
   orca.panels.handle('portfolio',portfolio.read)
   orca.panels.handle('avatar',raw=>avatar(raw))
   orca.panels.handle('projects',async()=>{
-    const [all,focused]=await Promise.all([catalog(),orca.host.call('workspace.readContext',{}).catch(()=>null)])
+    const [all,focused]=await Promise.all([catalog(cliFn),orca.host.call('workspace.readContext',{}).catch(()=>null)])
     if(projects.length&&JSON.stringify(projects)!==JSON.stringify(all))portfolio.invalidate()
     projects=all
     const current=all.find(p=>focused?.workspaceId?.startsWith(p.id+'::'))
-    return {projects:all,focused:current?.id||await recentProject(all).catch(()=>'')}
+    return {projects:all.map(projectInfo),focused:publicId(current?.id||await recentProject(all,cliFn).catch(()=>''))}
   })
   orca.panels.handle('findLinks',async raw=>{
     const req=(raw||{}) as LinkEdit
     const p=await known(req.id)
     const lookup=lookupKey(req.lookup)
     const links=await sourceRequest(orca.storage,p,projects,lookup)
-    return lookupResult(p.id,lookup,await collect(p,{links,lookupOnly:true,groupName:groupQuery(req)}))
+    return lookupResult(p.id,lookup,await collect(p,{cliFn,links,lookupOnly:true,groupName:groupQuery(req)}))
   })
   orca.panels.handle('previewLink',async raw=>{
     const req=(raw||{}) as LinkEdit
-    return reviewLink(orca.storage,await known(req.id),req,projects)
+    const p=await known(req.id)
+    return reviewLink(orca.storage,p,{...req,id:p.id},projects,cliFn)
   })
   orca.panels.handle('link',async raw=>{
     const req=(raw||{}) as LinkEdit
-    const result=await commitReviewedLink(orca.storage,await known(req.id),req,projects)
+    const p=await known(req.id)
+    const result=await commitReviewedLink(orca.storage,p,{...req,id:p.id},projects,cliFn)
     portfolio.invalidate()
     return result
   })
@@ -622,13 +716,15 @@ export default function activate(orca:OrcaWorkerApi){
     const p=await known(req.id)
     if(context?.signal?.aborted) throw Object.assign(new Error('请求已取消'),{code:'cancelled'})
     const links=await sourceRequest(orca.storage,p,projects).catch(()=>null)
-    const board=await collect(p,{links:links??{keys:[],unavailable:true},onBotHomes:homes=>{avatar=createAvatarReader(homes)}})
+    const board=await collect(p,{cliFn,gitFn:transport.gitFn,links:links??{keys:[],unavailable:true},onBotHomes:homes=>{avatar=createAvatarReader(homes)}})
     if(!links)board.warnings.push('关联记录读取失败，已保留原数据')
-    const [hist,stored,share]=await Promise.all([
+    const [hist,stored,share,branches]=await Promise.all([
       history(orca,board,context?.signal),
       readStoredLayout(orca.storage,p.id),
-      orca.storage.get(sharingKey(p.id))
+      orca.storage.get(sharingKey(p.id)),
+      readBranches(p,board,transport.branchRunner).catch(()=>null)
     ])
+    if(!branches)board.warnings.push('分支数据暂不可读')
     const shared=share===true
     if(stored.corrupt&&stored.warning){
       board.warnings.push(stored.warning)
@@ -647,20 +743,17 @@ export default function activate(orca:OrcaWorkerApi){
     const degraded=board.warnings.length>0||Object.values(board.modules).some(m=>m&&(!m.ok||m.partial))
     board.degraded=degraded
     board.partial=degraded
-    const stages=makeStages(board.items,board.tasks,stored.layout)
+    const decode=layoutDecoder(stored.layout,board)
+    if(decode)decodeLayouts.set(p.id,decode)
+    else decodeLayouts.delete(p.id)
     return {
-      project:p,
-      ...board,
+      ...panelSnapshot(p,{...board,branches},stored),
       linkRevision:links?.revision??null,
       shareFile:!shared?'disabled':shareHealth?.ok?'ok':shareHealth?'error':'unknown',
-      usage:hist.usage,
+      usage:hist.usage.map(w=>({...w,id:treeKey(p,w.id)})),
       historyTruncated:hist.truncated,
       workspaceListTruncated:hist.workspaceListTruncated,
-      layout:stored.layout,
-      layoutCorrupt:stored.corrupt,
-      stages,
-      shared,
-      alerts:alerts(board,stages)
+      shared
     }
   })
   orca.panels.handle('share',async raw=>{
@@ -675,8 +768,9 @@ export default function activate(orca:OrcaWorkerApi){
       :{}
     const p=await known(req.id)
     const expectedRevision=req.expectedRevision===undefined?undefined:(req.expectedRevision as number)
-    const result=await saveOrganizedLayout(orca.storage,p.id,req.layout,expectedRevision)
+    const decode=decodeLayouts.get(p.id)
+    const result=await saveOrganizedLayout(orca.storage,p.id,decode?decode(readLayout(req.layout)):req.layout,expectedRevision)
     portfolio.invalidate()
-    return result
+    return {...result,layout:panelLayout(result.layout)}
   })
 }

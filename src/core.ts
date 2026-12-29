@@ -10,6 +10,10 @@ export type Agent = {
   id:string; parent:string; name:string; provider:string; state:string
   session:string; workspace:string; updated:number; job:string
   source?:'group-chat'
+  projectMember?:boolean
+  nativeChild?:boolean
+  issuedBy?:string
+  issuerBotId?:string
   historyOnly?:boolean
   activityUnknown?:boolean
   botId?:string
@@ -23,6 +27,7 @@ export type Agent = {
   interrupted?:boolean
   mainOutcome?:string
   role?:string
+  assignmentRole?:string
   model?:string
   primaryTaskId?:string
   liveness?:string
@@ -211,9 +216,16 @@ export function linkBoard(input:Inputs) {
       }
     }
     const owners=items.filter(i=>i.tasks.includes(t.id))
+    // A title or a recycled terminal can aid navigation, but cannot prove
+    // the assignee or role of the current attempt.
+    const verifiedAgent=!!(agent&&space&&agentLinkSource==='id'&&(!t.current||t.current===latest.id)&&
+      (!agent.dispatchId||agent.dispatchId===latest.id)&&(!agent.taskId||agent.taskId===t.id)&&
+      (!agent.session||!latest.sessionId||agent.session===latest.sessionId)&&
+      (agent.dispatchId===latest.id||agent.session&&agent.session===latest.sessionId||agent.id===latest.agentId||
+        agent.taskId===t.id&&attempts.length===1))
     return {...t,current:latest.id,runName:runs.get(t.run)||'编排运行',space:space?.id||latest.space,
       spaceName:space?.name||shortPath(latest.space), historical:!space, attempts,
-      agentId:agent?.id||'', agentLinkSource, agentLinkInferred:agentLinkSource==='title_inferred',
+      agentId:agent?.id||'', agentLinkSource, agentLinkInferred:agentLinkSource==='title_inferred',verifiedAgent,
       coordinator:people.get(agent?.parent||'')||space?.bot||owners[0]?.owner||'',
       ownerIds:owners.map(i=>i.id), deps:t.deps.filter(id=>byTask.has(id))}
   })
@@ -228,6 +240,9 @@ export function linkBoard(input:Inputs) {
     agent.primaryTaskId=winner.task.id
     const attempt=winner.attempt
     if(attempt){
+      if(winner.task.verifiedAgent&&attempt.role&&isActiveStatus(winner.task.status)){
+        agent.assignmentRole=attempt.role
+      }
       // Orca validates the raw response. Omit missing fields and clear any stale telemetry.
       for(const key of ['model','role','liveness','livenessObservedAt','livenessSource','stage','attention','nextAction'] as const){
         const value=attempt[key]

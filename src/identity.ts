@@ -1,5 +1,5 @@
 import {isCompletedStatus,type Agent,type Assignment,type Space} from './core.ts'
-import {groupSession} from './sources.ts'
+import {groupSession,observedId} from './sources.ts'
 import type {Row,parallel} from './reader.ts'
 
 type Input={
@@ -109,8 +109,8 @@ export async function traceOwners(input:Input){
     byTask.get(d.task)!.push(d)
   }
   function relevant(d:Assignment){
-    return d.id&&(history.has(d.space)||agents.some(a=>!a.botId&&a.workspace===d.space&&(
-      liveDispatches.has(d.id)||a.dispatchId===d.id||a.taskId===d.task||a.session&&a.session===d.sessionId)))
+    return d.id&&(history.has(d.space)||agents.some(a=>a.workspace===d.space&&(!a.botId||!endedExecution(a.state))&&(
+      liveDispatches.has(d.id)||a.dispatchId===d.id||a.taskId===d.task||a.id===d.agentId||a.session&&a.session===d.sessionId)))
   }
   const candidates=[...byTask].filter(([,attempts])=>attempts.some(relevant))
   if(!input.incomplete)await parallel(candidates,async ([task,attempts])=>{
@@ -135,12 +135,16 @@ export async function traceOwners(input:Input){
       return
     }
     const creator=id(row.creator_orca_session_id),pane=id(row.creator_pane_key)
-    if(creator&&pane&&groupPanes.has(pane)&&sessionOf(pane)!==creator){unsafe.add(a.id);return}
+    if(creator&&pane&&(groupPanes.has(pane)&&sessionOf(pane)!==creator||
+      aliases.has(pane)&&aliases.get(pane)!==aliases.get(creator))){
+      if(!a.botId)unsafe.add(a.id)
+      return
+    }
     // Panes can be reused. A historical match needs durable evidence at both ends.
     const exactSession=a.session&&(a.session===assignee||a.session===d.sessionId)
     if(endedExecution(a.state)&&(!creator||(!exactSession&&!preciseAlias(a))))return
     if(!d.sessionId&&assignee&&a.session===assignee)d.sessionId=assignee
-    if(a.botId||(!creator&&!pane))return
+    if(!creator&&!pane)return
     if(!creators.has(a))creators.set(a,new Set())
     creators.get(a)!.add(creator||pane)
   },3)
@@ -160,14 +164,17 @@ export async function traceOwners(input:Input){
     const group=groupSession(sessionOf(a.parent))
     if(group||aliases.has(a.parent))keys.add(a.parent)
     if(!keys.size)return ''
-    const ids=new Set<string>()
+    const ids=new Set<string>(),groups=new Set<string>()
     for(const key of keys){
       const session=sessionOf(key),parent=aliases.get(key)
       if(unsafe.has(key)||unsafe.has(session))ids.add('')
-      else if(groupSession(session))ids.add(input.incomplete?'':owners.get(session)||'')
+      else if(groupSession(session)){
+        groups.add(session)
+        ids.add(input.incomplete?'':owners.get(session)||'')
+      }
       else ids.add(parent?owner(parent):'')
     }
-    if(ids.size!==1||ids.has('')){
+    if(ids.size!==1||ids.has('')||groups.size>1){
       if(group||creators.has(a)||ids.size>1)a.ownerSource='归属冲突'
       return ''
     }
@@ -180,4 +187,27 @@ export async function traceOwners(input:Input){
     return bot
   }
   for(const a of agents)owner(a)
+  // Dispatches and native subagents are different edges. Keep the former separate
+  // so historical joins and the established main/child counters stay unchanged.
+  function issuer(raw:string){
+    const key=sessionOf(raw)
+    if(unsafe.has(raw)||unsafe.has(key))return
+    if(groupSession(key)){
+      const bot=owners.get(key)
+      if(bot&&!input.incomplete)return {id:observedId(key),bot}
+    }else{
+      const parent=aliases.get(key)
+      if(parent&&owner(parent))return {id:parent.id,bot:owner(parent)}
+    }
+  }
+  for(const [a,keys] of creators){
+    if(!owner(a)||endedExecution(a.state))continue
+    const links=[...keys].map(issuer)
+    const [first]=links
+    if(!first||first.id===a.id||links.some(other=>other?.id!==first.id))continue
+    if(a.parent&&issuer(a.parent)?.id!==first.id)continue
+    if(a.parent)a.parent=first.id
+    a.issuedBy=first.id
+    a.issuerBotId=first.bot
+  }
 }
