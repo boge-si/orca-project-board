@@ -1,6 +1,10 @@
 # Orca Project Board v0.5.0 Pre-Release Checklist
 
 ## 1. Automated Verification (CI & Local)
+For v0.5.0, use the [cockpit runbook](board-85-guide.md) and [independent regression map](../tests/board85-qa/REVISION.md) alongside these checks. The legacy scripts exercise the previous single-project entry point, navigation breakpoints, banners and result text. Keep their raw failures separately. Confirm each replacement assertion against the production UI and verify that private fields are absent. A legacy failure without a verified replacement still requires investigation.
+
+- [ ] Run `scripts/check85.mjs` on the clean release commit. Verify the packaged four tabs, settings, project switching, three collaboration views, branch occupancy and decision handling. Run the independent contract, evidence, migration, gates, MCP gates, browser and artifact checks.
+- [ ] Test the packaged preview with `tests/board85-layout.mjs`, `tests/board85-team-graph.mjs` and `tests/board85-team-focus.mjs`. Verify multi-root connectors, keyboard selection during resizing, short-screen report actions, contrast and zoom.
 - [ ] `npm run check` passes without requiring `.orca/` (TypeScript strict mode).
 - [ ] `npm test` passes (core linking, ID-primary + inferred title correlation, `readGit` rev-list isolation, `run-list` full pagination & truncation, `orca.cmd` shim resolution, layout schema & rollback compatibility).
 - [ ] `npm run test:panel` passes (project switch clearing, stale-on-same-project failure banner + retry, first failure unavailable, partial module health, search focus preservation, queued refresh after editing, unsaved edit switch warning, revision conflict, Agents telemetry/filters/sorting, pure-SVG relationship graph cycles/orphans/large-graph/keyboard/focus restore).

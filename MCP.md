@@ -2,16 +2,16 @@
 
 A local, read-only stdio server for Orca Desktop. It works without a board window or a hosted service. It needs a running local Orca instance (tested on 1.4.318 for Windows), a working Orca CLI and Git. The extension never needs GitHub credentials or an API key to query your projects.
 
-## Local development build 0.5.0
+## Version 0.5.0
 
-The local build reads the server version from `orca-plugin.json` and prepares matched TGZ and MCPB artifacts for later review. The download URL is reserved for release. Keep the current server and permissions until the matching artifacts are published and approved. Reports, manual links, suppressed sources, group lookups, dispatch identity tracing and avatar data remain local to the panel. The connection examples below refer to the published version.
+The [v0.5.0 release](https://github.com/boge-si/orca-project-board/releases/tag/v0.5.0) pairs the plugin with the MCP server of the same version. Use the TGZ for npx or the MCPB for a bundle client. The release's `server.json` gives the MCPB download URL and SHA-256 digest. Reports, manual links, suppressed sources, group lookups, dispatch identity tracing and avatar data remain local to the panel.
 
 ## Connect a client
 
 Use one of these options.
 
 - In Orca, enable **orca-project-board** under Settings → MCP servers → From plugins after installing the [board](README.md).
-- In an MCPB client, install [the v0.3.3 bundle](https://github.com/boge-si/orca-project-board/releases/download/v0.3.3/orca-project-board-mcp-0.3.3.mcpb) from GitHub Releases.
+- In an MCPB client, install [the v0.5.0 bundle](https://github.com/boge-si/orca-project-board/releases/download/v0.5.0/orca-project-board-mcp-0.5.0.mcpb) from GitHub Releases.
 - For a client that can launch npx, use the [JSON example in the README](README.md). Node.js 20+ is required. npx downloads the pinned tarball before launching the server.
 - For a local Node installation without npx, extract the MCPB ZIP archive into a dedicated folder. Use the absolute path to its `server.mjs` file as the only argument to Node. Example for Windows follows.
 
@@ -50,7 +50,7 @@ Example request for an assistant: “List my local projects, then show the block
 
 Only grant access to trusted clients. Every connected client can query all visible local projects and read titles, branches, providers, status and relationships. Titles can contain confidential information. Clients may forward tool results to model providers. No tool accepts arbitrary shell commands or paths. No tool returns chat messages, task result bodies, file lists, absolute workspace paths or raw terminal output. The server uses stdio and provides no network listener or project mutation tools.
 
-The server uses automatic milestones by default. To include manual grouping, turn on sharing for that project on the board's Milestones tab. The board writes a per-project copy under `~/.orca-project-board/shared/` containing only group names, ordering, assigned task IDs, due dates, acceptance flags and optional `schemaVersion`/`revision` metadata (written atomically via unique temp file + retry rename; corrupt JSON gracefully degrades to automatic milestones with a warning instead of crashing). Note that POSIX file mode bits (`0o700`/`0o600`) apply on Unix/macOS and are ignored on Windows NTFS, where access is controlled by Windows user-profile ACLs. Disable sharing before uninstalling to remove the copy. Client history is managed separately by each client.
+The server uses automatic milestones by default. To include manual grouping, turn on sharing for that project under 任务与交付 → 里程碑 in the project. The board writes a per-project copy under `~/.orca-project-board/shared/` containing only group names, ordering, assigned task IDs, due dates, acceptance flags and optional `schemaVersion`/`revision` metadata (written atomically via unique temp file + retry rename; corrupt JSON gracefully degrades to automatic milestones with a warning instead of crashing). Note that POSIX file mode bits (`0o700`/`0o600`) apply on Unix/macOS and are ignored on Windows NTFS, where access is controlled by Windows user-profile ACLs. Disable sharing before uninstalling to remove the copy. Client history is managed separately by each client.
 
 ## 时间与范围
 

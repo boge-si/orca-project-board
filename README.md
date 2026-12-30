@@ -2,17 +2,13 @@
 
 把多个本机项目的里程碑、编排任务、智能体与子会话、工作树和待办集中在一个 Orca 侧栏里。项目数据只读，分组留在本机。
 
-## 项目驾驶舱 V2 · 本地候选
+## v0.5.0 · 项目驾驶舱 V2
 
 打开后先看全部项目。需要你拍板时，点提示条可查看对应记录。点项目卡查看总览、智能体协作、任务与交付、分支与工作树。点左上角「项目驾驶舱」回到刚才的项目卡。日报与周报、手动刷新和全屏汇报都在顶部。
 
-本轮仅作离线本地验证，沿用包内版本号，没有发布或切换安装。操作、验收与旧界面差异见[事项 85 说明](docs/board-85-guide.md)。下列安装和 MCP 下载地址仍对应旧发行版。
+工作树建议会区分本地改动、与主干或上游的差异和当前占用。未能核实的数据保留为未知。看板不会自动合并分支、删除工作树或批准待决事项。操作、复验与旧界面差异见[驾驶舱使用说明](docs/board-85-guide.md)。
 
-## v0.5.0 历史基线
-
-从左上角的项目选择器切换到「全部项目」，可以只读查看项目进度、Bot 负载、待办和风险。点项目名或明细进入对应项目，查看后可返回原位置。单项目总览和全部项目均可预览、手动复制日报或周报。侧栏根据实际宽度调整导航和会话详情，右上角支持全屏汇报。见[事项 81 的离线预览与验收说明](docs/board-81-guide.md)。
-
-版本号用于校验本地构建，候选尚未发布。请勿启用候选包中的 MCP 下载地址。现有公开安装指引仍对应 v0.3.3。
+[v0.5.0 发布页](https://github.com/boge-si/orca-project-board/releases/tag/v0.5.0)提供源码和可选的只读 MCP 附件。已有安装请先备份，再从原来源更新，核对插件标识、版本与授权提示。开发目录和正式安装可能使用不同标识，本地设置按标识分别保存。
 
 ## v0.4.0 历史版本
 
@@ -28,16 +24,14 @@
 
 从总览查看待办与风险、今日成果、运行中的会话和待验收事项。在任务页按创建日或完成日筛选。群内工作会按可核实的归属显示。点「待核对」可批量确认成员，手动关联只在本机看板生效。详见[群成员和工作记录使用说明](docs/board-71-guide.md)与[基础操作](docs/board-59-guide.md)。
 
-插件源码和可选的只读 MCP 包见 [v0.3.3 发布页](https://github.com/boge-si/orca-project-board/releases/tag/v0.3.3)。从同版本号的本地预览升级时，请核对安装来源和版本标签。
-
-## 安装 v0.3.3
+## 安装 v0.5.0
 
 需要 Orca 1.4.318 或兼容的新版本、本机 Orca CLI 和 Git。已在 Windows 上测试。看板可独立使用。可选的 MCP 服务需要 Node.js 20 或更高版本。
 
-1. 在 Orca 打开「设置 → 插件 → 添加插件 → 从 Git URL 安装」，粘贴下方地址。也可以在社区目录中搜索 `boge-si.project-board`。
+1. 在 Orca 打开「设置 → 插件 → 添加插件 → 从 Git URL 安装」，粘贴下方地址。如果使用社区目录，请先确认 `boge-si.project-board` 的版本。
 
    ```text
-   https://github.com/boge-si/orca-project-board#v0.3.3
+   https://github.com/boge-si/orca-project-board#v0.5.0
    ```
 
 2. 核对发布者 `boge-si` 和仓库地址，阅读权限再决定是否安装。插件会以当前用户权限运行本机代码，读取工作区、智能体状态和历史会话统计，保存本地设置。详见下文「权限和实现」。
@@ -46,7 +40,7 @@
 也可以从终端安装。首次执行会列出权限和带本次审批指纹的命令，核对无误后按 Orca 的提示完成安装。
 
 ```powershell
-orca plugin install boge-si/orca-project-board@v0.3.3 --json
+orca plugin install boge-si/orca-project-board@v0.5.0 --json
 ```
 
 ## 本机只读 MCP 服务
@@ -54,7 +48,7 @@ orca plugin install boge-si/orca-project-board@v0.3.3 --json
 英文客户端配置见 [MCP setup and privacy](MCP.md)。服务名为 `io.github.boge-si/orca-project-board`，通过标准输入输出通信，不监听网络端口。先启动 Orca 并打开项目，再选一种接入方式。
 
 - **Orca** 在「设置 → MCP 服务器 → 来自插件」中找到 `orca-project-board`，为需要的智能体启用。首次运行需要 npx 下载固定版本的发行包。
-- **支持 MCPB 的客户端** 从 [v0.3.3 发布页](https://github.com/boge-si/orca-project-board/releases/tag/v0.3.3) 下载并安装 `.mcpb`。
+- **支持 MCPB 的客户端** 从 [v0.5.0 发布页](https://github.com/boge-si/orca-project-board/releases/tag/v0.5.0) 下载并安装 `orca-project-board-mcp-0.5.0.mcpb`。
 - **其他 MCP 客户端** 在配置中加入下列条目。客户端若不能直接启动 Windows 上的 npx，可用 [本地 Node 启动方式](MCP.md)。
 
 ```json
@@ -62,7 +56,7 @@ orca plugin install boge-si/orca-project-board@v0.3.3 --json
   "mcpServers": {
     "orca-project-board": {
       "command": "npx",
-      "args": ["--yes", "https://github.com/boge-si/orca-project-board/releases/download/v0.3.3/orca-project-board-mcp-0.3.3.tgz"]
+      "args": ["--yes", "https://github.com/boge-si/orca-project-board/releases/download/v0.5.0/orca-project-board-mcp-0.5.0.tgz"]
     }
   }
 }
